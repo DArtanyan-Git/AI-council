@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
+import logging
 import os
 import subprocess
 import sys
@@ -15,15 +17,20 @@ import webbrowser
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent
-DATA_DIR = APP_ROOT / "data"
-LOG_FILE = DATA_DIR / "launcher.log"
-PORT = 4317
+sys.path.insert(0, str(APP_ROOT))
+
+from backend import config  # noqa: E402
+
+LOG_FILE = config.logs_dir() / "launcher.log"
+PORT = config.DEFAULT_PORT
 
 
 def _setup_streams() -> None:
     """Under pythonw.exe on Windows, sys.stdout/sys.stderr are None, which crashes uvicorn logging."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     if sys.stdout is None or sys.stderr is None:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if LOG_FILE.is_file() and LOG_FILE.stat().st_size > 1_000_000:
+            os.replace(LOG_FILE, LOG_FILE.with_suffix(".old.log"))
         log_fh = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
             sys.stdout = log_fh
@@ -38,12 +45,26 @@ def _show_error_box(title: str, msg: str) -> None:
         pass
 
 
-def _is_server_running(port: int = PORT) -> bool:
+def _server_health(port: int = PORT) -> dict | None:
+    """Health response of whatever AI Council server listens on the port, or None."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.0) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
+            data = json.loads(resp.read().decode("utf-8"))
+            return data if isinstance(data, dict) and data.get("app") == config.APP_NAME else None
+    except (OSError, ValueError):
+        return None
+
+
+def _window_url(port: int) -> str:
+    """Trade the server's local token for a one-time link that signs the window in."""
+    base = f"http://127.0.0.1:{port}"
+    req = urllib.request.Request(
+        f"{base}/api/auth/bootstrap-code",
+        method="POST",
+        headers={"Authorization": f"Bearer {config.read_runtime(port).get('token', '')}"},
+    )
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        return f"{base}/auth/bootstrap?code={json.loads(resp.read().decode('utf-8'))['code']}"
 
 
 def _find_chromium_browser() -> str:
@@ -66,7 +87,7 @@ def _launch_desktop_window(url: str) -> subprocess.Popen[bytes] | None:
         webbrowser.open(url)
         return None
 
-    profile_dir = DATA_DIR / "app_window_profile"
+    profile_dir = config.data_dir() / "app_window_profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     args = [
@@ -83,10 +104,6 @@ def _launch_desktop_window(url: str) -> subprocess.Popen[bytes] | None:
 def main() -> None:
     _setup_streams()
     os.chdir(str(APP_ROOT))
-    if str(APP_ROOT) not in sys.path:
-        sys.path.insert(0, str(APP_ROOT))
-
-    import uvicorn
 
     parser = argparse.ArgumentParser(description="AI Council Windows Desktop App")
     parser.add_argument("--port", type=int, default=PORT)
@@ -94,24 +111,45 @@ def main() -> None:
     args = parser.parse_args()
 
     url = f"http://127.0.0.1:{args.port}"
-
-    if args.server_only:
-        uvicorn.run("backend.server:app", host="127.0.0.1", port=args.port, log_level="info")
+    health = _server_health(args.port)
+    if health is not None and "version" not in health:
+        _show_error_box(
+            "AI Council",
+            f"На порту {args.port} уже работает AI Council v1. Закройте его окно и запустите приложение снова.",
+        )
         return
 
-    already_running = _is_server_running(args.port)
+    import uvicorn
+
+    from backend import server
+    from backend.security.vault import MaskingFilter
+
+    if args.server_only:
+        if health is not None:
+            print(f"AI Council уже запущен на {url}", file=sys.stderr)
+            return
+        logging.getLogger("uvicorn.access").addFilter(MaskingFilter())
+        config.write_runtime(args.port, server.auth.master_token)
+        try:
+            uvicorn.run(server.app, host="127.0.0.1", port=args.port, log_level="info")
+        finally:
+            config.clear_runtime(args.port)
+        return
+
+    already_running = health is not None
     server_instance: uvicorn.Server | None = None
     server_error: list[str] = []
 
     if not already_running:
-        config = uvicorn.Config(
-            "backend.server:app",
+        config.write_runtime(args.port, server.auth.master_token)
+        uv_config = uvicorn.Config(
+            server.app,
             host="127.0.0.1",
             port=args.port,
             log_config=None,
             access_log=False,
         )
-        server_instance = uvicorn.Server(config)
+        server_instance = uvicorn.Server(uv_config)
 
         def _serve() -> None:
             try:
@@ -128,7 +166,7 @@ def main() -> None:
         for _ in range(60):
             if server_error:
                 break
-            if _is_server_running(args.port):
+            if _server_health(args.port) is not None:
                 started = True
                 break
             time.sleep(0.15)
@@ -136,9 +174,15 @@ def main() -> None:
         if not started:
             details = server_error[0] if server_error else f"Сервер не ответил на {url}. Подробности в {LOG_FILE}"
             _show_error_box("AI Council — Ошибка запуска", details[:1200])
+            config.clear_runtime(args.port)
             return
 
-    proc = _launch_desktop_window(url)
+    try:
+        window_url = _window_url(args.port)
+    except (OSError, ValueError, KeyError) as exc:
+        _show_error_box("AI Council — Ошибка запуска", f"Не удалось войти в локальный сервер {url}: {exc}")
+        return
+    proc = _launch_desktop_window(window_url)
     if proc is not None and server_instance is not None:
         try:
             proc.wait()
@@ -147,12 +191,14 @@ def main() -> None:
         finally:
             server_instance.should_exit = True
             time.sleep(0.3)
+            config.clear_runtime(args.port)
     elif server_instance is not None:
         try:
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
             server_instance.should_exit = True
+            config.clear_runtime(args.port)
 
 
 if __name__ == "__main__":

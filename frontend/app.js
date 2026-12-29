@@ -375,7 +375,7 @@ function renderRoomHeader() {
   const maxH = state.room.max_handoffs ?? 2;
   $("btnCycleHandoffs").textContent = maxH > 0 ? `↪ Передачи: ${maxH}` : "↪ Передачи: выкл";
 
-  const isFull = (state.room.access_mode || "full") !== "readonly";
+  const isFull = state.room.access_mode === "full";
   const accessBtn = $("btnToggleAccess");
   accessBtn.textContent = isFull ? "🔓 Полный доступ" : "🔒 Только чтение";
   accessBtn.classList.toggle("btn-access-full", isFull);
@@ -1554,7 +1554,7 @@ function bindEvents() {
 
   $("btnToggleAccess").addEventListener("click", async () => {
     if (!state.room) return;
-    const next = (state.room.access_mode || "full") === "full" ? "readonly" : "full";
+    const next = state.room.access_mode === "full" ? "readonly" : "full";
     await api("PATCH", `/api/rooms/${state.activeRoomId}`, { access_mode: next });
     showToast(
       next === "full"

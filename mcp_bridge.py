@@ -14,6 +14,8 @@ try:
 except ImportError:
     from mcp.server.fastmcp import FastMCP as _BaseMCPServer  # mcp 1.x fallback
 
+from backend import config
+
 AGENT_ID = "antigravity"
 BASE_URL = "http://127.0.0.1:4317"
 
@@ -24,11 +26,17 @@ def _api(method: str, path: str, payload: dict[str, Any] | None = None, timeout:
         "Content-Type": "application/json",
         "X-Council-Agent": AGENT_ID,
     }
+    # Read on every call: the token changes each time the app restarts. v1 servers ignore the header.
+    token = config.read_runtime(urllib.parse.urlsplit(url).port or config.DEFAULT_PORT).get("token")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return {"error": f"AI Council ответил HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}"}
     except urllib.error.URLError as exc:
         return {
             "error": (

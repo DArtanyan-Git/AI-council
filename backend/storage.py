@@ -10,9 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-APP_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = APP_ROOT / "data"
-DB_PATH = DATA_DIR / "council.db"
+from . import config, migrations
+
+APP_ROOT = config.APP_ROOT
 
 DEFAULT_AGENTS = ["antigravity", "claude", "codex"]
 DEFAULT_AGENT_MODES = {
@@ -37,11 +37,11 @@ def _ensure_column(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
-def init_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with get_conn() as conn:
-        conn.executescript(
-            """
+def create_base_schema(conn: sqlite3.Connection) -> None:
+    """Create or complete the v1 tables that versioned migrations build on."""
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
             PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;
 
@@ -90,27 +90,36 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
-            """
-        )
+        """
+    )
 
-        # Safe migrations for existing databases
-        _ensure_column(
-            conn,
-            "rooms",
-            "agent_configs",
-            "TEXT NOT NULL DEFAULT '{\"antigravity\":{\"model\":\"\",\"effort\":\"high\"},\"claude\":{\"model\":\"\",\"effort\":\"high\"},\"codex\":{\"model\":\"\",\"effort\":\"medium\"}}'",
-        )
-        _ensure_column(conn, "rooms", "current_round", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(conn, "rooms", "round_status", "TEXT NOT NULL DEFAULT 'idle'")
-        _ensure_column(conn, "rooms", "paused_agents", "TEXT NOT NULL DEFAULT '{}'")
-        _ensure_column(conn, "rooms", "input_mode", "TEXT NOT NULL DEFAULT 'council'")
-        _ensure_column(conn, "rooms", "max_handoffs", "INTEGER NOT NULL DEFAULT 2")
-        _ensure_column(conn, "rooms", "summary_digest", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "rooms", "access_mode", "TEXT NOT NULL DEFAULT 'full'")
-        _ensure_column(conn, "rooms", "extra_dirs", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(conn, "rooms", "summary_agent", "TEXT NOT NULL DEFAULT 'antigravity'")
-        _ensure_column(conn, "agent_sessions", "last_seen_msg_id", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(conn, "agent_sessions", "delivered_ids", "TEXT NOT NULL DEFAULT '[]'")
+    # Safe migrations for existing databases
+    _ensure_column(
+        conn,
+        "rooms",
+        "agent_configs",
+        "TEXT NOT NULL DEFAULT '{\"antigravity\":{\"model\":\"\",\"effort\":\"high\"},\"claude\":{\"model\":\"\",\"effort\":\"high\"},\"codex\":{\"model\":\"\",\"effort\":\"medium\"}}'",
+    )
+    _ensure_column(conn, "rooms", "current_round", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "rooms", "round_status", "TEXT NOT NULL DEFAULT 'idle'")
+    _ensure_column(conn, "rooms", "paused_agents", "TEXT NOT NULL DEFAULT '{}'")
+    _ensure_column(conn, "rooms", "input_mode", "TEXT NOT NULL DEFAULT 'council'")
+    _ensure_column(conn, "rooms", "max_handoffs", "INTEGER NOT NULL DEFAULT 2")
+    _ensure_column(conn, "rooms", "summary_digest", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "rooms", "access_mode", "TEXT NOT NULL DEFAULT 'readonly'")
+    _ensure_column(conn, "rooms", "extra_dirs", "TEXT NOT NULL DEFAULT '[]'")
+    _ensure_column(conn, "rooms", "summary_agent", "TEXT NOT NULL DEFAULT 'antigravity'")
+    _ensure_column(conn, "agent_sessions", "last_seen_msg_id", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "agent_sessions", "delivered_ids", "TEXT NOT NULL DEFAULT '[]'")
+
+
+def init_db() -> None:
+    config.data_dir().mkdir(parents=True, exist_ok=True)
+    if not config.db_path().exists():
+        migrations.migrate_legacy()
+    with get_conn() as conn:
+        create_base_schema(conn)
+        migrations.apply_migrations(conn)
 
         count = conn.execute("SELECT COUNT(*) FROM rooms").fetchone()[0]
         if count == 0:
@@ -120,10 +129,10 @@ def init_db() -> None:
                 """
                 INSERT INTO rooms (
                     id, title, project_dir, pinned_files, discussion_mode,
-                    active_agents, agent_modes, agent_configs,
+                    active_agents, agent_modes, agent_configs, access_mode,
                     current_round, round_status, created_at, updated_at
                 )
-                VALUES (?, ?, '', '[]', 'sync_round', ?, ?, ?, 0, 'idle', ?, ?)
+                VALUES (?, ?, '', '[]', 'sync_round', ?, ?, ?, 'readonly', 0, 'idle', ?, ?)
                 """,
                 (
                     room_id,
@@ -153,12 +162,12 @@ def init_db() -> None:
                     now,
                 ),
             )
+        migrations.sync_seats_from_legacy(conn)
 
 
 @contextmanager
 def get_conn():
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=15)
+    conn = sqlite3.connect(str(config.db_path()), timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON;")
     try:
@@ -200,7 +209,7 @@ def _row_to_room(row: sqlite3.Row) -> dict[str, Any]:
         "input_mode": str(row["input_mode"]) if "input_mode" in keys and row["input_mode"] else "council",
         "max_handoffs": int(row["max_handoffs"]) if "max_handoffs" in keys and row["max_handoffs"] is not None else 2,
         "summary_digest": str(row["summary_digest"] or "") if "summary_digest" in keys else "",
-        "access_mode": str(row["access_mode"] or "full") if "access_mode" in keys else "full",
+        "access_mode": "full" if "access_mode" in keys and row["access_mode"] == "full" else "readonly",
         "extra_dirs": json.loads(row["extra_dirs"] or "[]") if "extra_dirs" in keys else [],
         "summary_agent": str(row["summary_agent"] or "antigravity") if "summary_agent" in keys else "antigravity",
         "current_round": int(row["current_round"]) if "current_round" in keys else 0,
@@ -277,10 +286,10 @@ def create_room(
             """
             INSERT INTO rooms (
                 id, title, project_dir, pinned_files, discussion_mode,
-                active_agents, agent_modes, agent_configs,
+                active_agents, agent_modes, agent_configs, access_mode,
                 current_round, round_status, created_at, updated_at
             )
-            VALUES (?, ?, ?, '[]', ?, ?, ?, ?, 0, 'idle', ?, ?)
+            VALUES (?, ?, ?, '[]', ?, ?, ?, ?, 'readonly', 0, 'idle', ?, ?)
             """,
             (
                 room_id,

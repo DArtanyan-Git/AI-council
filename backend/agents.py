@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import project_context, storage
+from . import config, project_context, storage
+from .security import paths as safe_paths
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -270,10 +271,11 @@ def parse_pass_response(text: str) -> tuple[bool, str]:
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 
 
-def extract_local_image_paths(text: str, project_dir: str = "") -> list[dict[str, str]]:
+def extract_local_image_paths(text: str, room: dict[str, Any]) -> list[dict[str, str]]:
     """Find any real existing local image files referenced in an agent's reply so UI renders them inline."""
     if not text:
         return []
+    project_dir = room.get("project_dir", "")
     candidates: list[str] = []
 
     # 1. Markdown images: ![alt](path)
@@ -306,6 +308,12 @@ def extract_local_image_paths(text: str, project_dir: str = "") -> list[dict[str
             continue
         if resolved.suffix.lower() not in IMAGE_EXTENSIONS or not resolved.is_file():
             continue
+        if not safe_paths.is_allowed_image(resolved, room):
+            # CLIs save generated pictures in their own folders: bring those into the room, skip anything else
+            imported = safe_paths.import_agent_image(resolved, room["id"])
+            if imported is None:
+                continue
+            resolved = imported
         key = str(resolved).lower()
         if key in seen:
             continue
@@ -314,7 +322,8 @@ def extract_local_image_paths(text: str, project_dir: str = "") -> list[dict[str
             {
                 "path": str(resolved),
                 "name": resolved.name,
-                "url": "/api/local-image?path=" + urllib.parse.quote(str(resolved), safe=""),
+                "url": "/api/local-image?"
+                + urllib.parse.urlencode({"room_id": room["id"], "path": str(resolved)}),
             }
         )
     return found
@@ -406,7 +415,7 @@ def _format_messages_block(messages: list[dict[str, Any]], max_chars: int = 4400
 
 
 def _access_rules_text(room: dict[str, Any]) -> str:
-    if room.get("access_mode", "full") == "readonly":
+    if room.get("access_mode") != "full":
         return (
             "- Сейчас включён режим **Только чтение**: читай файлы проекта и любые папки на компьютере, "
             "но НЕ изменяй файлы проекта.\n"
@@ -462,7 +471,7 @@ def build_initial_prompt(
         write_instr = (
             f"Так как включён полный доступ и выбрана папка проекта `{proj_dir}`, сразу **создай или обнови файл спецификации** "
             f"(например `SPEC.md` или файл с именем, указанным пользователем) прямо в папке проекта и укажи точный путь к созданному файлу в ответе."
-            if proj_dir and room.get("access_mode", "full") == "full"
+            if proj_dir and room.get("access_mode") == "full"
             else "Выведи готовую структурированную спецификацию/решение прямо в ответе."
         )
         pref = f"\nДополнительные указания/предисловие пользователя:\n{consolidate_preface}\n" if consolidate_preface.strip() else ""
@@ -537,7 +546,7 @@ def build_delta_resume_prompt(
         write_instr = (
             f"Создай или обнови итоговый файл спецификации прямо в папке `{proj_dir}` (например `SPEC.md` или файл, названный пользователем) "
             "и укажи точный путь файла в ответе."
-            if proj_dir and room.get("access_mode", "full") == "full"
+            if proj_dir and room.get("access_mode") == "full"
             else "Оформи полную спецификацию прямо в ответе."
         )
         pref = f"\nПредисловие и дополнительные требования пользователя:\n{consolidate_preface}\n" if consolidate_preface.strip() else ""
@@ -804,7 +813,7 @@ class CouncilOrchestrator:
             model=str(cfg.get("model") or "").strip(),
             effort=str(cfg.get("effort") or "").strip(),
             resume_session_id="",
-            access_mode=room.get("access_mode", "full"),
+            access_mode=room.get("access_mode", "readonly"),
             extra_dirs=room.get("extra_dirs") or [],
         )
         if res.is_error:
@@ -1042,7 +1051,7 @@ class CouncilOrchestrator:
         cfg = (room.get("agent_configs") or {}).get(agent_id) or {}
         model = str(cfg.get("model") or "").strip()
         effort = str(cfg.get("effort") or "").strip()
-        access_mode = room.get("access_mode", "full")
+        access_mode = room.get("access_mode", "readonly")
         extra_dirs = list(room.get("extra_dirs") or [])
         sess = storage.get_agent_session(room_id, agent_id)
         existing_session_id = sess.get("session_id", "")
@@ -1114,7 +1123,7 @@ class CouncilOrchestrator:
                 if p and Path(p).is_file() and p not in turn_image_paths:
                     turn_image_paths.append(p)
 
-        uploads_dir = storage.DATA_DIR / "uploads" / room_id
+        uploads_dir = config.uploads_dir() / room_id
         extra_dirs_all = list(extra_dirs)
         if uploads_dir.is_dir():
             extra_dirs_all.append(str(uploads_dir))
@@ -1206,7 +1215,7 @@ class CouncilOrchestrator:
 
         # Auto-detect any generated/referenced local images in the agent's reply!
         detected_images = (
-            extract_local_image_paths(result.content, room.get("project_dir", ""))
+            extract_local_image_paths(result.content, room)
             if not result.is_error
             else []
         )
@@ -1271,7 +1280,7 @@ class CouncilOrchestrator:
         model: str = "",
         effort: str = "",
         resume_session_id: str = "",
-        access_mode: str = "full",
+        access_mode: str = "readonly",
         extra_dirs: list[str] | None = None,
         image_paths: list[str] | None = None,
     ) -> AgentRunResult:
@@ -1294,7 +1303,7 @@ class CouncilOrchestrator:
         cwd = project_dir if (project_dir and Path(project_dir).is_dir()) else str(storage.APP_ROOT)
         stdin_bytes: bytes | None = None
         resumed = bool(resume_session_id)
-        is_full = (access_mode != "readonly")
+        is_full = (access_mode == "full")
         valid_extra = [d for d in (extra_dirs or []) if d and Path(d).is_dir()]
         valid_imgs = [p for p in (image_paths or []) if p and Path(p).is_file()]
 
@@ -1341,7 +1350,8 @@ class CouncilOrchestrator:
                 if is_full:
                     cmd.append("--dangerously-bypass-approvals-and-sandbox")
                 else:
-                    cmd.extend(["-c", 'approval_policy="never"'])
+                    # `exec resume` has no --sandbox flag: without this override the sandbox comes from config.toml
+                    cmd.extend(["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'])
                 if model:
                     cmd.extend(["-m", model])
                 if effort:

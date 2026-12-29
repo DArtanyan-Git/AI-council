@@ -7,21 +7,35 @@ import base64
 import json
 import re
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator, Literal
 
-from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, mcp_installer, project_context, storage
+from . import agents, config, mcp_installer, project_context, storage
+from .config import DEFAULT_PORT
+from .security import paths as safe_paths
+from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
 
-APP_ROOT = Path(__file__).resolve().parent.parent
-FRONTEND_DIR = APP_ROOT / "frontend"
-DEFAULT_PORT = 4317
+FRONTEND_DIR = config.RESOURCE_ROOT / "frontend"
 
-app = FastAPI(title="AI Council", version="1.2.0")
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    storage.init_db()
+    yield
+
+
+app = FastAPI(title="AI Council", version=config.APP_VERSION, lifespan=_lifespan)
+auth = AuthManager()
+# The last one added runs first: Host is checked before Origin and authentication.
+app.add_middleware(GuardMiddleware, auth=auth)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS, www_redirect=False)
 
 
 class ConnectionManager:
@@ -53,11 +67,6 @@ ws_manager = ConnectionManager()
 orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
 
 
-@app.on_event("startup")
-async def _startup() -> None:
-    storage.init_db()
-
-
 # ---------- Pydantic Models ----------
 
 class CreateRoomReq(BaseModel):
@@ -73,7 +82,7 @@ class UpdateRoomReq(BaseModel):
     extra_dirs: list[str] | None = None
     discussion_mode: str | None = None
     input_mode: str | None = None
-    access_mode: str | None = None
+    access_mode: Literal["readonly", "full"] | None = None
     summary_agent: str | None = None
     max_handoffs: int | None = None
     active_agents: list[str] | None = None
@@ -141,10 +150,43 @@ async def serve_index() -> Any:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"ok": True, "app": "AI Council", "active_room_id": storage.get_active_room_id()}
+    """Public, so it says nothing about rooms or the user."""
+    return {"ok": True, "app": config.APP_NAME, "version": config.APP_VERSION}
+
+
+# ---------- Local Sign-in ----------
+
+@app.post("/api/auth/bootstrap-code")
+async def api_bootstrap_code(authorization: str | None = Header(default=None)) -> dict[str, str]:
+    """One-time code for opening a window. Only holders of the master token may ask, not a browser session."""
+    if not auth.check_bearer(authorization):
+        raise HTTPException(status_code=403, detail="Нужен токен запуска")
+    return {"code": auth.issue_code()}
+
+
+@app.get("/auth/bootstrap")
+async def auth_bootstrap(request: Request, code: str = Query("")) -> Any:
+    session = auth.redeem_code(code)
+    if session is None:
+        return HTMLResponse(LOGIN_PAGE, status_code=403)
+    response = RedirectResponse("/", status_code=303, headers={"Referrer-Policy": "no-referrer"})
+    response.set_cookie(
+        cookie_name(request.headers["host"]),
+        session,
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https",
+    )
+    return response
 
 
 # ---------- Rooms & Messages ----------
+
+def _room_attachments(room_id: str, items: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep only files uploaded to this room: these paths go straight to the CLIs."""
+    folder = safe_paths.room_uploads(room_id)
+    return [a for a in items if a.get("path") and safe_paths.is_within(Path(a["path"]), folder)]
+
 
 @app.get("/api/rooms")
 async def api_list_rooms() -> dict[str, Any]:
@@ -275,7 +317,7 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
     text = req.content.strip()
-    attachments = [a for a in (req.attachments or []) if isinstance(a, dict) and a.get("path")]
+    attachments = _room_attachments(room_id, req.attachments)
     if not text and not attachments:
         raise HTTPException(status_code=400, detail="Пустое сообщение")
     if not text and attachments:
@@ -350,7 +392,7 @@ async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
 
     next_round_num = int(room.get("current_round", 0)) + 1
     comment = req.comment.strip()
-    attachments = [a for a in (req.attachments or []) if isinstance(a, dict) and a.get("path")]
+    attachments = _room_attachments(room_id, req.attachments)
     saved_msg = None
     if comment or attachments:
         saved_msg = storage.add_message(
@@ -385,7 +427,7 @@ async def api_consolidate_spec(room_id: str, req: ConsolidateReq) -> dict[str, A
     agent_id = req.agent_id if req.agent_id in agents.AGENT_CATALOG else "antigravity"
     agent_name = agents.AGENT_CATALOG[agent_id]["name"]
     preface = req.preface.strip()
-    attachments = [a for a in (req.attachments or []) if isinstance(a, dict) and a.get("path")]
+    attachments = _room_attachments(room_id, req.attachments)
     cur_round = max(1, int(room.get("current_round", 0)))
 
     user_content = f"📋 **Свести итоги / спецификацию → {agent_name}**"
@@ -430,7 +472,7 @@ async def api_upload_image(room_id: str, req: UploadImageReq) -> dict[str, Any]:
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Изображение больше 20 МБ")
 
-    upload_dir = storage.DATA_DIR / "uploads" / room_id
+    upload_dir = safe_paths.room_uploads(room_id)
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_stem = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(req.filename or "image").stem)[:32] or "image"
     fname = f"{safe_stem}_{uuid.uuid4().hex[:8]}{ext}"
@@ -447,26 +489,32 @@ async def api_upload_image(room_id: str, req: UploadImageReq) -> dict[str, Any]:
 
 @app.get("/api/uploads/{room_id}/{filename}")
 async def api_get_upload(room_id: str, filename: str) -> Any:
-    upload_dir = (storage.DATA_DIR / "uploads" / room_id).resolve()
-    target = (upload_dir / Path(filename).name).resolve()
     try:
-        target.relative_to(upload_dir)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Недопустимый путь")
+        upload_dir = safe_paths.room_uploads(room_id)
+        target = (upload_dir / filename).resolve()
+    except (PermissionError, OSError, ValueError):
+        raise HTTPException(status_code=403, detail="Недопустимый путь")
+    if target.parent != upload_dir:
+        raise HTTPException(status_code=403, detail="Недопустимый путь")
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Файл не найден")
     return FileResponse(str(target))
 
 
 @app.get("/api/local-image")
-async def api_get_local_image(path: str = Query(...)) -> Any:
-    """Serve local image files generated by agents (e.g. Nano Banana) safely — strict image extension check only."""
+async def api_get_local_image(path: str = Query(...), room_id: str = Query("")) -> Any:
+    """Serve an image strictly from the room's project folder or its uploads."""
+    # Messages saved by v1 have no room_id in the URL: they fall back to the open room.
+    room = storage.get_room(room_id or storage.get_active_room_id())
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
     try:
         target = Path(path).resolve()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Недопустимый путь")
-    if target.suffix.lower() not in agents.IMAGE_EXTENSIONS:
-        raise HTTPException(status_code=403, detail="Разрешены только файлы изображений")
+        allowed = target.suffix.lower() in agents.IMAGE_EXTENSIONS and safe_paths.is_allowed_image(target, room)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=403, detail="Недопустимый путь")
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Доступны только изображения из папки проекта и загрузок комнаты")
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Изображение не найдено")
     return FileResponse(str(target))
@@ -771,7 +819,7 @@ async def api_mcp_post(
         storage.update_room(room["id"], current_round=1, round_status="collecting")
 
     is_pass, pass_note = agents.parse_pass_response(content)
-    detected_images = agents.extract_local_image_paths(content, room.get("project_dir", ""))
+    detected_images = agents.extract_local_image_paths(content, room)
     label = agents.AGENT_CATALOG[agent_id]["name"]
     msg = storage.add_message(
         room_id=room["id"],
