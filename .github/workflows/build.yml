@@ -62,6 +62,9 @@ jobs:
         run: |
           cd desktop-tauri/src-tauri/target/release/bundle
           find . -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec du -h {} \; | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install and open the app
+        shell: bash
+        run: python desktop-tauri/sidecar/smoke_app.py desktop-tauri/src-tauri/target/release/bundle | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: ai-council-${{ matrix.os }}
