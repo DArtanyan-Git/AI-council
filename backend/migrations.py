@@ -34,14 +34,11 @@ STANDARD_PROVIDERS = [
     ("cli_codex", "Codex CLI", "cli:codex:default"),
 ]
 
-# Agents of v1, in table order. Personas are non-empty because SPEC §4.2 requires one per seat.
+# Agents of v1, in table order. Seats are equal: no roles and no personal instructions (SPEC §4.2).
 LEGACY_SEATS = [
-    ("antigravity", "Antigravity", "Архитектор", "#60a5fa",
-     "Ты архитектор совета: отвечаешь за целостность решения, границы модулей и последствия на горизонте года."),
-    ("claude", "Claude", "Скептик-критик", "#f59e0b",
-     "Ты скептик-критик совета: ищешь слабые места, непроверенные допущения и риски, предлагаешь, как их закрыть."),
-    ("codex", "Codex", "Прагматик-инженер", "#10b981",
-     "Ты прагматик-инженер совета: отвечаешь за реализуемость, простоту, тесты и конкретные шаги."),
+    ("antigravity", "Antigravity", "#60a5fa"),
+    ("claude", "Claude", "#f59e0b"),
+    ("codex", "Codex", "#10b981"),
 ]
 
 SCHEMA_V2 = """
@@ -54,7 +51,6 @@ CREATE TABLE IF NOT EXISTS providers (
 CREATE TABLE IF NOT EXISTS room_seats (
     id TEXT NOT NULL, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
     seat_order INTEGER NOT NULL, name TEXT NOT NULL, mention_handle TEXT NOT NULL,
-    role_title TEXT NOT NULL DEFAULT '', system_persona TEXT NOT NULL,
     avatar_id TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '',
     provider_id TEXT NOT NULL REFERENCES providers(id), model TEXT NOT NULL DEFAULT '',
     debate_model TEXT, effort TEXT NOT NULL DEFAULT '',
@@ -172,18 +168,18 @@ def sync_seats_from_legacy(conn: sqlite3.Connection) -> None:
         configs = _json(room["agent_configs"], {})
         active = _json(room["active_agents"], [])
         paused = _json(room["paused_agents"], {})
-        for order, (aid, name, role, color, persona) in enumerate(LEGACY_SEATS):
+        for order, (aid, name, color) in enumerate(LEGACY_SEATS):
             cfg = configs.get(aid) if isinstance(configs.get(aid), dict) else {}
             pause = paused.get(aid) if isinstance(paused.get(aid), dict) else {}
             conn.execute(
                 """
-                INSERT INTO room_seats (id, room_id, seat_order, name, mention_handle, role_title, system_persona,
-                                        avatar_id, color, provider_id, model, effort, enabled, paused_reason)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO room_seats (id, room_id, seat_order, name, mention_handle, avatar_id, color,
+                                        provider_id, model, effort, enabled, paused_reason)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(room_id, id) DO UPDATE SET model=excluded.model, effort=excluded.effort,
                     enabled=excluded.enabled, paused_reason=excluded.paused_reason
                 """,
-                (aid, room["id"], order, name, f"@{aid}", role, persona, aid, color, f"cli_{aid}",
+                (aid, room["id"], order, name, f"@{aid}", aid, color, f"cli_{aid}",
                  str(cfg.get("model") or ""), str(cfg.get("effort") or ""), int(aid in active),
                  str(pause.get("reason") or "")),
             )

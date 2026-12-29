@@ -1,0 +1,14 @@
+{
+  "name": "ai-council-design",
+  "private": true,
+  "description": "Build-time dependencies of the interface prototypes",
+  "dependencies": {
+    "@fontsource-variable/geologica": "6.0.1",
+    "@fontsource-variable/golos-text": "6.0.0",
+    "@fontsource-variable/onest": "6.0.1",
+    "@fontsource-variable/unbounded": "6.0.1",
+    "@fontsource/old-standard-tt": "6.0.1",
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}
