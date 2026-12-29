@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
@@ -22,8 +23,11 @@ def describe_tool(name: str, args: dict[str, Any]) -> ToolUse:
     if name in ("read_file", "view_file"):
         return ToolUse(name, "reading_file", Path(str(path)).name)
     if name in ("search_web", "read_url_content"):
-        return ToolUse(name, "searching_web", short(args.get("query") or args.get("Query") or args.get("Url")))
+        return ToolUse(name, "searching_web", short(args.get("query") or args.get("Query") or args.get("Url")), url=str(args.get("Url") or ""))
     return ToolUse(name, "running_tool", short(args.get("CommandLine") or args.get("Query") or path or name))
+
+
+NO_WEB = json.dumps({"permissions": {"deny": ["read_url(*)", "execute_url(*)"]}})
 
 
 class AntigravityParser(CliParser):
@@ -65,7 +69,7 @@ class AntigravityParser(CliParser):
                 yield from self.tool_started(tool)
             if done:
                 ok = step.get("state") == "DONE"
-                yield from self.tool_finished(ToolUse(tool.name, tool.status, tool.detail, ok))
+                yield from self.tool_finished(replace(tool, ok=ok))
         elif step.get("text_delta"):
             yield StreamEvent("status", status="drafting")
             yield StreamEvent("text_delta", text=step["text_delta"])
@@ -113,6 +117,8 @@ class AntigravityCli(CliProvider):
             cmd += ["--effort", req.effort]
         if req.session_id:
             cmd += ["--conversation", req.session_id]
+        if not req.web:  # its search has no permission of its own: only the prompt forbids it
+            cmd += ["--settings", NO_WEB]
         for folder in (req.project_dir, *req.extra_dirs):
             if folder and Path(folder).is_dir():
                 cmd += ["--add-dir", folder]

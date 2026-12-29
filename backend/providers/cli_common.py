@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Iterator
 
 from .. import config
-from .base import BaseProvider, StreamEvent, ToolUse, TurnRequest, TurnResult, is_auth_error, is_quota_error
+from .base import BaseProvider, Capabilities, StreamEvent, ToolUse, TurnRequest, TurnResult, is_auth_error, is_quota_error
 
 if sys.platform == "win32":
     from .win_job import Job
@@ -181,6 +181,9 @@ class CliProvider(BaseProvider):
 
     def available(self) -> bool:
         return bool(self.find())
+
+    def capabilities(self, model: str = "") -> Capabilities:
+        return Capabilities(True, True, True, True, True, True, "subscription", self.quota_group)
 
     async def stream(self, req: TurnRequest) -> AsyncIterator[StreamEvent]:
         started = time.monotonic()

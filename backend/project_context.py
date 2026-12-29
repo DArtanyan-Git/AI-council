@@ -7,7 +7,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from pathspec import GitIgnoreSpec
 
 IGNORED_DIRS = {
     ".git",
@@ -45,6 +47,14 @@ BINARY_EXTENSIONS = {
     ".mp3", ".mp4", ".wav", ".avi", ".mov", ".mkv", ".webm", ".db", ".sqlite",
     ".sqlite3", ".bin", ".dat", ".pak", ".asar",
 }
+
+# Never shown to a model, whatever the project itself says: the text may leave the computer.
+SECRET_FILES = [
+    ".env", ".env.*", "!.env.example", "!.env.sample", "!.env.template", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore",
+    "*.jks", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "secrets.*", "credentials", "credentials*.json",
+    "client_secret*.json", "service-account*.json", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials",
+    ".aws/", ".ssh/", ".gnupg/",
+]
 
 STACK_SIGNATURES = {
     "package.json": "Node.js",
@@ -112,13 +122,41 @@ def _safe_resolve(project_dir: str, rel_path: str) -> Path:
         target.relative_to(root)
     except ValueError as exc:
         raise ValueError("Доступ за пределы выбранной папки проекта запрещён.") from exc
+    if sys.platform == "win32" and ":" in str(target.relative_to(root)):  # `.env::$DATA` is another name of `.env`
+        raise ValueError("Недопустимое имя файла.")
     return target
+
+
+def hidden_from_models(project_dir: str) -> Callable[[Path], bool]:
+    """Check for one project: secrets, whatever .gitignore and .councilignore of its root name, and links leading outside."""
+    root = Path(project_dir).resolve()
+    lines: list[str] = []
+    for name in (".gitignore", ".councilignore"):
+        try:
+            lines += (root / name).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+    ignored, secret = GitIgnoreSpec.from_lines(lines), GitIgnoreSpec.from_lines(SECRET_FILES)
+
+    def hidden(path: Path) -> bool:
+        real = path.resolve()
+        if not real.is_relative_to(root):
+            return True
+        # A link is judged both by its own name and by the file behind it
+        for rel in {path.relative_to(root).as_posix(), real.relative_to(root).as_posix()}:
+            name = f"{rel}/" if real.is_dir() else rel
+            if ignored.match_file(name) or secret.match_file(name.lower()):
+                return True
+        return False
+
+    return hidden
 
 
 def list_project_tree(
     project_dir: str,
     max_files: int = 300,
     max_depth: int = 4,
+    for_model: bool = False,
 ) -> dict[str, Any]:
     if not project_dir or not Path(project_dir).is_dir():
         return {
@@ -136,6 +174,7 @@ def list_project_tree(
     stack_set: list[str] = []
     flat_files: list[dict[str, Any]] = []
     truncated = False
+    hidden = hidden_from_models(project_dir) if for_model else lambda _: False
 
     def walk_node(current: Path, depth: int) -> list[dict[str, Any]]:
         nonlocal truncated
@@ -153,7 +192,7 @@ def list_project_tree(
         for entry in entries:
             name = entry.name
             if entry.is_dir():
-                if name in IGNORED_DIRS or (name.startswith(".") and name not in {".github", ".claude"}):
+                if name in IGNORED_DIRS or (name.startswith(".") and name not in {".github", ".claude"}) or hidden(entry):
                     continue
                 children = walk_node(entry, depth + 1)
                 nodes.append(
@@ -169,6 +208,8 @@ def list_project_tree(
                     label = STACK_SIGNATURES[name]
                     if label not in stack_set:
                         stack_set.append(label)
+                if hidden(entry):
+                    continue
                 if len(flat_files) >= max_files:
                     truncated = True
                     continue
@@ -208,8 +249,11 @@ def read_project_file(
     start_line: int = 1,
     end_line: int = 400,
     max_chars: int = 36000,
+    for_model: bool = False,
 ) -> dict[str, Any]:
     target = _safe_resolve(project_dir, rel_path)
+    if for_model and hidden_from_models(project_dir)(target):
+        raise PermissionError(f"Файл закрыт для моделей (секрет или правило .gitignore / .councilignore): {rel_path}")
     if not target.is_file():
         raise FileNotFoundError(f"Файл не найден: {rel_path}")
     if target.suffix.lower() in BINARY_EXTENSIONS:
@@ -245,6 +289,7 @@ def search_project(
     query: str,
     max_results: int = 40,
     case_sensitive: bool = False,
+    for_model: bool = False,
 ) -> dict[str, Any]:
     if not project_dir or not Path(project_dir).is_dir():
         return {"query": query, "matches": [], "error": "Папка проекта не выбрана."}
@@ -254,19 +299,22 @@ def search_project(
     root = Path(project_dir).resolve()
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
-        pattern = re.compile(query, flags)
+        # A model looks for plain text: its regular expression could hang the search for minutes
+        pattern = re.compile(re.escape(query) if for_model else query, flags)
     except re.error:
         pattern = re.compile(re.escape(query), flags)
+    hidden = hidden_from_models(project_dir) if for_model else lambda _: False
 
     matches: list[dict[str, Any]] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             d for d in dirnames
             if d not in IGNORED_DIRS and not (d.startswith(".") and d not in {".github", ".claude"})
+            and not hidden(Path(dirpath) / d)
         ]
         for fname in filenames:
             fpath = Path(dirpath) / fname
-            if fpath.suffix.lower() in BINARY_EXTENSIONS:
+            if fpath.suffix.lower() in BINARY_EXTENSIONS or hidden(fpath):
                 continue
             try:
                 if fpath.stat().st_size > 1_000_000:
@@ -303,7 +351,7 @@ def build_project_context_summary(
             base += "\nДополнительные папки-референсы:\n" + "\n".join(f"  - {d}" for d in extra_valid)
         return base
 
-    info = list_project_tree(project_dir, max_files=140, max_depth=3)
+    info = list_project_tree(project_dir, max_files=140, max_depth=3, for_model=True)
     lines: list[str] = [
         f"Основная папка проекта: {info['project_dir']}",
     ]
@@ -335,7 +383,7 @@ def build_project_context_summary(
             if used >= max_pinned_chars:
                 break
             try:
-                res = read_project_file(project_dir, rel, start_line=1, end_line=220, max_chars=max_pinned_chars - used)
+                res = read_project_file(project_dir, rel, start_line=1, end_line=220, max_chars=max_pinned_chars - used, for_model=True)
                 used += len(res["content"])
                 lines.append(f"\n--- ФАЙЛ: {rel} (строки {res['start_line']}-{res['end_line']} из {res['total_lines']}) ---")
                 lines.append(res["content"])

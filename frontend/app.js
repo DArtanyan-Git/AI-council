@@ -18,6 +18,9 @@ const state = {
   busy: false,
   projectTree: null,
   agentStatus: { cli: {}, quotas: {}, quota_groups: {}, mcp_presence: {}, mcp_setup: { apps: {} } },
+  models: [],
+  modelFilters: new Set(),
+  pickingFor: "",
   thinkingSeats: {},
   renaming: false,
   pendingAttachments: [],
@@ -56,7 +59,9 @@ async function api(method, path, body = null) {
 const allSeats = () => state.room?.seats || [];
 const seatById = (id) => allSeats().find((s) => s.id === id);
 const seatNames = (ids) => (ids || []).map((id) => seatById(id)?.name).filter(Boolean).join(", ");
-const appName = (app) => state.agentStatus.cli?.[app]?.name || app;
+const apiConnections = () => state.agentStatus.connections?.connected || [];
+const appName = (app) => state.agentStatus.cli?.[app]?.name || apiConnections().find((c) => c.app === app)?.name || app;
+const modelInfo = (providerId, id) => state.models.find((m) => m.provider_id === providerId && m.id === id);
 
 /** Name, letters and colour of whoever wrote the message. A member who has left keeps the name, in grey. */
 function authorOf(msg) {
@@ -317,6 +322,7 @@ async function initApp() {
   bindEvents();
   connectWs();
   await Promise.all([refreshRoomsList(), refreshAgentsStatus()]);
+  await loadModels();
   if (state.activeRoomId) {
     await openRoom(state.activeRoomId);
   }
@@ -334,6 +340,11 @@ async function refreshRoomsList() {
   renderRecentProjects();
 }
 
+/** Catalogues of the connected APIs: hundreds of models, so they travel apart from the status. */
+async function loadModels() {
+  state.models = apiConnections().length ? (await api("GET", "/api/models")).models : [];
+}
+
 async function refreshAgentsStatus() {
   state.agentStatus = await api("GET", "/api/agents/status");
   renderAgentsSidebar();
@@ -343,6 +354,7 @@ async function refreshAgentsStatus() {
 async function refreshAgentsLive() {
   try {
     state.agentStatus = await api("POST", "/api/agents/refresh");
+    await loadModels();
     // The default model of a CLI is known only now, and "same model" depends on it
     if (state.room) state.room = (await api("GET", `/api/rooms/${state.room.id}`)).room;
     renderAgentsSidebar();
@@ -433,6 +445,10 @@ function renderRoomHeader() {
   accessBtn.textContent = !isFull ? "🔒 Только чтение" : writer ? `🔓 Пишет: ${writer.name}` : "🔓 Выберите, кто пишет";
   accessBtn.classList.toggle("btn-access-full", isFull);
   accessBtn.classList.toggle("btn-access-readonly", !isFull);
+
+  const webOn = state.room.web_search_enabled;
+  $("btnToggleWeb").textContent = `🌐 Поиск в интернете: ${webOn ? "вкл" : "выкл"}`;
+  $("btnToggleWeb").setAttribute("aria-pressed", webOn);
 
   renderSeatPickers();
   renderExtraDirs();
@@ -574,7 +590,7 @@ function updateComposerLabels() {
       : "Режим Совет: Enter тихо добавит в буфер · @имя — сразу ответит · @all или Ctrl+Enter — Раунд всех";
 }
 
-const fmtTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
+const fmtTokens = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
 
 /** Limits of a subscription. Members with the same quota group show the same numbers. */
 function quotaHtml(aid) {
@@ -587,7 +603,7 @@ function quotaHtml(aid) {
       const reset = w.reset_at && w.reset_at <= now;
       const used = reset ? 0 : Math.round(w.used_pct);
       const when = w.reset_at && !reset ? `, сброс ${new Date(w.reset_at * 1000).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : "";
-      return `<span class="agent-quota ${used >= 90 ? "high" : ""}" title="Общий лимит подписки${escapeHtml(when)}">${escapeHtml(w.label)}: ${used}%</span>`;
+      return `<span class="agent-quota ${used >= 90 ? "high" : ""}" title="Общий лимит${escapeHtml(when)}">${escapeHtml(w.label)}: ${used}%</span>`;
     })
     .join("")}</div>`;
 }
@@ -598,8 +614,8 @@ function usageBadge(usage) {
   const input = usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens;
   const hit = input ? Math.round((usage.cache_read_tokens / input) * 100) : 0;
   const paid = usage.billing === "api_payg";
-  const cost = usage.cost_usd == null ? "" : paid ? ` · $${usage.cost_usd.toFixed(4)}` : ` · ≈$${usage.cost_usd.toFixed(2)}`;
-  const note = usage.cost_usd == null || paid ? "" : ". Сумма по ценам API, подписка её не списывает";
+  const cost = usage.billing === "free" ? " · бесплатно" : usage.billing === "local" ? " · локально" : usage.cost_usd == null ? "" : paid ? ` · $${usage.cost_usd.toFixed(4)}` : ` · ≈$${usage.cost_usd.toFixed(2)}`;
+  const note = usage.cost_usd == null || usage.billing !== "subscription" ? "" : ". Сумма по ценам API, подписка её не списывает";
   const title = `Вход ${input}, из них из кэша ${usage.cache_read_tokens}, ответ ${usage.output_tokens}${note}`;
   return `<span class="msg-badge" title="${escapeHtml(title)}">${fmtTokens(input)} → ${fmtTokens(usage.output_tokens)} · кэш ${hit}%${cost}</span>`;
 }
@@ -610,6 +626,16 @@ function toolsBadge(tools) {
   return `<span class="msg-badge" title="${escapeHtml(title)}">🔧 ${tools.length}</span>`;
 }
 
+/** Pages behind an answer. They open in the user's browser, see /api/open-link. */
+function sourcesHtml(sources) {
+  if (!sources?.length) return "";
+  const links = sources.map((s) => {
+    const host = new URL(s.url).hostname.replace(/^www\./, "");
+    return `<a href="${escapeHtml(s.url)}" data-source target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">${escapeHtml(s.title === s.url ? host : s.title)} <span>${escapeHtml(host)}</span></a>`;
+  });
+  return `<div class="msg-sources"><span>🌐 Источники:</span>${links.join("")}</div>`;
+}
+
 /** What the member is doing now, in a few words. */
 function seatStatus(seat) {
   if (seat.paused_reason) return { text: "⏸ На паузе (лимит)", cls: "paused", title: seat.paused_reason };
@@ -618,6 +644,12 @@ function seatStatus(seat) {
     if (state.agentStatus.mcp_presence?.[seat.app]?.connected) return { text: "🟢 MCP активен", cls: "ok", title: "" };
     return { text: state.agentStatus.mcp_setup?.apps?.[seat.app]?.installed ? "MCP готов" : "Настрой MCP", cls: "", title: "" };
   }
+  if (seat.transport === "http") {
+    if (!seat.model) return { text: "Выберите модель", cls: "", title: "" };
+    const connection = apiConnections().find((c) => c.app === seat.app);
+    if (connection?.error) return { text: "Нет связи", cls: "", title: connection.error };
+    return { text: connection?.local ? "Локальная модель" : "API готов", cls: "ok", title: "" };
+  }
   if (state.sessions?.[seat.id]?.session_id) return { text: "⚡ Сессия в кэше", cls: "ok", title: "Сессия сохранена в кэше" };
   return state.agentStatus.cli?.[seat.app]?.cli_available ? { text: "CLI готов", cls: "ok", title: "" } : { text: "CLI не найден", cls: "", title: "" };
 }
@@ -625,23 +657,44 @@ function seatStatus(seat) {
 const optionsHtml = (items, current) =>
   items.map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === current ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
 
+const EFFORT_LABELS = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High (xhigh)", max: "Max" };
+
+/** Model and reasoning level. An API has hundreds of models, so it gets a window with search instead of a list. */
+function modelControlsHtml(seat) {
+  if (seat.transport === "http") {
+    const info = modelInfo(seat.provider_id, seat.model);
+    const efforts = [{ value: "", label: "По умолчанию" }, ...(info?.efforts || []).map((e) => ({ value: e, label: EFFORT_LABELS[e] || e }))];
+    return `
+      <button class="agent-select agent-model" data-act="pick-model" title="${escapeHtml(seat.model || "Модель не выбрана")}">${escapeHtml(info?.name || seat.model || "Выбрать модель…")}</button>
+      <select class="agent-select" data-act="effort" title="Уровень рассуждения (effort)" ${info?.efforts?.length ? "" : "disabled"}>${optionsHtml(efforts, seat.effort)}</select>`;
+  }
+  const cli = state.agentStatus.cli?.[seat.app];
+  const models = [...(cli?.models || [{ value: "", label: "По умолчанию" }])];
+  if (seat.model && !models.some((o) => o.value === seat.model)) models.push({ value: seat.model, label: seat.model });
+  models.push({ value: "__custom__", label: "✏️ Своя модель..." });
+  const efforts = cli?.efforts || [{ value: "", label: "По умолчанию" }];
+  return `
+      <select class="agent-select" data-act="model" title="Модель">${optionsHtml(models, seat.model)}</select>
+      <select class="agent-select" data-act="effort" title="Уровень рассуждения (effort)">${optionsHtml(efforts, seat.effort)}</select>`;
+}
+
 function seatCardHtml(seat) {
   const cli = state.agentStatus.cli || {};
   const name = escapeHtml(seat.name);
-  const models = [...(cli[seat.app]?.models || [{ value: "", label: "По умолчанию" }])];
-  if (seat.model && !models.some((o) => o.value === seat.model)) models.push({ value: seat.model, label: seat.model });
-  models.push({ value: "__custom__", label: "✏️ Своя модель..." });
-  const efforts = cli[seat.app]?.efforts || [{ value: "", label: "По умолчанию" }];
-  const apps = Object.keys(cli).length ? Object.keys(cli) : [seat.app];
+  const apps = Object.keys(cli);
   const providers = [
     ...apps.map((app) => ({ value: `cli_${app}`, label: `${appName(app)}: CLI` })),
     ...apps.map((app) => ({ value: `mcp_${app}`, label: `${appName(app)}: приложение (MCP)` })),
+    ...apiConnections().map((c) => ({ value: c.id, label: `${c.name}: ${c.local ? "на этом компьютере" : "API"}` })),
+    { value: "__connect__", label: "＋ Подключить модель по API…" },
   ];
   const status = seatStatus(seat);
   const hasSession = Boolean(state.sessions?.[seat.id]?.session_id);
   const canWrite = seat.transport === "cli";
   const action = seat.paused_reason
     ? `<button class="agent-mini-action" data-act="resume" title="Снять с паузы и вернуть в совет">▶ Вернуть</button>`
+    : seat.transport === "http"
+      ? `<button class="agent-mini-action" data-act="connections" title="Подключения и ключи">🔌</button>`
     : canWrite
       ? `<button class="agent-mini-action" data-act="login" title="Открыть окно входа в ${escapeHtml(appName(seat.app))}">🔑</button>`
       : `<button class="agent-mini-action" data-act="ping" title="Скопировать приглашение для приложения">📋</button>`;
@@ -659,10 +712,9 @@ function seatCardHtml(seat) {
     </div>
     <select class="agent-select agent-provider" data-act="provider" title="Через что отвечает участник">${optionsHtml(providers, seat.provider_id)}</select>
     <div class="agent-config-row">
-      <select class="agent-select" data-act="model" title="Модель">${optionsHtml(models, seat.model)}</select>
-      <select class="agent-select" data-act="effort" title="Уровень рассуждения (effort)">${optionsHtml(efforts, seat.effort)}</select>
+      ${modelControlsHtml(seat)}
     </div>
-    ${canWrite ? quotaHtml(seat.app) : ""}
+    ${seat.transport === "mcp" ? "" : quotaHtml(seat.app)}
     <div class="agent-card-bottom">
       <span class="agent-status-pill ${status.cls}" title="${escapeHtml(status.title)}">${status.text}</span>
       <div class="agent-bottom-actions">
@@ -729,7 +781,17 @@ async function onSeatAction(e) {
     } else if (act === "remove") {
       if (!confirm(`${seat.name}: убрать из совета? Сообщения останутся в комнате.`)) return;
       await api("DELETE", `/api/rooms/${state.activeRoomId}/seats/${seat.id}`);
-    } else if (act === "provider") await patchSeat(seat.id, { provider_id: el.value });
+    } else if (act === "provider") {
+      if (el.value === "__connect__") {
+        renderAgentsSidebar();
+        openMcpModal();
+      } else {
+        const providerId = el.value; // the card is redrawn while the change is being saved
+        await patchSeat(seat.id, { provider_id: providerId });
+        if (providerId.startsWith("http_") && !seatById(seat.id)?.model) openModelPicker(seat.id);
+      }
+    } else if (act === "pick-model") openModelPicker(seat.id);
+    else if (act === "connections") openMcpModal();
     else if (act === "effort") await patchSeat(seat.id, { effort: el.value });
     else if (act === "model") {
       const value = el.value === "__custom__" ? prompt(`${seat.name}: точное название модели`, seat.model) : el.value;
@@ -825,7 +887,7 @@ function appendMessageElement(msg) {
 
   const dur = msg.meta?.duration_ms ? `${(msg.meta.duration_ms / 1000).toFixed(1)}с` : "";
   const viaBadge = isMember
-    ? `<span class="msg-badge ${msg.via === "mcp" ? "mcp" : ""}">${msg.via === "mcp" ? "MCP Desktop" : "CLI"}</span>`
+    ? `<span class="msg-badge ${msg.via === "mcp" ? "mcp" : ""}">${{ mcp: "MCP Desktop", api: "API" }[msg.via] || "CLI"}</span>`
     : "";
   const modelTag =
     isMember && msg.meta?.model && msg.meta.model !== "default"
@@ -854,7 +916,9 @@ function appendMessageElement(msg) {
     : "";
 
   let extraActions = "";
-  if (msg.meta?.needs_auth && seat) {
+  if (msg.meta?.needs_auth && seat?.transport === "http") {
+    extraActions = `<div class="msg-actions"><button class="btn btn-primary btn-sm" data-inline-connections>🔌 Открыть подключения</button></div>`;
+  } else if (msg.meta?.needs_auth && seat) {
     extraActions = `
       <div class="msg-actions">
         <button class="btn btn-primary btn-sm" data-inline-login="${seat.app}">🔑 Войти в ${escapeHtml(appName(seat.app))} CLI</button>
@@ -889,8 +953,12 @@ function appendMessageElement(msg) {
     </div>
     <div class="msg-body">${renderMarkdown(msg.content)}</div>
     ${imagesHtml}
+    ${sourcesHtml(msg.meta?.sources)}
     ${extraActions}
   `;
+
+  card.querySelector("[data-inline-connections]")?.addEventListener("click", openMcpModal);
+
 
   card.querySelectorAll("[data-lightbox-url]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -1339,9 +1407,214 @@ async function synthesizeVerdictWith(seatId, btn) {
 
 async function openMcpModal() {
   $("mcpModal").classList.remove("hidden");
-  $("mcpModalBody").innerHTML = "Загрузка статуса...";
+  closeConnectForm();
   await refreshAgentsStatus();
+  renderConnections();
+  renderWebSearchForm(state.agentStatus.web_search?.engine);
   renderMcpModal();
+  // Local servers that are already running are offered with one click
+  const { found } = await api("POST", "/api/connections/detect").catch(() => ({ found: {} }));
+  state.localFound = found;
+  renderConnections();
+}
+
+/** After any change of the connections: the answer of the server carries the whole new status. */
+async function applyConnections(res, message) {
+  state.agentStatus = res.status;
+  await loadModels();
+  renderConnections();
+  renderWebSearchForm(state.agentStatus.web_search?.engine);
+  renderAgentsSidebar();
+  showToast(message, 5000);
+}
+
+function renderConnections() {
+  const list = apiConnections();
+  $("apiConnections").innerHTML = list
+    .map(
+      (c) => `
+      <div class="setup-card" data-connection="${escapeHtml(c.app)}">
+        <div class="setup-card-head">
+          <div class="setup-card-title">${escapeHtml(c.name)}</div>
+          <div class="setup-badges">
+            <span class="status-tag ${c.error ? "warn" : "good"}" title="${escapeHtml(c.error)}">${c.error ? "Нет связи" : `Моделей: ${c.models}`}</span>
+            <span class="status-tag">${c.has_key ? "Ключ сохранён" : "Без ключа"}</span>
+          </div>
+        </div>
+        <div class="setup-path">${escapeHtml(c.base_url)}${c.error ? `<br>${escapeHtml(c.error)}` : ""}</div>
+        <div class="setup-actions">
+          <button class="btn btn-secondary btn-sm" data-conn="refresh">Обновить список моделей</button>
+          ${c.has_key ? `<button class="btn btn-secondary btn-sm" data-conn="key">Сменить ключ</button>` : ""}
+          <button class="btn btn-danger btn-sm" data-conn="remove">Отключить</button>
+        </div>
+      </div>`
+    )
+    .join("");
+  const presets = state.agentStatus.connections?.presets || [];
+  $("apiPresets").innerHTML =
+    presets
+      .map((p) => {
+        const found = state.localFound?.[p.app];
+        return `<button class="btn ${found == null ? "btn-secondary" : "btn-primary"} btn-sm" data-preset="${p.app}">＋ ${escapeHtml(p.name)}${found == null ? "" : ` (запущена, моделей: ${found})`}</button>`;
+      })
+      .join("") + `<button class="btn btn-secondary btn-sm" data-preset="">＋ Другой сервер</button>`;
+}
+
+function closeConnectForm() {
+  $("connectForm").classList.add("hidden");
+  $("connectForm").innerHTML = ""; // the typed key leaves the page together with the form
+}
+
+/** Form for a preset, for a new key of an existing connection, or for any other server. */
+function openConnectForm(app, name, keyUrl = "", custom = false) {
+  const form = $("connectForm");
+  form.dataset.app = app;
+  form.innerHTML = `
+    <div class="setup-card-title">${escapeHtml(name)}</div>
+    ${custom ? `
+      <label>Название<input class="text-input" name="name" maxlength="40" required /></label>
+      <label>Адрес, совместимый с OpenAI<input class="text-input" name="base_url" placeholder="https://сервер/v1" required /></label>` : ""}
+    <label>Ключ API${custom ? ", если нужен" : ""}<input class="text-input" name="key" type="password" autocomplete="new-password" spellcheck="false" ${custom ? "" : "required"} /></label>
+    ${keyUrl ? `<p class="modal-subtitle">Ключ создаётся здесь: <a href="${escapeHtml(keyUrl)}" data-source>${escapeHtml(keyUrl.replace("https://", ""))}</a></p>` : ""}
+    <div class="setup-actions">
+      <button class="btn btn-primary btn-sm" type="submit">Проверить и подключить</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-cancel>Отмена</button>
+    </div>
+    <p class="form-error" role="alert"></p>`;
+  form.classList.remove("hidden");
+  form.querySelector("input").focus();
+  form.scrollIntoView({ block: "nearest" });
+}
+
+/** Shows the refusal inside the form, next to what has to be corrected. */
+async function submitForm(form, send) {
+  const button = form.querySelector("[type=submit]");
+  const error = form.querySelector(".form-error");
+  button.disabled = true;
+  error.textContent = "";
+  try {
+    await send(Object.fromEntries(new FormData(form)));
+  } catch (err) {
+    error.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function onConnectionsClick(e) {
+  const preset = e.target.closest("[data-preset]");
+  const action = e.target.closest("[data-conn]");
+  const button = preset || action;
+  if (!button) return;
+  const app = preset ? preset.dataset.preset : action.closest("[data-connection]").dataset.connection;
+  const connection = apiConnections().find((c) => c.app === app);
+  const info = (state.agentStatus.connections?.presets || []).find((p) => p.app === app);
+  if (preset && !app) return openConnectForm("", "Другой сервер", "", true);
+  if (info?.needs_key) return openConnectForm(app, info.name, info.key_url);
+  if (action?.dataset.conn === "key") return openConnectForm(app, `${connection.name}: новый ключ`);
+  if (action?.dataset.conn === "remove" && !confirm(`Отключить ${connection.name}? ${connection.has_key ? "Ключ удалится с этого компьютера." : ""}`)) return;
+  button.disabled = true;
+  try {
+    if (action?.dataset.conn === "remove") {
+      await applyConnections(await api("DELETE", `/api/connections/${app}`), `${connection.name}: отключено`);
+    } else {
+      const res = await api("POST", "/api/connections", { app });
+      await applyConnections(res, `${info?.name || connection.name}: ${res.message}`);
+    }
+  } catch (err) {
+    showToast(err.message, 7000);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderWebSearchForm(engine) {
+  const web = state.agentStatus.web_search;
+  if (!web) return;
+  const needKey = web.need_key.includes(engine);
+  const hasKey = web.with_key.includes(engine);
+  $("webSearchForm").innerHTML = `
+    <label>Через что искать<select class="text-input" name="engine">${optionsHtml(Object.entries(web.engines).map(([value, label]) => ({ value, label })), engine)}</select></label>
+    ${engine === "searxng" ? `<label>Адрес SearXNG<input class="text-input" name="searxng_url" value="${escapeHtml(web.searxng_url)}" placeholder="http://localhost:8080" required /></label>` : ""}
+    ${needKey ? `<label>Ключ ${escapeHtml(web.engines[engine])}<input class="text-input" name="key" type="password" autocomplete="new-password" spellcheck="false" ${hasKey ? 'placeholder="Сохранён. Введите новый, чтобы заменить"' : "required"} /></label>` : ""}
+    <div class="setup-actions">
+      <button class="btn btn-primary btn-sm" type="submit">Сохранить</button>
+      ${hasKey ? `<button class="btn btn-danger btn-sm" type="button" data-forget="${engine}">Удалить ключ</button>` : ""}
+    </div>
+    <p class="form-error" role="alert"></p>`;
+}
+
+// ---------- Model picker ----------
+
+const MODEL_FILTERS = [
+  ["free", "Бесплатные", (m) => m.free && !m.local],
+  ["vision", "С картинками", (m) => m.vision],
+  ["tools", "С инструментами", (m) => m.tools],
+  ["local", "Локальные", (m) => m.local],
+  ["favorite", "★ Избранные", (m) => m.favorite],
+];
+const MODELS_SHOWN = 150;
+
+async function openModelPicker(seatId) {
+  const seat = seatById(seatId);
+  if (!seat) return;
+  state.pickingFor = seatId;
+  $("modelModalTitle").textContent = `Модель для участника ${seat.name}`;
+  $("modelSearch").value = "";
+  $("modelModal").classList.remove("hidden");
+  $("modelList").scrollTop = 0;
+  renderModelList();
+  $("modelSearch").focus();
+}
+
+function modelRowHtml(m, seat) {
+  const perMillion = (price) => `$${+(price * 1e6).toFixed(2)}`;
+  const price = m.local ? "на этом компьютере" : m.free ? "бесплатно" : m.price_in == null ? "цена неизвестна" : `${perMillion(m.price_in)} / ${perMillion(m.price_out)}`;
+  const current = m.provider_id === seat?.provider_id && m.id === seat?.model;
+  const note = [m.context ? `контекст ${fmtTokens(m.context)}` : "", m.vision ? "🖼 картинки" : "", m.tools ? "🔧 инструменты" : "без инструментов"].filter(Boolean).join(", ");
+  const key = `data-provider="${escapeHtml(m.provider_id)}" data-model="${escapeHtml(m.id)}"`;
+  return `
+    <div class="model-row ${current ? "current" : ""}">
+      <button class="model-star" ${key} data-star aria-pressed="${m.favorite}" aria-label="${escapeHtml(m.name)}: в избранное">${m.favorite ? "★" : "☆"}</button>
+      <button class="model-pick" ${key} ${current ? 'aria-current="true"' : ""}>
+        <span class="model-name">${escapeHtml(m.name)}</span>
+        <span class="model-id">${escapeHtml(m.provider)}: ${escapeHtml(m.id)}</span>
+        <span class="model-price" ${m.price_in == null || m.free ? "" : 'title="За миллион токенов: вход / ответ"'}>${price}</span>
+        <span class="model-note">${note}</span>
+      </button>
+    </div>`;
+}
+
+function renderModelList() {
+  const on = state.modelFilters;
+  $("modelFilters").innerHTML = MODEL_FILTERS.map(
+    ([id, label]) => `<button class="chip ${on.has(id) ? "active" : ""}" data-filter="${id}" aria-pressed="${on.has(id)}">${label}</button>`
+  ).join("");
+  const words = $("modelSearch").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const checks = MODEL_FILTERS.filter(([id]) => on.has(id)).map(([, , check]) => check);
+  const seat = seatById(state.pickingFor);
+  const found = state.models
+    .filter((m) => checks.every((check) => check(m)) && words.every((w) => `${m.name} ${m.id} ${m.provider}`.toLowerCase().includes(w)))
+    .sort((a, b) => b.favorite - a.favorite || (b.provider_id === seat?.provider_id) - (a.provider_id === seat?.provider_id));
+  $("modelModalCount").textContent = found.length > MODELS_SHOWN ? `Найдено ${found.length}, показаны первые ${MODELS_SHOWN}` : `Найдено ${found.length}`;
+  $("modelList").innerHTML = found.length
+    ? found.slice(0, MODELS_SHOWN).map((m) => modelRowHtml(m, seat)).join("")
+    : `<p class="modal-subtitle">${state.models.length ? "Ничего не нашлось. Уберите фильтр или измените запрос." : "Моделей нет. Проверьте подключение и обновите список в разделе «Подключения»."}</p>`;
+}
+
+async function onModelListClick(e) {
+  const btn = e.target.closest("[data-model]");
+  if (!btn) return;
+  const { provider, model } = btn.dataset;
+  if ("star" in btn.dataset) {
+    const info = modelInfo(provider, model);
+    await api("PUT", "/api/models/favorite", { provider_id: provider, model, on: !info.favorite });
+    info.favorite = !info.favorite;
+    renderModelList();
+    return;
+  }
+  $("modelModal").classList.add("hidden");
+  await patchSeat(state.pickingFor, { provider_id: provider, model, effort: "" });
 }
 
 function renderMcpModal() {
@@ -1627,6 +1900,13 @@ function bindEvents() {
     );
   });
 
+  $("btnToggleWeb").addEventListener("click", async () => {
+    if (!state.room) return;
+    const on = !state.room.web_search_enabled;
+    await api("PATCH", `/api/rooms/${state.activeRoomId}`, { web_search_enabled: on });
+    showToast(on ? "🌐 Участники могут искать в интернете" : "🌐 Участники отвечают без интернета");
+  });
+
   $("agentsList").addEventListener("click", onSeatAction);
   $("agentsList").addEventListener("change", onSeatAction);
   $("btnAddSeat").addEventListener("click", async () => {
@@ -1786,7 +2066,8 @@ function bindEvents() {
       e.preventDefault();
       toggleVoiceInput();
     } else if (e.key === "Escape") {
-      $("mcpModal").classList.add("hidden");
+      closeConnections();
+      $("modelModal").classList.add("hidden");
       $("fileModal").classList.add("hidden");
       $("handoffModal").classList.add("hidden");
       $("lightboxModal").classList.add("hidden");
@@ -1795,9 +2076,57 @@ function bindEvents() {
 
   // Modals
   $("btnOpenMcpModal").addEventListener("click", openMcpModal);
-  $("btnCloseMcpModal").addEventListener("click", () => $("mcpModal").classList.add("hidden"));
+  const closeConnections = () => {
+    $("mcpModal").classList.add("hidden");
+    closeConnectForm();
+  };
+  $("btnCloseMcpModal").addEventListener("click", closeConnections);
   $("mcpModal").addEventListener("click", (e) => {
-    if (e.target.id === "mcpModal") $("mcpModal").classList.add("hidden");
+    if (e.target.id === "mcpModal") closeConnections();
+  });
+  $("apiConnections").addEventListener("click", onConnectionsClick);
+  $("apiPresets").addEventListener("click", onConnectionsClick);
+  $("connectForm").addEventListener("click", (e) => {
+    if (e.target.closest("[data-cancel]")) closeConnectForm();
+  });
+  $("connectForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitForm(e.target, async (fields) => {
+      const res = await api("POST", "/api/connections", { app: e.target.dataset.app, ...fields });
+      closeConnectForm();
+      await applyConnections(res, res.message);
+    });
+  });
+  $("webSearchForm").addEventListener("change", (e) => {
+    if (e.target.name === "engine") renderWebSearchForm(e.target.value);
+  });
+  $("webSearchForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitForm(e.target, async (fields) => applyConnections(await api("PUT", "/api/web-search", fields), "Поиск сохранён"));
+  });
+  $("webSearchForm").addEventListener("click", async (e) => {
+    const engine = e.target.closest("[data-forget]")?.dataset.forget;
+    if (engine) applyConnections(await api("DELETE", `/api/web-search/${engine}/key`), "Ключ удалён");
+  });
+
+  $("btnCloseModelModal").addEventListener("click", () => $("modelModal").classList.add("hidden"));
+  $("modelModal").addEventListener("click", (e) => {
+    if (e.target.id === "modelModal") $("modelModal").classList.add("hidden");
+  });
+  $("modelSearch").addEventListener("input", renderModelList);
+  $("modelFilters").addEventListener("click", (e) => {
+    const id = e.target.closest("[data-filter]")?.dataset.filter;
+    if (!id) return;
+    if (!state.modelFilters.delete(id)) state.modelFilters.add(id);
+    renderModelList();
+  });
+  $("modelList").addEventListener("click", onModelListClick);
+
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest("a[data-source]");
+    if (!link) return;
+    e.preventDefault();
+    api("POST", "/api/open-link", { url: link.href }).catch((err) => showToast(err.message));
   });
 
   $("btnCloseHandoffModal").addEventListener("click", () => $("handoffModal").classList.add("hidden"));

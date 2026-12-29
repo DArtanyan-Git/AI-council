@@ -339,3 +339,33 @@ def test_paid_usage_adds_to_the_room_budget(council):
     storage.add_usage(room_id, "s", "p", "g", "m", Usage(1, 0, 0, 1, cost_usd=0.5, billing="api_payg").as_dict())
     with storage.get_conn() as c:
         assert c.execute("SELECT budget_spent_usd FROM rooms WHERE id = ?", (room_id,)).fetchone()[0] == 0.5
+
+
+# ---------- Internet of the room ----------
+
+@pytest.mark.parametrize("app, on, off", [
+    ("claude", ["--allowedTools", "WebSearch,WebFetch"], ["--disallowedTools", "WebSearch,WebFetch"]),
+    ("codex", [], ["-c", 'web_search="disabled"']),
+    ("antigravity", [], ["--settings", '{"permissions": {"deny": ["read_url(*)", "execute_url(*)"]}}']),
+])
+def test_internet_can_be_switched_off(app, on, off):
+    def has(cmd, part):
+        return any(cmd[i:i + len(part)] == part for i in range(len(cmd)))
+
+    allowed, denied = (REGISTRY[app].command("x", TurnRequest("q", web=web)) for web in (True, False))
+    assert has(allowed, on) and has(denied, off) and not has(allowed, off)
+
+
+def test_opened_page_becomes_a_source():
+    from backend.agents import web_sources
+    from backend.providers import TurnResult, cli_claude, cli_codex
+
+    opened = cli_claude.describe_tool("WebFetch", {"url": "https://a.org/x"})
+    searched = cli_claude.describe_tool("WebSearch", {"query": "q"})
+    codex = cli_codex.describe_item({"type": "web_search", "query": "", "action": {"type": "open_page", "url": "https://b.org/"}})
+    run = TurnResult("claude", content="", tools=[opened, searched, codex, opened])
+    answer = "См. [Новости](https://c.org/n), https://a.org/x и https://d.org/y. Сервер: http://localhost:4317/"
+    assert web_sources([run], answer, None) == [
+        {"url": "https://a.org/x", "title": "https://a.org/x"}, {"url": "https://b.org/", "title": "https://b.org/"},
+        {"url": "https://c.org/n", "title": "Новости"}, {"url": "https://d.org/y", "title": "https://d.org/y"}]
+    assert not web_sources([TurnResult("claude", content="")], answer, None)  # nobody has been on the web

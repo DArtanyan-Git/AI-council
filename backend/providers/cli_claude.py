@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -17,7 +18,7 @@ def describe_tool(name: str, args: dict[str, Any]) -> ToolUse:
     if name in ("Read", "NotebookRead"):
         return ToolUse(name, "reading_file", Path(str(args.get("file_path") or "")).name)
     if name in ("WebSearch", "WebFetch"):
-        return ToolUse(name, "searching_web", short(args.get("query") or args.get("url")))
+        return ToolUse(name, "searching_web", short(args.get("query") or args.get("url")), url=str(args.get("url") or ""))
     if name in ("Grep", "Glob"):
         return ToolUse(name, "running_tool", short(args.get("pattern")))
     return ToolUse(name, "running_tool", short(args.get("command") or args.get("file_path") or name))
@@ -52,7 +53,7 @@ class ClaudeParser(CliParser):
             for part in self._parts(ev.get("message") or {}):
                 tool = self.running.pop(str(part.get("tool_use_id")), None)
                 if tool:
-                    yield from self.tool_finished(ToolUse(tool.name, tool.status, tool.detail, not part.get("is_error")))
+                    yield from self.tool_finished(replace(tool, ok=not part.get("is_error")))
         elif kind == "rate_limit_event":
             yield from self._limits(ev.get("rate_limit_info") or {})
         elif kind == "result":
@@ -152,6 +153,8 @@ class ClaudeCli(CliProvider):
             cmd += ["--effort", req.effort]
         if req.session_id:
             cmd += ["--resume", req.session_id]
+        # Without the permission `-p` refuses the web tools: there is nobody to ask.
+        cmd += ["--allowedTools" if req.web else "--disallowedTools", "WebSearch,WebFetch"]
         for folder in (req.project_dir, *req.extra_dirs):
             if folder and Path(folder).is_dir():
                 cmd += ["--add-dir", folder]

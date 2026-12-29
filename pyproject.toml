@@ -12,6 +12,9 @@ dependencies = [
     "pydantic>=2.9",
     "mcp>=1.9",
     "keyring>=25",
+    "httpx2>=2.18,<3",
+    "anthropic>=2.25,<3",
+    "pathspec>=1,<2",
 ]
 
 [dependency-groups]

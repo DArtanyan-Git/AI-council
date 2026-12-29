@@ -194,3 +194,20 @@ def test_cli_never_gets_write_flags_unless_full(agent, needles, mode, resume, mo
     assert asyncio.run(run())[-1].type == "error"
     assert "dangerously" not in seen[0]
     assert all(n in seen[0] for n in needles)
+
+
+def test_sources_open_only_web_pages(user, monkeypatch):
+    opened = []
+    monkeypatch.setattr(server.webbrowser, "open", lambda url: opened.append(url) or True)
+    for bad in ("file:///C:/Windows/win.ini", "javascript:alert(1)", "calc.exe", "https://", "https://a:b@c.org/"):
+        assert user.post("/api/open-link", json={"url": bad}).status_code == 400
+    assert user.post("/api/open-link", json={"url": "https://python.org/"}).json() == {"ok": True}
+    assert opened == ["https://python.org/"]
+
+
+def test_internet_switch_of_a_room(user):
+    room = user.post("/api/rooms", json={"title": "t"}).json()["room"]
+    assert room["web_search_enabled"] is True
+    changed = user.patch(f"/api/rooms/{room['id']}", json={"web_search_enabled": False}).json()["room"]
+    assert changed["web_search_enabled"] is False
+    assert user.patch(f"/api/rooms/{room['id']}", json={"title": "x"}).json()["room"]["web_search_enabled"] is False

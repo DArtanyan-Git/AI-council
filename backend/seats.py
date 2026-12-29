@@ -1,4 +1,4 @@
-"""Members of a room (SPEC §4.2): 2-5 equal seats, each with its own name, model and CLI.
+"""Members of a room (SPEC §4.2): 2-5 equal seats, each with its own name, model and connection.
 
 `is_executor` is only the technical right to write files. It never gives weight in the discussion.
 """
@@ -28,8 +28,10 @@ class SeatError(ValueError):
 
 
 def split_provider(provider_id: str) -> tuple[str, str]:
-    """`cli_claude` -> ("cli", "claude"): the app itself is called, or its open window answers through MCP."""
+    """`cli_claude` -> ("cli", "claude"): the app itself is called, its open window answers through MCP, or an API over HTTP."""
     transport, _, app = provider_id.partition("_")
+    if transport == "http" and re.fullmatch(r"[a-z0-9]+", app):
+        return transport, app
     if transport not in ("cli", "mcp") or app not in REGISTRY:
         raise SeatError("Такого подключения нет.")
     return transport, app
@@ -82,7 +84,8 @@ def next_after(seats: list[dict[str, Any]], seat_id: str) -> str:
 
 def base_model(seat: dict[str, Any]) -> str:
     """One name for the same model under different CLIs: `opus` in Claude is `claude-opus-…` in Antigravity."""
-    model = (seat["model"] or REGISTRY[seat["app"]].default_model).lower()
+    default = REGISTRY[seat["app"]].default_model if seat["app"] in REGISTRY else ""
+    model = (seat["model"] or default).lower().rsplit("/", 1)[-1].removesuffix(":free")
     family = re.search(r"\b(opus|sonnet|haiku|fable)\b", model)
     return f"claude-{family[1]}" if family else model or f"{seat['app']} по умолчанию"
 
@@ -129,12 +132,16 @@ def _get(seats: list[dict[str, Any]], seat_id: str) -> dict[str, Any]:
     return seat
 
 
-def _check_provider(provider_id: str, others: list[dict[str, Any]]) -> tuple[str, str]:
+def _check_provider(conn: sqlite3.Connection, provider_id: str, others: list[dict[str, Any]]) -> tuple[str, str, str]:
+    """Transport, app and the model a new member of this connection starts with."""
     transport, app = split_provider(provider_id)
+    row = conn.execute("SELECT default_model FROM providers WHERE id = ?", (provider_id,)).fetchone()
+    if not row:
+        raise SeatError("Такого подключения нет.")
     # The bridge only knows which app is calling, so two members in one app could not be told apart.
     if transport == "mcp" and any(s["provider_id"] == provider_id for s in others):
         raise SeatError(f"Приложение {REGISTRY[app].name} уже отвечает по MCP за другого участника.")
-    return transport, app
+    return transport, app, row["default_model"]
 
 
 def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str = "") -> str:
@@ -144,7 +151,7 @@ def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str
     if not provider_id:  # a CLI that is installed and least used at this table
         used = [s["app"] for s in seats]
         provider_id = "cli_" + min(REGISTRY.values(), key=lambda p: (not p.find(), used.count(p.id))).id
-    _, app = _check_provider(provider_id, seats)
+    _, app, model = _check_provider(conn, provider_id, seats)
     if not name:
         taken = {s["mention_handle"].casefold() for s in seats}
         name = next(n for n in STANDARD_NAMES if handle_of(n).casefold() not in taken)
@@ -152,13 +159,14 @@ def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str
     seat_id = str(uuid.uuid4())
     conn.execute(
         """
-        INSERT INTO room_seats (id, room_id, seat_order, name, mention_handle, avatar_id, color, provider_id, effort)
-        VALUES (?, ?, (SELECT COALESCE(MAX(seat_order), -1) + 1 FROM room_seats WHERE room_id = ?), ?, ?, ?, ?, ?, ?)
+        INSERT INTO room_seats (id, room_id, seat_order, name, mention_handle, avatar_id, color, provider_id,
+                                model, effort)
+        VALUES (?, ?, (SELECT COALESCE(MAX(seat_order), -1) + 1 FROM room_seats WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?)
         """,
         (seat_id, room_id, room_id, name, handle_of(name),
          next((a for a in AVATARS if a not in {s["avatar_id"] for s in seats}), AVATARS[0]),
          next((c for c in COLORS if c not in {s["color"] for s in seats}), COLORS[0]),
-         provider_id, DEFAULT_EFFORTS[app]),
+         provider_id, model, DEFAULT_EFFORTS.get(app, "")),
     )
     return seat_id
 
@@ -174,12 +182,14 @@ def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[s
         new["name"] = clean_name(new["name"], others)
     transport = seat["transport"]
     if new["provider_id"] != seat["provider_id"]:
-        transport, app = _check_provider(new["provider_id"], others)
+        transport, app, model = _check_provider(conn, new["provider_id"], others)
         if app != seat["app"]:  # another product: neither its models nor the old session fit
-            new["model"], new["effort"] = changes.get("model", ""), changes.get("effort", DEFAULT_EFFORTS[app])
+            new["model"], new["effort"] = changes.get("model", model), changes.get("effort", DEFAULT_EFFORTS.get(app, ""))
             conn.execute("DELETE FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id))
-    if transport == "mcp" and new["is_executor"]:
+    if transport != "cli" and new["is_executor"]:
         if changes.get("is_executor"):
+            if transport == "http":
+                raise SeatError("Модели по API пока только читают файлы. Право записи можно дать участнику с CLI.")
             raise SeatError("Правами приложения, подключённого по MCP, управляет оно само. Выберите участника с CLI.")
         new["is_executor"] = False
     if new["is_executor"]:

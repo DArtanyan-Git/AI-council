@@ -245,7 +245,14 @@ def _migration_4(conn: sqlite3.Connection) -> None:
     conn.execute(MESSAGE_AUTHORS + " WHERE sender_type = ''")
 
 
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {2: _migration_2, 3: _migration_3, 4: _migration_4}
+def _migration_5(conn: sqlite3.Connection) -> None:
+    # An API keeps no session of its own: the conversation of such a member is stored here and sent again each turn.
+    _add_columns(conn, "seat_sessions", {"history_json": "TEXT NOT NULL DEFAULT '{}'"})
+
+
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5,
+}
 LATEST = max(MIGRATIONS)
 
 

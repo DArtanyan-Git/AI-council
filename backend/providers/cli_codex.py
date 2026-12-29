@@ -25,7 +25,9 @@ def describe_item(item: dict[str, Any]) -> ToolUse | None:
         inner = SHELL_WRAPPER.match(command)
         return ToolUse("shell", "running_tool", short((inner.group(1) if inner else command).strip("\"'")), ok)
     if kind == "web_search":
-        return ToolUse("web_search", "searching_web", short(item.get("query")), ok)
+        action = item.get("action") if isinstance(item.get("action"), dict) else {}
+        url = str(action.get("url") or "")
+        return ToolUse("web_search", "searching_web", short(item.get("query") or url), ok, url)
     if kind == "file_change":
         files = [Path(str(c.get("path"))).name for c in item.get("changes") or [] if isinstance(c, dict)]
         return ToolUse("file_change", "running_tool", short(", ".join(files)), ok)
@@ -129,6 +131,8 @@ class CodexCli(CliProvider):
             cmd += ["-c", f'model_reasoning_effort="{req.effort}"']
         if not resume and req.project_dir and Path(req.project_dir).is_dir():
             cmd += ["-C", req.project_dir]
+        if not req.web:
+            cmd += ["-c", 'web_search="disabled"']
         for image in req.image_paths:
             if Path(image).is_file():
                 cmd += ["-i", image]

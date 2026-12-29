@@ -38,7 +38,7 @@
 
       <div class="sidebar-footer">
         <button class="btn btn-secondary btn-full" id="btnOpenMcpModal">
-          🔌 Подключение MCP и CLI
+          🔌 Подключения
         </button>
       </div>
     </aside>
@@ -90,6 +90,7 @@
           <div class="round-participants" id="roundParticipants"></div>
         </div>
         <div class="round-bar-right">
+          <button class="btn-handoff-cap" id="btnToggleWeb" title="Могут ли участники искать в интернете и открывать страницы">🌐 Поиск в интернете: вкл</button>
           <button class="btn-handoff-cap" id="btnCycleHandoffs" title="Лимит автоматических передач слова между участниками по @имя (0 = выкл)">↪ Передачи: 2</button>
           <span class="round-hint" id="roundHint">Задайте первый вопрос — начнётся Раунд 1</span>
           <button class="btn btn-next-round hidden" id="btnNextRoundGate" title="Дать сигнал всему совету прочитать ответы коллег (и ваш комментарий, если написан) и перейти к следующему раунду">
@@ -213,16 +214,43 @@
     <div class="modal modal-lg">
       <div class="modal-header">
         <div>
-          <h2>🔌 Подключение Antigravity, Claude Desktop и Codex</h2>
-          <p class="modal-subtitle">
-            Каждый участник работает в своей родной среде (свои инструменты, память о вас и кэш сессии).
-            Выберите <strong>CLI</strong> (автозапуск раундов) или <strong>MCP</strong> (подключение открытого десктопного приложения).
-          </p>
+          <h2>🔌 Подключения</h2>
+          <p class="modal-subtitle">Через них отвечают участники. Подключение настраивается один раз для всех комнат.</p>
         </div>
         <button class="btn-icon-sm" id="btnCloseMcpModal">✕</button>
       </div>
-      <div class="modal-body" id="mcpModalBody">
-        Загрузка диагностики...
+      <div class="modal-body">
+        <h3 class="modal-section">Модели по API и на этом компьютере</h3>
+        <p class="modal-subtitle">Ключи хранятся в системном хранилище паролей. Такие участники читают файлы проекта, но не меняют их.</p>
+        <div class="setup-list" id="apiConnections"></div>
+        <div class="setup-actions" id="apiPresets"></div>
+        <form class="setup-card connect-form hidden" id="connectForm" autocomplete="off"></form>
+        <h3 class="modal-section">Поиск в интернете для этих моделей</h3>
+        <form class="setup-card connect-form" id="webSearchForm" autocomplete="off"></form>
+        <h3 class="modal-section">Программы на этом компьютере</h3>
+        <p class="modal-subtitle">
+          <strong>CLI</strong> совет запускает сам. По <strong>MCP</strong> отвечает открытое приложение.
+          В обоих случаях работают его инструменты и ваша подписка.
+        </p>
+        <div class="setup-list" id="mcpModalBody">Загрузка...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODEL PICKER -->
+  <div class="modal-backdrop hidden" id="modelModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modelModalTitle">Модель</h2>
+          <p class="modal-subtitle" id="modelModalCount" role="status"></p>
+        </div>
+        <button class="btn-icon-sm" id="btnCloseModelModal" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="search" class="text-input" id="modelSearch" placeholder="Название модели или компании" aria-label="Поиск модели" />
+        <div class="setup-actions" id="modelFilters"></div>
+        <div class="model-list" id="modelList"></div>
       </div>
     </div>
   </div>

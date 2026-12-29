@@ -71,6 +71,7 @@ def council_get_round_context(room_id: str = "", wait_for_turn_seconds: int = 0)
 
     Use this before answering in AI Council:
     - If `your_turn` is true: read `other_agents_replies` and `user_messages` (plus project files with your native tools), then call `council_post_message`.
+    - If `council_request` is not empty: do exactly what it asks (a summary or a verdict) and post the result with `council_post_message`.
     - If `your_turn` is false (`gate_status == 'waiting_for_user_gate'`): wait until the user clicks "Next Round" in AI Council.
 
     Args:

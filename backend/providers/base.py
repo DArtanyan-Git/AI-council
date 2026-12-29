@@ -4,12 +4,29 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
-from typing import Any, AsyncIterator, Literal
+from typing import TYPE_CHECKING, Any, AsyncIterator, Literal
+
+if TYPE_CHECKING:
+    from .local_tools import ToolBox
 
 Billing = Literal["subscription", "api_payg", "free", "local"]
 Status = Literal[
-    "thinking", "reading_file", "searching_web", "running_tool", "searching_memory", "drafting", "paused_quota"
+    "thinking", "reading_file", "searching_web", "running_tool", "searching_memory", "drafting", "paused_quota", "waiting_app"
 ]
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """What a member on this provider and model can do (SPEC §4.1)."""
+
+    supports_streaming: bool
+    supports_vision: bool
+    supports_tools: bool
+    supports_native_files: bool  # False: the council itself has to hand over files and the internet, see local_tools.py
+    supports_prompt_cache: bool
+    supports_reasoning_effort: bool
+    billing_type: Billing
+    shared_quota_group: str
 
 
 @dataclass(frozen=True)
@@ -59,6 +76,7 @@ class ToolUse:
     status: Status = "running_tool"
     detail: str = ""
     ok: bool = True
+    url: str = ""  # the page that was opened, for the list of sources
 
 
 @dataclass
@@ -73,6 +91,12 @@ class TurnRequest:
     image_paths: list[str] = field(default_factory=list)
     # What the previous turn of this session left in TurnResult.session_totals.
     session_totals: dict[str, Any] = field(default_factory=dict)
+    web: bool = True  # may the member use the internet
+    # Only for providers without a native session: the rules, the tools and the conversation so far.
+    system: list[str] = field(default_factory=list)
+    toolbox: ToolBox | None = None
+    history: dict[str, Any] = field(default_factory=dict)
+    cache_key: str = ""
 
 
 @dataclass
@@ -88,6 +112,8 @@ class TurnResult:
     pass_note: str = ""
     session_id: str = ""
     session_totals: dict[str, Any] = field(default_factory=dict)
+    history: dict[str, Any] = field(default_factory=dict)
+    session_broken: bool = True  # after an error: is it worth trying once more in a new session
     resumed: bool = False
     duration_ms: int = 0
     model_used: str = ""
@@ -124,6 +150,9 @@ class BaseProvider(ABC):
 
     @abstractmethod
     def stream(self, req: TurnRequest) -> AsyncIterator[StreamEvent]: ...
+
+    @abstractmethod
+    def capabilities(self, model: str = "") -> Capabilities: ...
 
     async def list_models(self) -> list[dict[str, str]]:
         """Models offered right now. Falls back to the static list when the source cannot tell."""

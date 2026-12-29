@@ -7,9 +7,11 @@ import base64
 import json
 import re
 import uuid
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -17,9 +19,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, config, mcp_installer, project_context, seats, storage
+from . import agents, config, connections, mcp_installer, project_context, seats, storage, web_tools
 from .config import DEFAULT_PORT
-from .security import paths as safe_paths
+from .security import paths as safe_paths, vault
 from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
 
 FRONTEND_DIR = config.RESOURCE_ROOT / "frontend"
@@ -68,7 +70,10 @@ orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
 
 
 @app.exception_handler(seats.SeatError)
-async def _seat_error(_: Request, exc: seats.SeatError) -> JSONResponse:
+@app.exception_handler(connections.ConnectionProblem)
+@app.exception_handler(web_tools.WebError)
+@app.exception_handler(vault.VaultUnavailable)
+async def _told_to_user(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
@@ -90,6 +95,30 @@ class UpdateRoomReq(BaseModel):
     access_mode: Literal["readonly", "full"] | None = None
     summary_seat_id: str | None = None
     max_handoffs: int | None = None
+    web_search_enabled: bool | None = None
+
+
+class ConnectReq(BaseModel):
+    app: str = ""  # a preset or an existing connection; empty: any other OpenAI-compatible server
+    name: str = ""
+    base_url: str = ""
+    key: str = ""
+
+
+class FavoriteReq(BaseModel):
+    provider_id: str
+    model: str
+    on: bool
+
+
+class WebSearchReq(BaseModel):
+    engine: str
+    searxng_url: str = ""
+    key: str = ""
+
+
+class OpenLinkReq(BaseModel):
+    url: str
 
 
 class AddSeatReq(BaseModel):
@@ -252,6 +281,7 @@ async def api_update_room(room_id: str, req: UpdateRoomReq) -> dict[str, Any]:
         access_mode=req.access_mode,
         summary_seat_id=req.summary_seat_id,
         max_handoffs=req.max_handoffs,
+        web_search_enabled=req.web_search_enabled,
     )
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
@@ -672,10 +702,13 @@ async def api_room_project_search(
 
 @app.get("/api/agents/status")
 async def api_agents_status() -> dict[str, Any]:
+    apis = connections.overview()
     return {
         "cli": agents.discover_binaries(),
         "quotas": storage.get_quotas(),
-        "quota_groups": {p.id: p.quota_group for p in agents.REGISTRY.values()},
+        "quota_groups": {p.id: p.quota_group for p in agents.REGISTRY.values()} | {c["app"]: c["quota_group"] for c in apis["connected"]},
+        "connections": apis,
+        "web_search": {**web_tools.settings(), "engines": web_tools.ENGINES, "need_key": web_tools.WITH_KEY},
         "mcp_presence": orchestrator.get_mcp_presence(),
         "mcp_setup": mcp_installer.get_mcp_setup_status(DEFAULT_PORT),
     }
@@ -686,6 +719,57 @@ async def api_agents_refresh() -> dict[str, Any]:
     """Ask the installed CLIs for their current models and limits. Takes seconds, so the page calls it after it has opened."""
     await orchestrator.refresh_agents()
     return await api_agents_status()
+
+
+@app.get("/api/models")
+async def api_models() -> dict[str, Any]:
+    """Catalogues of all connected APIs. Large, so it is asked for only when the user opens the list."""
+    return {"models": connections.catalog()}
+
+
+@app.put("/api/models/favorite")
+async def api_favorite_model(req: FavoriteReq) -> dict[str, Any]:
+    connections.set_favorite(req.provider_id, req.model, req.on)
+    return {"ok": True}
+
+
+@app.post("/api/connections")
+async def api_connect(req: ConnectReq) -> dict[str, Any]:
+    done = await connections.connect(req.app, req.name, req.base_url, req.key)
+    await orchestrator.refresh_quotas(connections.resolve(done["id"]))
+    return {**done, "status": await api_agents_status()}
+
+
+@app.post("/api/connections/detect")
+async def api_detect_local() -> dict[str, Any]:
+    return {"found": await connections.detect_local()}
+
+
+@app.delete("/api/connections/{app_id}")
+async def api_disconnect(app_id: str) -> dict[str, Any]:
+    connections.disconnect(app_id)
+    return {"status": await api_agents_status()}
+
+
+@app.put("/api/web-search")
+async def api_web_search(req: WebSearchReq) -> dict[str, Any]:
+    web_tools.configure(req.engine, req.searxng_url, req.key)
+    return {"status": await api_agents_status()}
+
+
+@app.delete("/api/web-search/{engine}/key")
+async def api_forget_search_key(engine: str) -> dict[str, Any]:
+    web_tools.forget_key(engine)
+    return {"status": await api_agents_status()}
+
+
+@app.post("/api/open-link")
+async def api_open_link(req: OpenLinkReq) -> dict[str, Any]:
+    """Sources open in the user's own browser: the application window never leaves this server."""
+    parts = urlsplit(req.url)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None:
+        raise HTTPException(status_code=400, detail="Открываются только адреса http и https.")
+    return {"ok": await asyncio.to_thread(webbrowser.open, req.url)}
 
 
 @app.post("/api/agents/{agent_id}/login")
@@ -782,6 +866,10 @@ def _compute_mcp_round_context(room: dict[str, Any], app_id: str) -> dict[str, A
         if m["sender"] == "user" and m["round_num"] >= prev_round
     ]
 
+    request = connections.MCP_APPS[app_id].request(room["id"]) if seat["transport"] == "mcp" else ""
+    if request:
+        your_turn = True
+
     gate_status = (
         "your_turn"
         if your_turn
@@ -803,6 +891,8 @@ def _compute_mcp_round_context(room: dict[str, Any], app_id: str) -> dict[str, A
         "round_status": status,
         "gate_status": gate_status,
         "your_turn": your_turn,
+        "council_request": request,
+        "internet_allowed": room["web_search_enabled"],
         "responded_in_current_round": [names[s] for s in summary["responded"] if s in names],
         "pending_in_current_round": [names[s] for s in summary["pending"]],
         "user_messages": user_messages,
@@ -891,6 +981,9 @@ async def api_mcp_post(
     if not content:
         raise HTTPException(status_code=400, detail="Пустой текст ответа")
 
+    if seat["transport"] == "mcp" and connections.MCP_APPS[agent_id].deliver(room["id"], content):
+        return {"ok": True, "room_id": room["id"], "delivered": "Ответ на поручение совета принят."}
+
     cur_round = int(room.get("current_round", 0))
     if cur_round == 0:
         cur_round = 1
@@ -926,7 +1019,7 @@ async def api_mcp_project_tree(
 ) -> dict[str, Any]:
     await _touch_presence(x_council_agent)
     room = _resolve_mcp_room(room_id)
-    return project_context.list_project_tree(room.get("project_dir", ""), max_files=max_files)
+    return project_context.list_project_tree(room.get("project_dir", ""), max_files=max_files, for_model=True)
 
 
 @app.get("/api/mcp/project/file")
@@ -945,6 +1038,7 @@ async def api_mcp_project_file(
             path,
             start_line=start_line,
             end_line=end_line,
+            for_model=True,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -959,7 +1053,7 @@ async def api_mcp_project_search(
 ) -> dict[str, Any]:
     await _touch_presence(x_council_agent)
     room = _resolve_mcp_room(room_id)
-    return project_context.search_project(room.get("project_dir", ""), q, max_results=max_results)
+    return project_context.search_project(room.get("project_dir", ""), q, max_results=max_results, for_model=True)
 
 
 # ---------- WebSocket ----------

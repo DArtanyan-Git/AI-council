@@ -177,6 +177,8 @@ def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, A
         "summary_digest": str(row["summary_digest"] or "") if "summary_digest" in keys else "",
         "access_mode": "full" if "access_mode" in keys and row["access_mode"] == "full" else "readonly",
         "extra_dirs": json.loads(row["extra_dirs"] or "[]") if "extra_dirs" in keys else [],
+        "web_search_enabled": bool(row["web_search_enabled"]),
+        "budget_spent_usd": row["budget_spent_usd"],
         "summary_seat_id": row["summary_agent"] if row["summary_agent"] in ids else seats.next_after(members, ""),
         "current_round": int(row["current_round"]) if "current_round" in keys else 0,
         "round_status": str(row["round_status"]) if "round_status" in keys else "idle",
@@ -262,7 +264,7 @@ def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
     updates: list[str] = []
     params: list[Any] = []
     allowed_scalar = {"title", "project_dir", "discussion_mode", "round_status", "input_mode", "summary_digest", "access_mode"}
-    allowed_int = {"current_round", "max_handoffs"}
+    allowed_int = {"current_round", "max_handoffs", "web_search_enabled"}
     allowed_json = {"pinned_files", "extra_dirs"}
 
     for key, val in fields.items():
@@ -471,6 +473,15 @@ def get_seat_session(room_id: str, seat_id: str) -> dict[str, Any]:
     }
 
 
+def get_seat_history(room_id: str, seat_id: str) -> dict[str, Any]:
+    """The conversation of a member without a native session. Apart from get_seat_session: that one goes to the page."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT history_json FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id)
+        ).fetchone()
+    return json.loads(row["history_json"]) if row else {}
+
+
 def get_room_sessions(room_id: str) -> dict[str, dict[str, Any]]:
     room = get_room(room_id)
     return {s["id"]: get_seat_session(room_id, s["id"]) for s in (room["seats"] if room else [])}
@@ -483,6 +494,7 @@ def save_seat_session(
     last_seen_msg_id: int = 0,
     delivered_ids: list[int] | None = None,
     usage_totals: dict[str, Any] | None = None,
+    history: dict[str, Any] | None = None,
 ) -> None:
     existing = get_seat_session(room_id, seat_id)
     delivered = sorted({*existing["delivered_ids"], *(delivered_ids or [])})[-500:]
@@ -503,6 +515,11 @@ def save_seat_session(
             (room_id, seat_id, session_id or existing["session_id"], max(existing["last_seen_msg_id"], last_seen_msg_id),
              json.dumps(delivered), json.dumps(totals), utc_now()),
         )
+        if history:
+            conn.execute(
+                "UPDATE seat_sessions SET history_json = ? WHERE room_id = ? AND seat_id = ?",
+                (json.dumps(history, ensure_ascii=False), room_id, seat_id),
+            )
 
 
 def reset_seat_session(room_id: str, seat_id: str) -> None:
