@@ -1,0 +1,169 @@
+"""Standalone stdio MCP Server bridge connecting Antigravity, Claude Desktop, and Codex Desktop to AI Council."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+try:
+    from mcp.server.mcpserver import MCPServer as _BaseMCPServer  # mcp >= 2.0
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as _BaseMCPServer  # mcp 1.x fallback
+
+AGENT_ID = "antigravity"
+BASE_URL = "http://127.0.0.1:4317"
+
+
+def _api(method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 35.0) -> dict[str, Any]:
+    url = BASE_URL.rstrip("/") + path
+    headers = {
+        "Content-Type": "application/json",
+        "X-Council-Agent": AGENT_ID,
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        return {
+            "error": (
+                f"Не удалось подключиться к приложению AI Council по адресу {BASE_URL} ({exc}). "
+                "Убедитесь, что окно AI Council запущено."
+            )
+        }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+mcp = _BaseMCPServer("ai-council")
+
+
+@mcp.tool()
+def council_status() -> str:
+    """Get active AI Council room info, current round status, project folder path, and participants."""
+    res = _api("GET", "/api/mcp/status")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_list_rooms() -> str:
+    """List all discussion rooms in AI Council."""
+    res = _api("GET", "/api/rooms")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_get_round_context(room_id: str = "", wait_for_turn_seconds: int = 0) -> str:
+    """Check the synchronized round barrier and get what the user and other agents replied before your turn.
+
+    Use this before answering in AI Council:
+    - If `your_turn` is true: read `other_agents_replies` and `user_messages` (plus project files with your native tools), then call `council_post_message`.
+    - If `your_turn` is false (`gate_status == 'waiting_for_user_gate'`): wait until the user clicks "Next Round" in AI Council.
+
+    Args:
+        room_id: Optional room ID (defaults to active room).
+        wait_for_turn_seconds: Optional long-poll wait (0-25 seconds) until `your_turn` becomes true.
+    """
+    qs = urllib.parse.urlencode(
+        {
+            "room_id": room_id,
+            "wait_seconds": max(0, min(25, wait_for_turn_seconds)),
+        }
+    )
+    res = _api("GET", f"/api/mcp/round-context?{qs}", timeout=max(30.0, wait_for_turn_seconds + 10.0))
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_read_messages(room_id: str = "", since_id: int = 0, limit: int = 50, wait_seconds: int = 0) -> str:
+    """Read messages from the shared AI Council discussion room.
+
+    Args:
+        room_id: Optional room ID (defaults to the active room shown in the AI Council window).
+        since_id: Only return messages with ID greater than since_id.
+        limit: Max messages to return (default 50).
+        wait_seconds: Optional long-poll wait (0-25 seconds) for a new message to arrive.
+    """
+    qs = urllib.parse.urlencode(
+        {
+            "room_id": room_id,
+            "since_id": since_id,
+            "limit": limit,
+            "wait_seconds": max(0, min(25, wait_seconds)),
+        }
+    )
+    res = _api("GET", f"/api/mcp/messages?{qs}", timeout=max(30.0, wait_seconds + 10.0))
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_post_message(content: str, room_id: str = "") -> str:
+    """Post your reply for the current round into the shared AI Council window so the user and colleagues see it live.
+
+    Args:
+        content: Markdown reply text.
+        room_id: Optional room ID (defaults to the currently active room).
+    """
+    res = _api(
+        "POST",
+        "/api/mcp/post",
+        {"agent_id": AGENT_ID, "room_id": room_id, "content": content},
+    )
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_list_project_files(room_id: str = "", max_files: int = 200) -> str:
+    """List files in the project folder currently attached to the AI Council room."""
+    qs = urllib.parse.urlencode({"room_id": room_id, "max_files": max_files})
+    res = _api("GET", f"/api/mcp/project/tree?{qs}")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_read_project_file(path: str, start_line: int = 1, end_line: int = 350, room_id: str = "") -> str:
+    """Read a text file inside the attached project folder."""
+    qs = urllib.parse.urlencode(
+        {
+            "room_id": room_id,
+            "path": path,
+            "start_line": start_line,
+            "end_line": end_line,
+        }
+    )
+    res = _api("GET", f"/api/mcp/project/file?{qs}")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_search_project(query: str, room_id: str = "", max_results: int = 40) -> str:
+    """Search text or regex inside the attached project folder."""
+    qs = urllib.parse.urlencode(
+        {
+            "room_id": room_id,
+            "q": query,
+            "max_results": max_results,
+        }
+    )
+    res = _api("GET", f"/api/mcp/project/search?{qs}")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+def main() -> None:
+    global AGENT_ID, BASE_URL
+    parser = argparse.ArgumentParser(description="AI Council MCP Bridge")
+    parser.add_argument("--agent", default="antigravity", choices=["antigravity", "claude", "codex"])
+    parser.add_argument("--url", default="http://127.0.0.1:4317")
+    args = parser.parse_args()
+    AGENT_ID = args.agent
+    BASE_URL = args.url
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

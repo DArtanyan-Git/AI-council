@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Council — Общий чат Antigravity, Claude и Codex</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- LEFT SIDEBAR -->
+    <aside class="sidebar-left">
+      <div class="brand">
+        <div class="brand-logo">⚡</div>
+        <div class="brand-info">
+          <div class="brand-title">AI Council</div>
+          <div class="brand-sub" id="wsStatus">Подключение...</div>
+        </div>
+      </div>
+
+      <div class="sidebar-section rooms-section">
+        <div class="section-header">
+          <span>Дискуссии</span>
+          <button class="btn-icon-sm" id="btnNewRoom" title="Создать новый чат">＋</button>
+        </div>
+        <div class="rooms-list" id="roomsList"></div>
+      </div>
+
+      <div class="sidebar-section agents-section">
+        <div class="section-header">
+          <span>Участники · Модель · Уровень</span>
+          <span class="hint-pill">CLI / MCP</span>
+        </div>
+        <div class="agents-list" id="agentsList"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-secondary btn-full" id="btnOpenMcpModal">
+          🔌 Подключение MCP и CLI
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN CHAT STAGE -->
+    <main class="main-stage">
+      <header class="topbar">
+        <div class="topbar-left">
+          <input
+            id="roomTitleInput"
+            class="room-title-input"
+            type="text"
+            value="Общий совет"
+            title="Нажмите, чтобы переименовать чат"
+          />
+          <div class="project-bar">
+            <button class="btn-project-pick" id="btnPickProject" title="Выбрать папку проекта для всех агентов">
+              <span>📂</span>
+              <span id="projectDirLabel">Выбрать папку проекта</span>
+            </button>
+            <button class="btn-icon-sm" id="btnRecentProjects" title="Недавние проекты">▾</button>
+            <div class="recent-dropdown hidden" id="recentProjectsMenu"></div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="btn btn-access-full" id="btnToggleAccess" title="Переключить права агентов: Полный доступ (создание/правка файлов, чтение всего ПК, все инструменты) или Только чтение">
+            🔓 Полный доступ
+          </button>
+          <div class="segmented" title="Режим общения в чате">
+            <button class="seg-btn active" data-input-mode="council" id="modeCouncil" title="Совет: Enter складывает реплики в буфер, @имя отвечает сразу, кнопка Раунд запускает всех вслепую">🎯 Совет</button>
+            <button class="seg-btn" data-input-mode="live" id="modeLive" title="Живой чат: Enter сразу отправляет и будит агентов">⚡ Живой чат</button>
+          </div>
+          <button class="btn btn-success-soft" id="btnOpenHandoff" title="Открыть / скопировать итоговый документ COUNCIL_DECISION.md">
+            ✅ Экспорт
+          </button>
+          <button class="btn btn-danger hidden" id="btnCancelRound" title="Остановить текущих агентов">
+            ⏹ Стоп
+          </button>
+          <button class="btn btn-ghost" id="btnClearRoom" title="Очистить чат и сбросить сессии">🗑</button>
+          <button class="btn btn-ghost active" id="btnToggleFiles" title="Показать/скрыть файлы проекта">📁</button>
+        </div>
+      </header>
+
+      <!-- SYNCHRONIZED ROUND TRACKER BAR -->
+      <div class="round-bar" id="roundBar">
+        <div class="round-bar-left">
+          <span class="round-pill" id="roundBadge">Раунд 0</span>
+          <div class="round-participants" id="roundParticipants"></div>
+        </div>
+        <div class="round-bar-right">
+          <button class="btn-handoff-cap" id="btnCycleHandoffs" title="Лимит автоматических передач слова между агентами по @имя (0 = выкл)">↪ Передачи: 2</button>
+          <span class="round-hint" id="roundHint">Задайте первый вопрос — начнётся Раунд 1</span>
+          <button class="btn btn-next-round hidden" id="btnNextRoundGate" title="Дать сигнал всем агентам прочитать ответы коллег (и ваш комментарий, если написан) и перейти к следующему раунду">
+            ▶ Запустить раунд
+          </button>
+        </div>
+      </div>
+
+      <!-- CHAT MESSAGES -->
+      <section class="chat-feed" id="chatFeed"></section>
+
+      <!-- THINKING INDICATOR -->
+      <div class="thinking-bar hidden" id="thinkingBar">
+        <div class="spinner"></div>
+        <span id="thinkingText">Агенты анализируют задачу...</span>
+      </div>
+
+      <!-- VOICE INTERIM PREVIEW -->
+      <div class="voice-banner hidden" id="voiceBanner">
+        <div class="voice-waves" id="voiceWaves">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="voice-preview-text" id="voiceInterimText">Слушаю... говорите в микрофон</div>
+        <button class="btn-link" id="btnStopVoiceInline">Готово</button>
+      </div>
+
+      <!-- COMPOSER -->
+      <footer class="composer-wrap" id="composerDropZone">
+        <div class="composer-toolbar">
+          <div class="mention-chips">
+            <span class="chip-label">Вызвать:</span>
+            <button class="chip chip-all" data-mention="@all ">@all</button>
+            <button class="chip" data-mention="@antigravity ">@antigravity</button>
+            <button class="chip" data-mention="@claude ">@claude</button>
+            <button class="chip" data-mention="@codex ">@codex</button>
+          </div>
+
+          <div class="consolidate-control" title="Выбранный агент сведёт всю дискуссию в единую спецификацию/решение (с учётом текста в поле ввода как предисловия) и создаст файл в проекте">
+            <select id="consolidateAgentSelect" class="consolidate-select">
+              <option value="antigravity">🔵 Antigravity</option>
+              <option value="claude">🟠 Claude</option>
+              <option value="codex">🟢 Codex</option>
+            </select>
+            <button class="btn btn-consolidate btn-sm" id="btnConsolidateSpec">📋 Свести итог</button>
+          </div>
+
+          <div class="voice-controls">
+            <button class="lang-toggle" id="btnVoiceLang" title="Язык голосового ввода">🇷🇺 RU</button>
+            <span class="shortcut-hint" title="Диктовка / Вставка скриншота">Alt+M · Ctrl+V 🖼</span>
+          </div>
+        </div>
+
+        <!-- PENDING UPLOADED IMAGES STRIP -->
+        <div class="attachments-strip hidden" id="attachmentsStrip"></div>
+
+        <div class="composer-box">
+          <input type="file" id="imageFileInput" accept="image/*" multiple class="hidden" />
+          <button class="btn-attach" id="btnAttachImage" title="Прикрепить картинку или скриншот (также можно Ctrl+V или перетащить мышкой)">
+            📎
+          </button>
+          <button class="btn-mic" id="btnMic" title="Голосовой ввод (Alt+M)">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" x2="12" y1="19" y2="22"/>
+            </svg>
+          </button>
+
+          <textarea
+            id="messageInput"
+            rows="1"
+            placeholder="Напишите сообщение... (@claude — сразу, @all или Ctrl+Enter — запустить раунд всех)"
+          ></textarea>
+
+          <button class="btn btn-secondary btn-note-only" id="btnLaunchRoundNow" title="Запустить раунд для всех активных агентов (Ctrl+Enter)">
+            ▶ Раунд
+          </button>
+
+          <button class="btn btn-primary btn-send" id="btnSend" title="Отправить (Enter)">
+            В буфер
+          </button>
+        </div>
+      </footer>
+    </main>
+
+    <!-- RIGHT SIDEBAR: PROJECT EXPLORER -->
+    <aside class="sidebar-right" id="projectSidebar">
+      <div class="project-sidebar-header">
+        <div>
+          <div class="project-sidebar-title" id="explorerTitle">Файлы проекта</div>
+          <div class="project-sidebar-path" id="explorerPath">Папка не выбрана</div>
+        </div>
+        <button class="btn-icon-sm" id="btnRefreshTree" title="Обновить дерево">↻</button>
+      </div>
+
+      <div class="stack-badges" id="stackBadges"></div>
+
+      <div class="extra-dirs-section">
+        <div class="section-header-row">
+          <span class="section-header-sm">🔗 Папки-референсы (другие проекты)</span>
+          <button class="btn-tiny" id="btnAddExtraDir" title="Добавить дополнительную папку другого проекта для чтения и сравнения">＋ Папка</button>
+        </div>
+        <div class="pinned-list" id="extraDirsList"></div>
+      </div>
+
+      <div class="pinned-section hidden" id="pinnedSection">
+        <div class="section-header-sm">📌 Закреплено в контекст</div>
+        <div class="pinned-list" id="pinnedList"></div>
+      </div>
+
+      <div class="explorer-search">
+        <input type="text" id="fileSearchInput" placeholder="Фильтр файлов или Enter для поиска в коде..." />
+      </div>
+
+      <div class="explorer-content" id="explorerContent">
+        <div class="empty-explorer">
+          <div class="empty-icon">📂</div>
+          <p>Выберите папку проекта — все три агента смогут одновременно читать её файлы своими родными инструментами.</p>
+          <button class="btn btn-secondary" id="btnPickProjectEmpty">Выбрать папку</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- MCP & CLI SETUP MODAL -->
+  <div class="modal-backdrop hidden" id="mcpModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2>🔌 Подключение Antigravity, Claude Desktop и Codex</h2>
+          <p class="modal-subtitle">
+            Каждый агент работает в своей родной среде (свои инструменты, память о вас и кэш сессии).
+            Выберите <strong>CLI</strong> (автозапуск раундов) или <strong>MCP</strong> (подключение открытого десктопного приложения).
+          </p>
+        </div>
+        <button class="btn-icon-sm" id="btnCloseMcpModal">✕</button>
+      </div>
+      <div class="modal-body" id="mcpModalBody">
+        Загрузка диагностики...
+      </div>
+    </div>
+  </div>
+
+  <!-- HANDOFF / CONSENSUS EXPORT MODAL -->
+  <div class="modal-backdrop hidden" id="handoffModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2>✅ Итог дискуссии — передача в работу</h2>
+          <p class="modal-subtitle">
+            Скопируйте готовый бриф и вставьте его в Antigravity, Claude или Codex для реализации,
+            либо сохраните как <code>COUNCIL_DECISION.md</code> прямо в папку проекта.
+          </p>
+        </div>
+        <button class="btn-icon-sm" id="btnCloseHandoffModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="verdict-synth-bar">
+          <span class="verdict-label">🧠 Собрать сухой ИИ-вердикт (и сжать длинный контекст):</span>
+          <div class="verdict-btns">
+            <button class="btn btn-secondary btn-sm" data-synth-verdict="antigravity">🔵 Antigravity</button>
+            <button class="btn btn-secondary btn-sm" data-synth-verdict="claude">🟠 Claude</button>
+            <button class="btn btn-secondary btn-sm" data-synth-verdict="codex">🟢 Codex</button>
+          </div>
+        </div>
+        <textarea id="handoffTextarea" class="handoff-textarea" rows="16"></textarea>
+        <div class="handoff-actions">
+          <button class="btn btn-primary" id="btnCopyHandoff">📋 Скопировать промпт для реализации</button>
+          <button class="btn btn-secondary" id="btnSaveHandoffFile">💾 Сохранить COUNCIL_DECISION.md в папку проекта</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FILE PREVIEW MODAL -->
+  <div class="modal-backdrop hidden" id="fileModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="fileModalTitle">Файл</h2>
+          <p class="modal-subtitle" id="fileModalMeta"></p>
+        </div>
+        <div class="modal-header-actions">
+          <button class="btn btn-secondary btn-sm" id="btnPinFromModal">📌 Закрепить в контекст</button>
+          <button class="btn-icon-sm" id="btnCloseFileModal">✕</button>
+        </div>
+      </div>
+      <div class="modal-body file-preview-body">
+        <pre><code id="fileModalContent"></code></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- IMAGE LIGHTBOX MODAL -->
+  <div class="modal-backdrop hidden" id="lightboxModal">
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="Изображение" />
+      <div class="lightbox-bar">
+        <span id="lightboxCaption"></span>
+        <div class="modal-header-actions">
+          <button class="btn btn-secondary btn-sm" id="btnCopyImagePath">📋 Копировать путь</button>
+          <button class="btn-icon-sm" id="btnCloseLightbox">✕</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+# Что агентам совета не показывать и не читать (в дополнение к .gitignore).
+# Синтаксис — как у .gitignore.
+
+# Данные приложения и переписка
+data/
+uploads/
+snapshots/
+backups/
+app_window_profile/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.log
+
+# Секреты
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+secrets.*
+credentials*.json
+id_rsa*
+id_ed25519*
+
+# Шум: зависимости, кэши, сборки
+.git/
+node_modules/
+__pycache__/
+.venv/
+venv/
+dist/
+build/
+target/
+.cache/
+*.pyc

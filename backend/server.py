@@ -1,0 +1,860 @@
+"""FastAPI + WebSocket backend server for AI Council Windows Desktop App."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import re
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import agents, mcp_installer, project_context, storage
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = APP_ROOT / "frontend"
+DEFAULT_PORT = 4317
+
+app = FastAPI(title="AI Council", version="1.2.0")
+
+
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.active: set[WebSocket] = set()
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.active.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self.active.discard(ws)
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        if not self.active:
+            return
+        data = json.dumps(payload, ensure_ascii=False)
+        dead: list[WebSocket] = []
+        for ws in list(self.active):
+            try:
+                await ws.send_text(data)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.active.discard(ws)
+
+
+ws_manager = ConnectionManager()
+orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
+
+
+@app.on_event("startup")
+async def _startup() -> None:
+    storage.init_db()
+
+
+# ---------- Pydantic Models ----------
+
+class CreateRoomReq(BaseModel):
+    title: str = "Новая дискуссия"
+    project_dir: str = ""
+    discussion_mode: str = "sync_round"
+
+
+class UpdateRoomReq(BaseModel):
+    title: str | None = None
+    project_dir: str | None = None
+    pinned_files: list[str] | None = None
+    extra_dirs: list[str] | None = None
+    discussion_mode: str | None = None
+    input_mode: str | None = None
+    access_mode: str | None = None
+    summary_agent: str | None = None
+    max_handoffs: int | None = None
+    active_agents: list[str] | None = None
+    agent_modes: dict[str, str] | None = None
+    agent_configs: dict[str, dict[str, str]] | None = None
+    paused_agents: dict[str, Any] | None = None
+
+
+class SendMessageReq(BaseModel):
+    content: str = ""
+    mode: str = "smart"  # "smart" | "note" | "round"
+    target_agents: list[str] | None = None
+    attachments: list[dict[str, str]] = []
+
+
+class NextRoundReq(BaseModel):
+    comment: str = ""
+    target_agents: list[str] | None = None
+    attachments: list[dict[str, str]] = []
+
+
+class ConsolidateReq(BaseModel):
+    agent_id: str = "antigravity"
+    preface: str = ""
+    attachments: list[dict[str, str]] = []
+
+
+class UploadImageReq(BaseModel):
+    filename: str = "screenshot.png"
+    data_url: str
+
+
+class SynthesizeVerdictReq(BaseModel):
+    agent_id: str = "antigravity"
+
+
+class PickFolderReq(BaseModel):
+    initial_dir: str = ""
+
+
+class McpPostReq(BaseModel):
+    agent_id: str = "antigravity"
+    room_id: str = ""
+    content: str
+
+
+class SaveHandoffReq(BaseModel):
+    filename: str = "COUNCIL_DECISION.md"
+    content: str = ""
+
+
+# ---------- Static Frontend ----------
+
+if FRONTEND_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_index() -> Any:
+    index_path = FRONTEND_DIR / "index.html"
+    if not index_path.is_file():
+        return HTMLResponse("<h1>AI Council UI missing</h1>", status_code=500)
+    return FileResponse(str(index_path))
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {"ok": True, "app": "AI Council", "active_room_id": storage.get_active_room_id()}
+
+
+# ---------- Rooms & Messages ----------
+
+@app.get("/api/rooms")
+async def api_list_rooms() -> dict[str, Any]:
+    return {
+        "rooms": storage.list_rooms(),
+        "active_room_id": storage.get_active_room_id(),
+        "recent_projects": storage.get_recent_projects(),
+    }
+
+
+@app.post("/api/rooms")
+async def api_create_room(req: CreateRoomReq) -> dict[str, Any]:
+    room = storage.create_room(
+        title=req.title,
+        project_dir=req.project_dir,
+        discussion_mode=req.discussion_mode,
+    )
+    await ws_manager.broadcast({"type": "rooms_updated"})
+    return {"room": room}
+
+
+@app.get("/api/rooms/{room_id}")
+async def api_get_room(room_id: str) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    storage.set_active_room_id(room_id)
+    return {
+        "room": room,
+        "messages": storage.get_messages(room_id, limit=250),
+        "round_summary": storage.get_round_summary(room_id),
+        "sessions": storage.get_room_sessions(room_id),
+        "busy": orchestrator.is_room_busy(room_id),
+    }
+
+
+@app.patch("/api/rooms/{room_id}")
+async def api_update_room(room_id: str, req: UpdateRoomReq) -> dict[str, Any]:
+    room = storage.update_room(
+        room_id,
+        title=req.title,
+        project_dir=req.project_dir,
+        pinned_files=req.pinned_files,
+        extra_dirs=req.extra_dirs,
+        discussion_mode=req.discussion_mode,
+        input_mode=req.input_mode,
+        access_mode=req.access_mode,
+        summary_agent=req.summary_agent,
+        max_handoffs=req.max_handoffs,
+        active_agents=req.active_agents,
+        agent_modes=req.agent_modes,
+        agent_configs=req.agent_configs,
+        paused_agents=req.paused_agents,
+    )
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    await ws_manager.broadcast(
+        {
+            "type": "room_updated",
+            "room": room,
+            "round_summary": storage.get_round_summary(room_id),
+        }
+    )
+    return {"room": room, "recent_projects": storage.get_recent_projects()}
+
+
+@app.delete("/api/rooms/{room_id}")
+async def api_delete_room(room_id: str) -> dict[str, Any]:
+    await orchestrator.cancel_room(room_id)
+    ok = storage.delete_room(room_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    await ws_manager.broadcast({"type": "rooms_updated"})
+    return {"ok": True, "active_room_id": storage.get_active_room_id()}
+
+
+@app.post("/api/rooms/{room_id}/clear")
+async def api_clear_room(room_id: str) -> dict[str, Any]:
+    await orchestrator.cancel_room(room_id)
+    storage.clear_room_messages(room_id)
+    storage.update_room(room_id, summary_digest="", paused_agents={})
+    await ws_manager.broadcast(
+        {
+            "type": "room_cleared",
+            "room_id": room_id,
+            "room": storage.get_room(room_id),
+            "round_summary": storage.get_round_summary(room_id),
+            "sessions": storage.get_room_sessions(room_id),
+        }
+    )
+    return {"ok": True}
+
+
+@app.post("/api/rooms/{room_id}/sessions/{agent_id}/reset")
+async def api_reset_session(room_id: str, agent_id: str) -> dict[str, Any]:
+    storage.reset_agent_session(room_id, agent_id)
+    await ws_manager.broadcast(
+        {
+            "type": "round_state",
+            "room_id": room_id,
+            "room": storage.get_room(room_id),
+            "round_summary": storage.get_round_summary(room_id),
+            "sessions": storage.get_room_sessions(room_id),
+        }
+    )
+    return {"ok": True}
+
+
+@app.post("/api/rooms/{room_id}/agents/{agent_id}/resume")
+async def api_resume_agent(room_id: str, agent_id: str) -> dict[str, Any]:
+    room = storage.resume_agent(room_id, agent_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    await ws_manager.broadcast(
+        {
+            "type": "room_updated",
+            "room": room,
+            "round_summary": storage.get_round_summary(room_id),
+        }
+    )
+    return {"ok": True, "room": room}
+
+
+@app.post("/api/rooms/{room_id}/messages")
+async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
+    """Smart message handler unifying Council buffer mode, Live Chat mode, @mentions, and @all."""
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    text = req.content.strip()
+    attachments = [a for a in (req.attachments or []) if isinstance(a, dict) and a.get("path")]
+    if not text and not attachments:
+        raise HTTPException(status_code=400, detail="Пустое сообщение")
+    if not text and attachments:
+        text = "(Прикреплено изображение)"
+
+    storage.set_active_room_id(room_id)
+    paused = room.get("paused_agents") or {}
+    active_unpaused = [a for a in (room.get("active_agents") or []) if a not in paused]
+    addr_kind, targets = agents.parse_user_addressing(text, active_unpaused)
+
+    # Determine whether this message triggers agents right away or goes silently to the buffer
+    input_mode = room.get("input_mode", "council")
+    should_trigger = False
+    force_seq = False
+    advance_counter = True
+
+    if req.mode == "note":
+        should_trigger = False
+    elif req.mode == "round":
+        should_trigger = True
+        if addr_kind == "mentions":
+            force_seq = len(targets) > 1
+    else:  # "smart"
+        if addr_kind == "all":
+            should_trigger = True
+        elif addr_kind == "mentions":
+            should_trigger = True
+            force_seq = len(targets) > 1
+            # Direct @mention inside an active discussion doesn't have to bump round number unless round == 0
+            advance_counter = (int(room.get("current_round", 0)) == 0)
+        elif input_mode == "live":
+            should_trigger = True
+        else:
+            # Council buffer mode: plain text buffers quietly until user hits Round / @all / @agent
+            should_trigger = False
+
+    cur_round = int(room.get("current_round", 0))
+    msg_round = (cur_round + 1) if (should_trigger and (advance_counter or cur_round == 0)) else cur_round
+
+    saved_msg = storage.add_message(
+        room_id=room_id,
+        sender="user",
+        sender_label="Вы",
+        content=text,
+        via="ui",
+        round_num=msg_round,
+        meta={"images": attachments} if attachments else {},
+    )
+    await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
+
+    round_res: dict[str, Any] = {"started": False, "buffered": not should_trigger}
+    if should_trigger:
+        round_res = orchestrator.start_next_round(
+            room_id,
+            user_text=text,
+            target_agents=req.target_agents or targets,
+            force_sequential=force_seq,
+            advance_round_counter=advance_counter,
+        )
+
+    return {"message": saved_msg, "round": round_res, "addressing": addr_kind}
+
+
+@app.post("/api/rooms/{room_id}/next-round")
+async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
+    """Explicit user gate: advance to Round N+1 (with optional user comment/images) for all active non-paused agents."""
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    if orchestrator.is_room_busy(room_id):
+        return {"ok": False, "busy": True}
+
+    next_round_num = int(room.get("current_round", 0)) + 1
+    comment = req.comment.strip()
+    attachments = [a for a in (req.attachments or []) if isinstance(a, dict) and a.get("path")]
+    saved_msg = None
+    if comment or attachments:
+        saved_msg = storage.add_message(
+            room_id=room_id,
+            sender="user",
+            sender_label="Вы",
+            content=comment or "(Прикреплено изображение)",
+            via="ui",
+            round_num=next_round_num,
+            meta={"images": attachments} if attachments else {},
+        )
+        await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
+
+    res = orchestrator.start_next_round(
+        room_id,
+        user_text=comment,
+        target_agents=req.target_agents,
+        advance_round_counter=True,
+    )
+    return {"ok": bool(res.get("started")), "message": saved_msg, **res}
+
+
+@app.post("/api/rooms/{room_id}/consolidate")
+async def api_consolidate_spec(room_id: str, req: ConsolidateReq) -> dict[str, Any]:
+    """Ask a chosen agent (Antigravity by default) to summarize & write the unified specification with user preface."""
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    if orchestrator.is_room_busy(room_id):
+        return {"ok": False, "busy": True}
+
+    agent_id = req.agent_id if req.agent_id in agents.AGENT_CATALOG else "antigravity"
+    agent_name = agents.AGENT_CATALOG[agent_id]["name"]
+    preface = req.preface.strip()
+    attachments = [a for a in (req.attachments or []) if isinstance(a, dict) and a.get("path")]
+    cur_round = max(1, int(room.get("current_round", 0)))
+
+    user_content = f"📋 **Свести итоги / спецификацию → {agent_name}**"
+    if preface:
+        user_content += f"\n\n{preface}"
+
+    saved_msg = storage.add_message(
+        room_id=room_id,
+        sender="user",
+        sender_label="Вы",
+        content=user_content,
+        via="ui",
+        round_num=cur_round,
+        meta={"images": attachments, "consolidate_target": agent_id},
+    )
+    await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
+
+    res = orchestrator.start_consolidate(room_id, agent_id=agent_id, preface=preface)
+    return {"ok": bool(res.get("started")), "message": saved_msg, **res}
+
+
+# ---------- Image Uploads & Local Image Serving ----------
+
+@app.post("/api/rooms/{room_id}/upload-image")
+async def api_upload_image(room_id: str, req: UploadImageReq) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+
+    m = re.match(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", req.data_url.strip(), re.DOTALL)
+    if not m:
+        raise HTTPException(status_code=400, detail="Ожидается изображение в формате data:image/...;base64")
+
+    subtype = m.group(1).lower()
+    ext_map = {"png": ".png", "jpeg": ".jpg", "jpg": ".jpg", "webp": ".webp", "gif": ".gif", "bmp": ".bmp"}
+    ext = ext_map.get(subtype, ".png")
+    try:
+        raw = base64.b64decode(m.group(2))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Ошибка декодирования изображения: {exc}")
+
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Изображение больше 20 МБ")
+
+    upload_dir = storage.DATA_DIR / "uploads" / room_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(req.filename or "image").stem)[:32] or "image"
+    fname = f"{safe_stem}_{uuid.uuid4().hex[:8]}{ext}"
+    fpath = (upload_dir / fname).resolve()
+    fpath.write_bytes(raw)
+
+    return {
+        "ok": True,
+        "name": req.filename or fname,
+        "path": str(fpath),
+        "url": f"/api/uploads/{room_id}/{fname}",
+    }
+
+
+@app.get("/api/uploads/{room_id}/{filename}")
+async def api_get_upload(room_id: str, filename: str) -> Any:
+    upload_dir = (storage.DATA_DIR / "uploads" / room_id).resolve()
+    target = (upload_dir / Path(filename).name).resolve()
+    try:
+        target.relative_to(upload_dir)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Недопустимый путь")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return FileResponse(str(target))
+
+
+@app.get("/api/local-image")
+async def api_get_local_image(path: str = Query(...)) -> Any:
+    """Serve local image files generated by agents (e.g. Nano Banana) safely — strict image extension check only."""
+    try:
+        target = Path(path).resolve()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Недопустимый путь")
+    if target.suffix.lower() not in agents.IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=403, detail="Разрешены только файлы изображений")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Изображение не найдено")
+    return FileResponse(str(target))
+
+
+@app.post("/api/rooms/{room_id}/cancel")
+async def api_cancel_room(room_id: str) -> dict[str, Any]:
+    cancelled = await orchestrator.cancel_room(room_id)
+    return {"ok": True, "cancelled": cancelled}
+
+
+# ---------- Handoff & AI-Synthesized Verdict ----------
+
+@app.get("/api/rooms/{room_id}/handoff")
+async def api_get_handoff(room_id: str) -> dict[str, Any]:
+    res = agents.build_handoff_brief(room_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "Ошибка"))
+    return res
+
+
+@app.post("/api/rooms/{room_id}/verdict")
+async def api_synthesize_verdict(room_id: str, req: SynthesizeVerdictReq) -> dict[str, Any]:
+    res = await orchestrator.synthesize_verdict(room_id, req.agent_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Ошибка синтеза вердикта"))
+    return res
+
+
+@app.post("/api/rooms/{room_id}/handoff/save")
+async def api_save_handoff(room_id: str, req: SaveHandoffReq) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    proj = room.get("project_dir", "")
+    if not proj or not Path(proj).is_dir():
+        raise HTTPException(status_code=400, detail="Сначала выберите папку проекта.")
+
+    safe_name = Path(req.filename or "COUNCIL_DECISION.md").name
+    if not safe_name.endswith(".md"):
+        safe_name += ".md"
+    target = (Path(proj).resolve() / safe_name).resolve()
+    try:
+        target.relative_to(Path(proj).resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Недопустимое имя файла.")
+
+    content = req.content.strip() or agents.build_handoff_brief(room_id).get("content", "")
+    target.write_text(content, encoding="utf-8")
+    return {"ok": True, "path": str(target), "filename": safe_name}
+
+
+# ---------- Project Folder & File Explorer ----------
+
+@app.post("/api/project/pick-folder")
+async def api_pick_folder(req: PickFolderReq) -> dict[str, Any]:
+    selected = await asyncio.to_thread(project_context.pick_folder_native, req.initial_dir)
+    return {"path": selected}
+
+
+@app.get("/api/rooms/{room_id}/project/tree")
+async def api_room_project_tree(room_id: str) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    return project_context.list_project_tree(room.get("project_dir", ""))
+
+
+@app.get("/api/rooms/{room_id}/project/file")
+async def api_room_project_file(
+    room_id: str,
+    path: str = Query(...),
+    start_line: int = Query(1, ge=1),
+    end_line: int = Query(400, ge=1),
+) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    try:
+        return project_context.read_project_file(
+            room.get("project_dir", ""),
+            path,
+            start_line=start_line,
+            end_line=end_line,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/rooms/{room_id}/project/search")
+async def api_room_project_search(
+    room_id: str,
+    q: str = Query(""),
+    max_results: int = Query(40, ge=1, le=100),
+) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    return project_context.search_project(room.get("project_dir", ""), q, max_results=max_results)
+
+
+# ---------- Agents & MCP Setup ----------
+
+@app.get("/api/agents/status")
+async def api_agents_status() -> dict[str, Any]:
+    return {
+        "cli": agents.discover_binaries(),
+        "mcp_presence": orchestrator.get_mcp_presence(),
+        "mcp_setup": mcp_installer.get_mcp_setup_status(DEFAULT_PORT),
+    }
+
+
+@app.post("/api/agents/{agent_id}/login")
+async def api_agent_login(agent_id: str) -> dict[str, Any]:
+    return agents.launch_cli_login(agent_id)
+
+
+@app.post("/api/mcp/install/{app_id}")
+async def api_mcp_install(app_id: str) -> dict[str, Any]:
+    res = mcp_installer.install_mcp_for_app(app_id, DEFAULT_PORT)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Ошибка установки"))
+    return res
+
+
+@app.post("/api/mcp/uninstall/{app_id}")
+async def api_mcp_uninstall(app_id: str) -> dict[str, Any]:
+    res = mcp_installer.uninstall_mcp_for_app(app_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Ошибка удаления"))
+    return res
+
+
+# ---------- Internal Endpoints Used by mcp_bridge.py ----------
+
+def _resolve_mcp_room(room_id: str) -> dict[str, Any]:
+    rid = room_id.strip() if room_id else storage.get_active_room_id()
+    room = storage.get_room(rid)
+    if not room:
+        raise HTTPException(status_code=404, detail=f"Комната не найдена: {rid}")
+    return room
+
+
+async def _touch_presence(agent_header: str | None) -> None:
+    if agent_header and agent_header in agents.AGENT_CATALOG:
+        orchestrator.record_mcp_heartbeat(agent_header)
+        await ws_manager.broadcast(
+            {
+                "type": "mcp_presence",
+                "presence": orchestrator.get_mcp_presence(),
+            }
+        )
+
+
+def _compute_mcp_round_context(room: dict[str, Any], agent_id: str) -> dict[str, Any]:
+    summary = storage.get_round_summary(room["id"])
+    cur_round = summary["round"]
+    status = summary["status"]
+    already_replied = agent_id in summary["responded"]
+    is_active = agent_id in summary["active_agents"]
+    your_turn = bool(cur_round > 0 and status == "collecting" and is_active and not already_replied)
+
+    msgs = storage.get_messages(room["id"], limit=120)
+    real_msgs = [m for m in msgs if m["sender"] != "system" and not m.get("is_error")]
+
+    prev_round = max(0, cur_round - 1)
+    other_replies = [
+        {
+            "id": m["id"],
+            "sender": m["sender"],
+            "sender_label": m["sender_label"],
+            "round_num": m["round_num"],
+            "content": m["content"],
+            "is_pass": bool(m.get("meta", {}).get("is_pass")),
+        }
+        for m in real_msgs
+        if m["sender"] in ("antigravity", "claude", "codex")
+        and m["sender"] != agent_id
+        and (m["round_num"] == prev_round or (cur_round == 1 and m["round_num"] == 1))
+    ]
+    user_messages = [
+        {
+            "id": m["id"],
+            "round_num": m["round_num"],
+            "content": m["content"],
+        }
+        for m in real_msgs
+        if m["sender"] == "user" and m["round_num"] >= prev_round
+    ]
+
+    gate_status = (
+        "your_turn"
+        if your_turn
+        else "idle"
+        if cur_round == 0
+        else "waiting_for_other_agents"
+        if (already_replied and status == "collecting")
+        else "waiting_for_user_gate"
+    )
+
+    return {
+        "room_id": room["id"],
+        "room_title": room["title"],
+        "project_dir": room["project_dir"],
+        "pinned_files": room["pinned_files"],
+        "agent_id": agent_id,
+        "recommended_model_config": (room.get("agent_configs") or {}).get(agent_id, {}),
+        "current_round": cur_round,
+        "round_status": status,
+        "gate_status": gate_status,
+        "your_turn": your_turn,
+        "responded_in_current_round": summary["responded"],
+        "pending_in_current_round": summary["pending"],
+        "user_messages": user_messages,
+        "other_agents_previous_round_replies": other_replies,
+    }
+
+
+@app.get("/api/mcp/status")
+async def api_mcp_status(x_council_agent: str | None = Header(default=None)) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    rid = storage.get_active_room_id()
+    room = storage.get_room(rid)
+    msgs = storage.get_messages(rid, limit=5) if room else []
+    return {
+        "active_room": room,
+        "round_summary": storage.get_round_summary(rid) if room else {},
+        "latest_message_id": msgs[-1]["id"] if msgs else 0,
+        "mcp_presence": orchestrator.get_mcp_presence(),
+    }
+
+
+@app.get("/api/mcp/round-context")
+async def api_mcp_round_context(
+    room_id: str = Query(""),
+    wait_seconds: int = Query(0, ge=0, le=25),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    agent_id = x_council_agent if x_council_agent in agents.AGENT_CATALOG else "antigravity"
+    await _touch_presence(agent_id)
+    room = _resolve_mcp_room(room_id)
+    ctx = _compute_mcp_round_context(room, agent_id)
+
+    if not ctx["your_turn"] and wait_seconds > 0:
+        deadline = asyncio.get_running_loop().time() + wait_seconds
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.6)
+            room = _resolve_mcp_room(room["id"])
+            ctx = _compute_mcp_round_context(room, agent_id)
+            if ctx["your_turn"]:
+                break
+    return ctx
+
+
+@app.get("/api/mcp/messages")
+async def api_mcp_messages(
+    room_id: str = Query(""),
+    since_id: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    wait_seconds: int = Query(0, ge=0, le=25),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    room = _resolve_mcp_room(room_id)
+    msgs = storage.get_messages(room["id"], since_id=since_id, limit=limit)
+    if not msgs and wait_seconds > 0:
+        deadline = asyncio.get_running_loop().time() + wait_seconds
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.6)
+            msgs = storage.get_messages(room["id"], since_id=since_id, limit=limit)
+            if msgs:
+                break
+    return {
+        "room_id": room["id"],
+        "room_title": room["title"],
+        "project_dir": room["project_dir"],
+        "pinned_files": room["pinned_files"],
+        "current_round": room["current_round"],
+        "round_status": room["round_status"],
+        "round_summary": storage.get_round_summary(room["id"]),
+        "messages": msgs,
+    }
+
+
+@app.post("/api/mcp/post")
+async def api_mcp_post(
+    req: McpPostReq,
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    agent_id = req.agent_id if req.agent_id in agents.AGENT_CATALOG else (x_council_agent or "antigravity")
+    if agent_id not in agents.AGENT_CATALOG:
+        agent_id = "antigravity"
+    await _touch_presence(agent_id)
+    room = _resolve_mcp_room(req.room_id)
+    content = req.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Пустой текст ответа")
+
+    cur_round = int(room.get("current_round", 0))
+    if cur_round == 0:
+        cur_round = 1
+        storage.update_room(room["id"], current_round=1, round_status="collecting")
+
+    is_pass, pass_note = agents.parse_pass_response(content)
+    detected_images = agents.extract_local_image_paths(content, room.get("project_dir", ""))
+    label = agents.AGENT_CATALOG[agent_id]["name"]
+    msg = storage.add_message(
+        room_id=room["id"],
+        sender=agent_id,
+        sender_label=label,
+        content=pass_note if is_pass else content,
+        via="mcp",
+        round_num=cur_round,
+        meta={"is_pass": is_pass, "pass_note": pass_note, "images": detected_images},
+    )
+    await ws_manager.broadcast({"type": "message_created", "room_id": room["id"], "message": msg})
+    summary = await orchestrator.check_and_update_round_gate(room["id"])
+    return {
+        "ok": True,
+        "room_id": room["id"],
+        "round_num": cur_round,
+        "round_summary": summary,
+        "message": msg,
+    }
+
+
+@app.get("/api/mcp/project/tree")
+async def api_mcp_project_tree(
+    room_id: str = Query(""),
+    max_files: int = Query(200, ge=1, le=500),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    room = _resolve_mcp_room(room_id)
+    return project_context.list_project_tree(room.get("project_dir", ""), max_files=max_files)
+
+
+@app.get("/api/mcp/project/file")
+async def api_mcp_project_file(
+    path: str = Query(...),
+    start_line: int = Query(1, ge=1),
+    end_line: int = Query(350, ge=1),
+    room_id: str = Query(""),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    room = _resolve_mcp_room(room_id)
+    try:
+        return project_context.read_project_file(
+            room.get("project_dir", ""),
+            path,
+            start_line=start_line,
+            end_line=end_line,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/mcp/project/search")
+async def api_mcp_project_search(
+    q: str = Query(""),
+    max_results: int = Query(40, ge=1, le=100),
+    room_id: str = Query(""),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    room = _resolve_mcp_room(room_id)
+    return project_context.search_project(room.get("project_dir", ""), q, max_results=max_results)
+
+
+# ---------- WebSocket ----------
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await ws_manager.connect(ws)
+    try:
+        await ws.send_text(
+            json.dumps(
+                {
+                    "type": "hello",
+                    "active_room_id": storage.get_active_room_id(),
+                    "presence": orchestrator.get_mcp_presence(),
+                }
+            )
+        )
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        ws_manager.disconnect(ws)
+    except Exception:
+        ws_manager.disconnect(ws)

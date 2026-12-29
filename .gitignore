@@ -1,0 +1,60 @@
+# ── Личные данные: никогда не коммитить (SPEC §2.2) ──
+/data/
+data/
+uploads/
+snapshots/
+backups/
+app_window_profile/
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.log
+logs/
+/models/
+
+# ── Секреты ──
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+secrets.*
+credentials*.json
+*.bak-ai-council
+
+# ── Python ──
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── Сборки ──
+node_modules/
+/dist/
+/build/
+/frontend/dist/
+/desktop-tauri/src-tauri/target/
+/desktop-tauri/src-tauri/gen/
+/desktop-tauri/src-tauri/binaries/
+*.spec.bak
+
+# ── Локальные настройки инструментов и ОС ──
+.claude/settings.local.json
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+.DS_Store
