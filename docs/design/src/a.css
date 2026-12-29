@@ -1,0 +1,16 @@
+:root{--ui:"Golos Text Variable",system-ui,sans-serif;--h1:400 1.35rem/1.2 "Old Standard TT",serif;--h2:400 1.6rem/1.2 "Old Standard TT",serif;--h2v:400 2rem/1.15 "Old Standard TT",serif;--r-s:4px;--r-m:6px;--gap:2.25rem}
+:root[data-theme=dark]{--bg:#14263f;--side:#102036;--field:#1d3454;--active:#264063;--ink:#e9eef7;--soft:#a3b7d1;--code:#1d3454;--focus:#f3dc9a;--main:#f3dc9a;--on-main:#14263f;--risk:#f7a08c;--line:#7f9dc2;--sky:#0f1f37;--star:#f3dc9a;--orion:#9cc7f2;--vera:#e8b66b;--max:#8ed8b8}
+:root[data-theme=light]{--bg:#eaf0f7;--side:#dde7f2;--field:#fff;--active:#cfdced;--ink:#1a3050;--soft:#51698a;--code:#dbe6f2;--focus:#1f5fa8;--main:#1a3050;--on-main:#f7e8b8;--risk:#b03a22;--line:#5f7fa6;--sky:#dbe6f3;--star:#b07d10;--orion:#3f7fbf;--vera:#c07f1c;--max:#2c8f69}
+.scene{background:var(--sky)}
+.sky-star{fill:var(--line);opacity:.55}.orbit{fill:none;stroke:var(--line);stroke-width:.8;opacity:.45}.tick{stroke:var(--line);stroke-width:.8;opacity:.6}
+.thread{fill:none;stroke-width:1.6}.thread.on{stroke-dasharray:3 9;stroke-linecap:round;stroke-width:3;animation:run 1s linear infinite}@keyframes run{to{stroke-dashoffset:-24}}
+.thread.risky{stroke:var(--risk);stroke-dasharray:2 6}
+.halo{fill:none;stroke:currentColor;opacity:0}.body.think .halo{animation:halo 2s ease-out infinite}@keyframes halo{0%{r:20px;opacity:.9}to{r:44px;opacity:0}}
+.body.dim{opacity:.45}.body text{fill:var(--ink)}.body .say{fill:var(--soft)}
+.sun{fill:var(--star);transition:r .8s,opacity .8s}.rays{stroke:var(--star);stroke-width:1.4;opacity:0;transition:opacity .8s}.near .rays{opacity:.9}
+.arc{fill:none;stroke:var(--star);stroke-width:2.5;stroke-dasharray:6 8;animation:run .7s linear infinite}
+[data-seat=orion]{--c:var(--orion)}[data-seat=vera]{--c:var(--vera)}[data-seat=max]{--c:var(--max)}
+.reply{border-top:2px solid var(--c);padding-top:.9rem}
+.reply b,.brand b{font:400 1.2rem/1.2 "Old Standard TT",serif}
+.verdict{display:grid;grid-template-columns:170px minmax(0,1fr);gap:2rem;align-items:center;background:var(--sky);padding:2rem;border-radius:6px}.seal svg{width:170px;height:170px}
+@media(max-width:759px){.verdict{grid-template-columns:1fr;padding:1.25rem}.seal svg{width:110px;height:110px}}
