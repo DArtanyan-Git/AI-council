@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -128,7 +129,9 @@ def test_upload_route_cannot_reach_the_database(user, room):
         response = user.get(f"/api/uploads/{rid}/council.db")
         assert response.status_code in (403, 404) and b"SQLite" not in response.content
     assert user.get("/api/uploads/%2e%2e/council.db").status_code == 403
-    assert user.get(f"/api/uploads/{room['id']}/..%5c..%5ccouncil.db").status_code == 403
+    # Off Windows a backslash is part of the name: the path stays in the room folder and is simply missing.
+    escape = user.get(f"/api/uploads/{room['id']}/..%5c..%5ccouncil.db")
+    assert escape.status_code == (403 if os.name == "nt" else 404)
 
 
 def test_local_image_is_limited_to_the_room(user, room, tmp_path):
