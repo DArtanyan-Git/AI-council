@@ -230,6 +230,14 @@
         <form class="setup-card connect-form hidden" id="connectForm" autocomplete="off"></form>
         <h3 class="modal-section">Поиск в интернете для этих моделей</h3>
         <form class="setup-card connect-form" id="webSearchForm" autocomplete="off"></form>
+        <h3 class="modal-section">Сервисы и инструменты (MCP)</h3>
+        <p class="modal-subtitle">
+          Почта, задачи, документы и другие серверы MCP. Читать могут все участники комнаты, где подключение включено.
+          Отправляет только участник с правом записи, и каждый раз после вашего подтверждения.
+        </p>
+        <div class="setup-list" id="integrations"></div>
+        <div class="setup-actions" id="integrationActions"></div>
+        <form class="setup-card connect-form hidden" id="integrationForm" autocomplete="off"></form>
         <h3 class="modal-section">Программы на этом компьютере</h3>
         <p class="modal-subtitle">
           <strong>CLI</strong> совет запускает сам. По <strong>MCP</strong> отвечает открытое приложение.
@@ -237,6 +245,17 @@
         </p>
         <div class="setup-list" id="mcpModalBody">Загрузка...</div>
       </div>
+    </div>
+  </div>
+
+  <!-- SERVICES OF ONE MEMBER -->
+  <div class="modal-backdrop hidden" id="linksModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="linksTitle">Сервисы</h2>
+        <button class="btn-icon-sm" id="btnCloseLinksModal" aria-label="Закрыть">✕</button>
+      </div>
+      <form class="modal-body connect-form" id="linksForm"></form>
     </div>
   </div>
 

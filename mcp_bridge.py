@@ -9,10 +9,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-try:
-    from mcp.server.mcpserver import MCPServer as _BaseMCPServer  # mcp >= 2.0
-except ImportError:
-    from mcp.server.fastmcp import FastMCP as _BaseMCPServer  # mcp 1.x fallback
+from mcp.server.mcpserver import MCPServer as _BaseMCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import ToolAnnotations
 
 from backend import config
 
@@ -163,12 +162,54 @@ def council_search_project(query: str, room_id: str = "", max_results: int = 40)
     return json.dumps(res, ensure_ascii=False, indent=2)
 
 
+def serve_turn(turn_file: str) -> None:
+    """The connections of the user for a CLI that the council has started, for the time of one turn (SPEC §19.4)."""
+    with open(turn_file, encoding="utf-8") as fh:
+        turn = json.load(fh)
+
+    def ask(path: str, payload: dict[str, Any] | None = None) -> Any:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json", "X-Council-Turn": turn["token"]}
+        req = urllib.request.Request(turn["url"] + path, data=data, headers=headers)
+        with urllib.request.urlopen(req, timeout=20 * 60) as resp:  # the user may be reading a card
+            return json.loads(resp.read().decode("utf-8"))
+
+    def call(name: str, args: dict[str, Any]) -> str:
+        try:
+            answer = ask("/api/turn/call", {"name": name, "args": args})
+        except urllib.error.HTTPError as exc:
+            raise ToolError("Ход уже закончен." if exc.code == 403 else f"AI Council ответил HTTP {exc.code}.") from exc
+        except urllib.error.URLError as exc:
+            raise ToolError(f"Нет связи с AI Council: {exc.reason}") from exc
+        if not answer["ok"]:
+            raise ToolError(answer["text"])
+        return answer["text"]
+
+    def connection_tools(query: str) -> str:
+        return call("connection_tools", {"query": query})
+
+    def connection_call(tool: str, arguments: dict[str, Any]) -> str:
+        return call("connection_call", {"tool": tool, "arguments": arguments})
+
+    offer = ask("/api/turn/tools")
+    texts = {t["name"]: t["description"] for t in offer["tools"]}
+    server = _BaseMCPServer("council")
+    # Claude in its plan mode calls only what is known to read
+    server.add_tool(connection_tools, description=texts["connection_tools"], annotations=ToolAnnotations(read_only_hint=True))
+    server.add_tool(connection_call, description=texts["connection_call"], annotations=ToolAnnotations(read_only_hint=offer["only_reads"]))
+    server.run()
+
+
 def main() -> None:
     global AGENT_ID, BASE_URL
     parser = argparse.ArgumentParser(description="AI Council MCP Bridge")
     parser.add_argument("--agent", default="antigravity", choices=["antigravity", "claude", "codex"])
     parser.add_argument("--url", default="http://127.0.0.1:4317")
+    parser.add_argument("--turn", default="", help="file of a running turn: serve the connections of the user instead")
     args = parser.parse_args()
+    if args.turn:
+        serve_turn(args.turn)
+        return
     AGENT_ID = args.agent
     BASE_URL = args.url
     mcp.run()

@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator
 
-from .base import Quota, StreamEvent, ToolUse, TurnRequest, Usage
-from .cli_common import CliParser, CliProvider, existing_file, short, turn_share
+from .base import CouncilTools, Quota, StreamEvent, ToolUse, TurnRequest, Usage
+from .cli_common import CliParser, CliProvider, council_tool, existing_file, short, turn_share
 
 WINDOW_LABELS = {"five_hour": "5 ч", "seven_day": "7 дн"}
 
 
 def describe_tool(name: str, args: dict[str, Any]) -> ToolUse:
+    if name.startswith(f"mcp__{CouncilTools.server}__"):
+        return council_tool(name.rpartition("__")[2], args)
     if name in ("Read", "NotebookRead"):
         return ToolUse(name, "reading_file", Path(str(args.get("file_path") or "")).name)
     if name in ("WebSearch", "WebFetch"):
@@ -156,7 +159,19 @@ class ClaudeCli(CliProvider):
         if req.session_id:
             cmd += ["--resume", req.session_id]
         # Without the permission `-p` refuses the web tools: there is nobody to ask.
-        cmd += ["--allowedTools" if req.web else "--disallowedTools", "WebSearch,WebFetch"]
+        web, allowed = "WebSearch,WebFetch", []
+        if req.web:
+            allowed.append(web)
+        else:
+            cmd += ["--disallowedTools", web]
+        # The servers from the user's own settings would send without asking: connections come through the council only
+        cmd.append("--strict-mcp-config")
+        if req.council:
+            server = {"type": "stdio", "command": req.council.command, "args": req.council.args, "timeout": req.council.timeout * 1000}
+            cmd += ["--mcp-config", json.dumps({"mcpServers": {req.council.server: server}}, ensure_ascii=False)]
+            allowed.append(f"mcp__{req.council.server}")
+        if allowed:
+            cmd += ["--allowedTools", ",".join(allowed)]
         for folder in (req.project_dir, *req.extra_dirs):
             if folder and Path(folder).is_dir():
                 cmd += ["--add-dir", folder]

@@ -20,6 +20,8 @@ BRIDGE_ARG = "--mcp-bridge" if getattr(sys, "frozen", False) else MCP_BRIDGE_PAT
 
 
 def _detect_claude_desktop_config_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
     local_app = os.environ.get("LOCALAPPDATA", "")
     roaming_app = os.environ.get("APPDATA", "")
 

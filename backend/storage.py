@@ -178,6 +178,7 @@ def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, A
         "access_mode": "full" if "access_mode" in keys and row["access_mode"] == "full" else "readonly",
         "extra_dirs": json.loads(row["extra_dirs"] or "[]") if "extra_dirs" in keys else [],
         "web_search_enabled": bool(row["web_search_enabled"]),
+        "integrations": json.loads(row["integrations_json"]),
         "budget_spent_usd": row["budget_spent_usd"],
         "budget_limit_usd": row["budget_limit_usd"],
         "summary_seat_id": row["summary_agent"] if row["summary_agent"] in ids else seats.next_after(members, ""),

@@ -8,6 +8,7 @@ project_context.hidden_from_models.
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ from .base import Status, ToolUse
 from .cli_common import short
 
 if TYPE_CHECKING:
+    from ..integrations.gate import Gate
     from ..web_tools import WebTools
 
 MAX_FILE_CHARS = 16_000
@@ -67,7 +69,16 @@ WEB_TOOLS = [
 STATUS: dict[str, Status] = {
     "read_project_file": "reading_file", "web_search": "searching_web", "web_fetch": "searching_web",
 }
-TYPES = {"string": str, "integer": int, "boolean": bool}
+TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict}
+
+
+def _object(text: str) -> dict[str, Any] | None:
+    """An object that a model has written as a string."""
+    try:
+        value = json.loads(text or "{}")
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 class ToolBox:
@@ -83,19 +94,20 @@ class ToolBox:
         self.roots = [str(Path(d).resolve()) for d in (project_dir, *(extra_dirs or [])) if d and Path(d).is_dir()]
         self.has_project = bool(project_dir and self.roots and Path(self.roots[0]) == Path(project_dir).resolve())
         self.web = web
+        self.links: Gate | None = None  # connections of the user
         self.titles: dict[str, str] = {}  # url -> title, everything the search has shown
         self.waited = 0.0  # seconds spent waiting for the user
         self.progress: Callable[[str], None] = lambda _line: None  # the last line of a running command
 
     def specs(self) -> list[ToolSpec]:
-        return [*(FILE_TOOLS if self.roots else []), *(WEB_TOOLS if self.web else [])]
+        return [*(FILE_TOOLS if self.roots else []), *(WEB_TOOLS if self.web else []), *(self.links.specs() if self.links else [])]
 
     def describe(self, name: str, args: dict[str, Any] | None, ok: bool = True, url: str = "") -> ToolUse:
         args = args or {}
         if name == "read_project_file":
             detail = Path(str(args.get("path") or "")).name
         else:
-            detail = short(args.get("query") or args.get("url") or args.get("folder") or "")
+            detail = short(args.get("tool") or args.get("query") or args.get("url") or args.get("folder") or "")
         return ToolUse(name, STATUS.get(name, "running_tool"), detail, ok, url)
 
     async def run(self, name: str, args: dict[str, Any] | None, over_limit: bool = False) -> tuple[str, ToolUse]:
@@ -111,6 +123,11 @@ class ToolBox:
             if name in ("web_search", "web_fetch"):
                 text, url = await (self._search(**args) if name == "web_search" else self._fetch(**args))
                 return text, self.describe(name, args, True, url)
+            if self.links and name in ("connection_tools", "connection_call"):
+                waited = self.links.waited
+                text, ok = await self.links.run(name, args)
+                self.waited += self.links.waited - waited
+                return text, self.describe(name, args, ok)
             text = await self._call(name, args)
             if text is not None:
                 return text, self.describe(name, args)
@@ -138,6 +155,8 @@ class ToolBox:
                 args[key] = int(float(value))  # small models like to write numbers in quotes
             elif want is bool and str(value).lower() in ("true", "false"):
                 args[key] = str(value).lower() == "true"
+            elif want is dict and isinstance(value, str) and (parsed := _object(value)) is not None:
+                args[key] = parsed
             elif not isinstance(value, want):
                 return f"Аргумент {key} должен быть типа {props[key]['type']}."
         may_be_empty = {"new_text", "content"}

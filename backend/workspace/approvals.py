@@ -1,4 +1,4 @@
-"""Cards that ask the user before a command. The member waits; silence means no."""
+"""Cards that ask the user before a command or before something is sent through a connection. The member waits; silence means no."""
 
 from __future__ import annotations
 
@@ -19,8 +19,13 @@ class Approvals:
     def pending(self, room_id: str) -> list[dict[str, Any]]:
         return [card for card, _ in self._open.values() if card["room_id"] == room_id]
 
-    async def ask(self, room_id: str, seat_id: str, folder: str, command: str, reason: str) -> Verdict:
-        card = {"id": uuid.uuid4().hex, "room_id": room_id, "seat_id": seat_id, "folder": folder, "command": command, "reason": reason}
+    async def ask(
+        self, room_id: str, seat_id: str, folder: str, command: str, reason: str, send: dict[str, Any] | None = None
+    ) -> Verdict:
+        """`send`: not a command but a call that sends something through a connection. `command` is then the whole request."""
+        card = {
+            "id": uuid.uuid4().hex, "room_id": room_id, "seat_id": seat_id, "folder": folder, "command": command, "reason": reason, "send": send,
+        }
         answer: asyncio.Future[Verdict] = asyncio.get_running_loop().create_future()
         self._open[card["id"]] = card, answer
         try:
@@ -37,5 +42,5 @@ class Approvals:
         if future is None or future.done() or card["room_id"] != room_id:
             return False
         # What asks every time cannot be allowed in advance
-        future.set_result("once" if verdict == "turn" and card["reason"] else verdict)
+        future.set_result("once" if verdict == "turn" and (card["reason"] or card["send"]) else verdict)
         return True

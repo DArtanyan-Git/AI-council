@@ -11,14 +11,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from .base import Quota, StreamEvent, ToolUse, TurnRequest, Usage
-from .cli_common import CliParser, CliProvider, existing_file, run_once, short
+from .base import CouncilTools, Quota, StreamEvent, ToolUse, TurnRequest, Usage
+from .cli_common import CliParser, CliProvider, council_tool, existing_file, run_once, short
 
 LEVEL = re.compile(r"-(none|low|medium|high|xhigh|max)$")
 WINDOW_LABELS = {"5h": "5 ч", "weekly": "7 дн"}
 
 
 def describe_tool(name: str, args: dict[str, Any]) -> ToolUse:
+    if name == "call_mcp_tool" and args.get("ServerName") == CouncilTools.server:
+        inner = args.get("Arguments")
+        return council_tool(str(args.get("ToolName")), inner if isinstance(inner, dict) else {})
     path = args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or ""
     if name in ("read_file", "view_file"):
         return ToolUse(name, "reading_file", Path(str(path)).name)
@@ -27,7 +30,16 @@ def describe_tool(name: str, args: dict[str, Any]) -> ToolUse:
     return ToolUse(name, "running_tool", short(args.get("CommandLine") or args.get("Query") or path or name))
 
 
-NO_WEB = json.dumps({"permissions": {"deny": ["read_url(*)", "execute_url(*)"]}})
+NO_WEB = ["read_url(*)", "execute_url(*)"]
+
+
+def own_servers() -> list[str]:
+    """Names of the MCP servers in the user's settings of Antigravity."""
+    try:
+        path = Path.home() / ".gemini" / "config" / "mcp_config.json"
+        return list(json.loads(path.read_text(encoding="utf-8-sig") or "{}").get("mcpServers") or {})
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 class AntigravityParser(CliParser):
@@ -117,9 +129,13 @@ class AntigravityCli(CliProvider):
             cmd += ["--effort", req.effort]
         if req.session_id:
             cmd += ["--conversation", req.session_id]
-        if not req.web:  # its search has no permission of its own: only the prompt forbids it
-            cmd += ["--settings", NO_WEB]
-        for folder in (req.project_dir, *req.extra_dirs):
+        # Its search has no permission of its own: without the internet only the prompt forbids it.
+        # The servers from the user's own settings would send without asking: connections come through the council only.
+        permissions = {"deny": [*([] if req.web else NO_WEB), *(f"mcp({n}/*)" for n in own_servers())]}
+        if req.council:
+            permissions["allow"] = [f"mcp({req.council.server}/*)"]
+        cmd += ["--settings", json.dumps({"permissions": permissions}, ensure_ascii=False)]
+        for folder in (req.project_dir, *req.extra_dirs, req.council.folder if req.council else ""):
             if folder and Path(folder).is_dir():
                 cmd += ["--add-dir", folder]
         return [*cmd, "-p="]

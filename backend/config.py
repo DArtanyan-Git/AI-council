@@ -53,7 +53,12 @@ def runtime_file(port: int) -> Path:
     return data_dir() / f"runtime-{port}.json"
 
 
+running_port = DEFAULT_PORT  # where this process listens, for the helpers it starts itself
+
+
 def write_runtime(port: int, token: str) -> Path:
+    global running_port
+    running_port = port
     path = runtime_file(port)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

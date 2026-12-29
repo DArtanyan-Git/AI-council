@@ -21,6 +21,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
 BOOTSTRAP_TTL = 60.0
 PUBLIC_PATHS = {"/api/health", "/auth/bootstrap"}
+TURN_PATHS = "/api/turn/"  # these check the token of a running turn by themselves, see integrations/turns.py
 
 LOGIN_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8"><title>AI Council</title>
 <style>body{font:16px/1.6 system-ui;background:#0f1218;color:#e8eaf0;display:grid;place-items:center;height:100vh;margin:0}
@@ -108,7 +109,7 @@ class GuardMiddleware:
             return
 
         path = scope["path"]
-        public = not is_ws and (path in PUBLIC_PATHS or path.startswith("/static/"))
+        public = not is_ws and (path in PUBLIC_PATHS or path.startswith(("/static/", TURN_PATHS)))
         if public or bearer or self.auth.check_session(session_from_headers(headers)):
             await self.app(scope, receive, send)
             return

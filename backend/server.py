@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -22,6 +22,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import agents, config, connections, mcp_installer, project_context, seats, storage, web_tools
 from .config import DEFAULT_PORT
+from .integrations import importer, store as integrations
+from .integrations.hub import SignInNeeded
 from .security import paths as safe_paths, vault
 from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
 from .workspace.snapshots import SnapshotError, Snapshots
@@ -33,6 +35,7 @@ FRONTEND_DIR = config.RESOURCE_ROOT / "frontend"
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     storage.init_db()
     yield
+    await orchestrator.hub.close_all()
 
 
 app = FastAPI(title="AI Council", version=config.APP_VERSION, lifespan=_lifespan)
@@ -73,6 +76,7 @@ orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
 
 @app.exception_handler(seats.SeatError)
 @app.exception_handler(connections.ConnectionProblem)
+@app.exception_handler(integrations.IntegrationProblem)
 @app.exception_handler(web_tools.WebError)
 @app.exception_handler(vault.VaultUnavailable)
 async def _told_to_user(_: Request, exc: Exception) -> JSONResponse:
@@ -824,6 +828,149 @@ async def api_mcp_uninstall(app_id: str) -> dict[str, Any]:
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Ошибка удаления"))
     return res
+
+
+# ---------- Connections to MCP servers (SPEC §19) ----------
+
+def _only_window(authorization: str | None = Header(default=None)) -> None:
+    """Which programs run and what may be sent is decided by the user, not by the helpers that hold the token of the start."""
+    if authorization:
+        raise HTTPException(status_code=403, detail="Подключения меняет только пользователь в окне приложения")
+
+
+class AddIntegrationReq(BaseModel):
+    name: str
+    transport: Literal["stdio", "http", "sse"]
+    target: str
+    args: list[str] = []
+    env: dict[str, str] = {}
+    headers: dict[str, str] = {}
+
+
+class ImportReq(BaseModel):
+    sources: list[str]
+    room_id: str = ""
+
+
+class ChangeIntegrationReq(BaseModel):
+    """Only the sent fields change."""
+    level: integrations.Level = "read"
+    enabled: bool = True
+
+
+class ToolReadsReq(BaseModel):
+    tool: str
+    reads: bool
+
+
+class ChooseReq(BaseModel):
+    ids: list[str] | None  # None: a member goes back to the choice of the room
+    seat_id: str = ""
+
+
+def _project_of(room_id: str) -> str:
+    room = storage.get_room(room_id) if room_id else None
+    return room["project_dir"] if room else ""
+
+
+@app.get("/api/integrations")
+async def api_integrations() -> dict[str, Any]:
+    return {"integrations": integrations.overview()}
+
+
+@app.post("/api/integrations", dependencies=[Depends(_only_window)])
+async def api_add_integration(req: AddIntegrationReq) -> dict[str, Any]:
+    """A server that does not answer is not kept: the form with the mistake stays open."""
+    new = integrations.add(req.name, integrations.Server(req.transport, req.target.strip(), req.args, req.env, req.headers))
+    try:
+        await orchestrator.hub.refresh(new)
+    except SignInNeeded:
+        pass  # the card of the connection offers to sign in
+    except BaseException:
+        await orchestrator.hub.remove(new)
+        raise
+    return {"id": new, **await api_integrations()}
+
+
+@app.get("/api/integrations/import", dependencies=[Depends(_only_window)])
+async def api_import_list(room_id: str = "") -> dict[str, Any]:
+    return {"found": await asyncio.to_thread(importer.candidates, _project_of(room_id))}
+
+
+@app.post("/api/integrations/import", dependencies=[Depends(_only_window)])
+async def api_import(req: ImportReq) -> dict[str, Any]:
+    ids, problems = await asyncio.to_thread(importer.take, req.sources, _project_of(req.room_id))
+    # What does not answer right now stays in the list with its reason
+    await asyncio.gather(*(orchestrator.hub.refresh(i) for i in ids), return_exceptions=True)
+    return {"added": len(ids), "problems": problems, **await api_integrations()}
+
+
+@app.patch("/api/integrations/{integration_id}", dependencies=[Depends(_only_window)])
+async def api_change_integration(integration_id: str, req: ChangeIntegrationReq) -> dict[str, Any]:
+    if "level" in req.model_fields_set:
+        integrations.set_level(integration_id, req.level)
+    if "enabled" in req.model_fields_set:
+        integrations.set_enabled(integration_id, req.enabled)
+        if not req.enabled:
+            await orchestrator.hub.close(integration_id)
+    return await api_integrations()
+
+
+@app.put("/api/integrations/{integration_id}/tool", dependencies=[Depends(_only_window)])
+async def api_tool_reads(integration_id: str, req: ToolReadsReq) -> dict[str, Any]:
+    integrations.set_reads(integration_id, req.tool, req.reads)
+    return await api_integrations()
+
+
+@app.post("/api/integrations/{integration_id}/refresh", dependencies=[Depends(_only_window)])
+async def api_refresh_integration(integration_id: str) -> dict[str, Any]:
+    await orchestrator.hub.refresh(integration_id)
+    return await api_integrations()
+
+
+@app.post("/api/integrations/{integration_id}/sign-in", dependencies=[Depends(_only_window)])
+async def api_sign_in_integration(integration_id: str) -> dict[str, Any]:
+    await orchestrator.hub.sign_in(integration_id)
+    return await api_integrations()
+
+
+@app.delete("/api/integrations/{integration_id}", dependencies=[Depends(_only_window)])
+async def api_remove_integration(integration_id: str) -> dict[str, Any]:
+    await orchestrator.hub.remove(integration_id)
+    return await api_integrations()
+
+
+@app.put("/api/rooms/{room_id}/integrations", dependencies=[Depends(_only_window)])
+async def api_choose_integrations(room_id: str, req: ChooseReq) -> dict[str, Any]:
+    if not storage.get_room(room_id):
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    if req.seat_id:
+        _require_seat(room_id, req.seat_id)
+    integrations.choose(room_id, req.ids, req.seat_id)
+    return await _seats_changed(room_id)
+
+
+# A CLI in a running turn: mcp_bridge.py --turn. The token of the turn is the only key here, see TURN_PATHS in security/auth.py.
+
+class TurnCallReq(BaseModel):
+    name: str
+    args: dict[str, Any] | None = None
+
+
+@app.get("/api/turn/tools")
+async def api_turn_tools(x_council_turn: str = Header(default="")) -> dict[str, Any]:
+    gate = orchestrator.turns.gate(x_council_turn)
+    if not gate:
+        raise HTTPException(status_code=403, detail="Ход уже закончен")
+    return {"tools": [t.as_dict() for t in gate.specs()], "only_reads": all(tool["reads"] for _, tool in gate.tools().values())}
+
+
+@app.post("/api/turn/call")
+async def api_turn_call(req: TurnCallReq, x_council_turn: str = Header(default="")) -> dict[str, Any]:
+    if not orchestrator.turns.gate(x_council_turn):
+        raise HTTPException(status_code=403, detail="Ход уже закончен")
+    text, ok = await orchestrator.turns.run(x_council_turn, req.name, req.args)
+    return {"text": text, "ok": ok}
 
 
 # ---------- Internal Endpoints Used by mcp_bridge.py ----------

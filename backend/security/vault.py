@@ -15,6 +15,9 @@ _KEY_PATTERNS = re.compile(
     r"|(?<=[Bb]earer )[A-Za-z0-9._~+/=-]{16,}|(?<=code=)[A-Za-z0-9_-]{16,}"
 )
 _known: set[str] = set()
+# Windows keeps at most 2560 bytes in one record, and an OAuth token can be longer
+PART = 600
+PARTS = re.compile(r"ai-council-parts:(\d+)")
 
 
 class VaultUnavailable(RuntimeError):
@@ -33,25 +36,59 @@ def _backend() -> Any:
     return keyring
 
 
+def remember(value: str) -> None:
+    """From now on mask() hides this value. Short ones like `1` or `true` are not secrets and occur everywhere."""
+    if len(value) >= 8:
+        _known.add(value)
+
+
+def looks_like_key(text: str) -> bool:
+    return bool(_KEY_PATTERNS.search(text))
+
+
+def _part_names(name: str, head: str | None) -> list[str]:
+    parts = PARTS.fullmatch(head or "")
+    return [f"{name}#{n}" for n in range(int(parts[1]))] if parts else []
+
+
 def set_secret(name: str, value: str) -> None:
     if not value:
         raise ValueError("Пустой секрет")
-    _backend().set_password(SERVICE, name, value)
-    _known.add(value)
+    backend = _backend()
+    old = _part_names(name, backend.get_password(SERVICE, name))
+    pieces = [value[i:i + PART] for i in range(0, len(value), PART)]
+    if len(pieces) == 1:
+        new = []
+        backend.set_password(SERVICE, name, value)
+    else:
+        new = [f"{name}#{n}" for n in range(len(pieces))]
+        for part, piece in zip(new, pieces):
+            backend.set_password(SERVICE, part, piece)
+        backend.set_password(SERVICE, name, f"ai-council-parts:{len(pieces)}")
+    for part in old[len(new):]:
+        backend.delete_password(SERVICE, part)
+    remember(value)
 
 
 def get_secret(name: str) -> str | None:
-    value = _backend().get_password(SERVICE, name)
+    backend = _backend()
+    value = backend.get_password(SERVICE, name)
+    if parts := _part_names(name, value):
+        pieces = [backend.get_password(SERVICE, part) for part in parts]
+        value = None if None in pieces else "".join(pieces)
     if value:
-        _known.add(value)
+        remember(value)
     return value
 
 
 def delete_secret(name: str) -> bool:
     backend = _backend()
-    if backend.get_password(SERVICE, name) is None:
+    head = backend.get_password(SERVICE, name)
+    if head is None:
         return False
-    backend.delete_password(SERVICE, name)
+    for part in [*_part_names(name, head), name]:
+        if backend.get_password(SERVICE, part) is not None:
+            backend.delete_password(SERVICE, part)
     return True
 
 

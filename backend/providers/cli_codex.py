@@ -7,12 +7,13 @@ import json
 import os
 import re
 import shutil
+import tomllib
 from pathlib import Path
 from typing import Any, Iterator
 
 from .. import config
-from .base import Quota, StreamEvent, ToolUse, TurnRequest, Usage, window_label
-from .cli_common import CliParser, CliProvider, existing_file, launch, short, turn_share
+from .base import CouncilTools, Quota, StreamEvent, ToolUse, TurnRequest, Usage, window_label
+from .cli_common import CliParser, CliProvider, council_tool, existing_file, launch, short, turn_share
 
 SHELL_WRAPPER = re.compile(r"""^"?[^"]*?(?:powershell|pwsh|bash|zsh|sh)(?:\.exe)?"?\s+-\w+\s+(.*)$""", re.I | re.S)
 
@@ -31,9 +32,22 @@ def describe_item(item: dict[str, Any]) -> ToolUse | None:
     if kind == "file_change":
         files = [Path(str(c.get("path"))).name for c in item.get("changes") or [] if isinstance(c, dict)]
         return ToolUse("file_change", "running_tool", short(", ".join(files)), ok)
+    if kind == "mcp_tool_call" and item.get("server") == CouncilTools.server:
+        args = item.get("arguments")
+        return council_tool(str(item.get("tool")), args if isinstance(args, dict) else {}, ok)
     if kind == "mcp_tool_call":
         return ToolUse(str(item.get("tool") or "mcp"), "running_tool", short(f"{item.get('server')}: {item.get('tool')}"), ok)
     return None
+
+
+def own_servers() -> list[str]:
+    """Names of the MCP servers in the user's config.toml."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        servers = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("mcp_servers")
+    except (OSError, ValueError):
+        return []
+    return [n if re.fullmatch(r"[\w-]+", n) else json.dumps(n) for n in servers] if isinstance(servers, dict) else []
 
 
 class CodexParser(CliParser):
@@ -133,6 +147,17 @@ class CodexCli(CliProvider):
             cmd += ["-C", req.project_dir]
         if not req.web:
             cmd += ["-c", 'web_search="disabled"']
+        # Servers, plugins and ChatGPT apps from the user's own settings would send without asking:
+        # connections come through the council only
+        for option in ("features.apps=false", "features.plugins=false", *(f"mcp_servers.{n}.enabled=false" for n in own_servers())):
+            cmd += ["-c", option]
+        if req.council:
+            at = f"mcp_servers.{req.council.server}"
+            for key, value in {
+                "command": req.council.command, "args": req.council.args, "tool_timeout_sec": req.council.timeout,
+                "startup_timeout_sec": 30, "default_tools_approval_mode": "approve",  # the council asks by itself
+            }.items():
+                cmd += ["-c", f"{at}.{key}={json.dumps(value, ensure_ascii=False)}"]
         for image in req.image_paths:
             if Path(image).is_file():
                 cmd += ["-i", image]

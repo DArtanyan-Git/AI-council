@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Callable, ClassVar, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .local_tools import ToolBox
@@ -79,6 +79,18 @@ class ToolUse:
     url: str = ""  # the page that was opened, for the list of sources
 
 
+@dataclass(frozen=True)
+class CouncilTools:
+    """The only MCP server a CLI gets in a turn: the connections of the user through the council. See integrations/turns.py."""
+
+    folder: str  # holds .agents/mcp_config.json
+    command: str
+    args: list[str]
+    busy: Callable[[], bool]  # a call is going on, perhaps waiting for the user
+    server: ClassVar[str] = "council"
+    timeout: ClassVar[int] = 20 * 60  # seconds for one call: the user has 15 minutes to answer a card
+
+
 @dataclass
 class TurnRequest:
     prompt: str
@@ -92,6 +104,7 @@ class TurnRequest:
     # What the previous turn of this session left in TurnResult.session_totals.
     session_totals: dict[str, Any] = field(default_factory=dict)
     web: bool = True  # may the member use the internet
+    council: CouncilTools | None = None  # only for a CLI
     # Only for providers without a native session: the rules, the tools and the conversation so far.
     system: list[str] = field(default_factory=list)
     toolbox: ToolBox | None = None

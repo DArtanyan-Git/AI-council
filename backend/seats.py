@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import unicodedata
@@ -45,6 +46,8 @@ def _to_seat(row: sqlite3.Row) -> dict[str, Any]:
         "provider_id": row["provider_id"], "transport": transport, "app": app,
         "model": row["model"], "effort": row["effort"],
         "is_executor": bool(row["is_executor"]), "enabled": bool(row["enabled"]), "paused_reason": row["paused_reason"],
+        # Connections with tools: None is the choice of the room
+        "integrations": None if row["integrations_json"] is None else json.loads(row["integrations_json"]),
     }
 
 

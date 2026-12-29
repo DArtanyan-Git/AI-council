@@ -250,8 +250,22 @@ def _migration_5(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "seat_sessions", {"history_json": "TEXT NOT NULL DEFAULT '{}'"})
 
 
+def _migration_6(conn: sqlite3.Connection) -> None:
+    # Servers of tools (MCP). Secrets stay in the system store: the columns hold only marks in their place.
+    _exec_script(conn, """
+CREATE TABLE IF NOT EXISTS integrations (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, transport TEXT NOT NULL,
+    command_or_url TEXT NOT NULL, args_json TEXT NOT NULL DEFAULT '{}', auth_kind TEXT NOT NULL DEFAULT 'none',
+    level TEXT NOT NULL DEFAULT 'read', enabled INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT '',
+    tools_json TEXT NOT NULL DEFAULT '[]', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+""")
+    _add_columns(conn, "rooms", {"integrations_json": "TEXT NOT NULL DEFAULT '[]'"})
+    _add_columns(conn, "room_seats", {"integrations_json": "TEXT"})  # NULL: the same as the room
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
-    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5,
+    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5, 6: _migration_6,
 }
 LATEST = max(MIGRATIONS)
 

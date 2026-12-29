@@ -22,7 +22,8 @@ const state = {
   modelFilters: new Set(),
   pickingFor: "",
   thinkingSeats: {},
-  approvals: [], // commands that wait for the user
+  approvals: [], // commands and sendings that wait for the user
+  integrations: [], // servers of tools (MCP)
   renaming: false,
   pendingAttachments: [],
   lightboxPath: "",
@@ -328,7 +329,7 @@ function connectWs() {
 async function initApp() {
   bindEvents();
   connectWs();
-  await Promise.all([refreshRoomsList(), refreshAgentsStatus()]);
+  await Promise.all([refreshRoomsList(), refreshAgentsStatus(), loadIntegrations()]);
   await loadModels();
   if (state.activeRoomId) {
     await openRoom(state.activeRoomId);
@@ -658,15 +659,22 @@ function renderApprovals() {
     card.className = `approval ${a.reason ? "risky" : ""}`;
     card.dataset.id = a.id;
     card.setAttribute("role", "alertdialog");
-    card.setAttribute("aria-label", "Разрешить команду?");
+    card.setAttribute("aria-label", a.send ? "Отправить?" : "Разрешить команду?");
+    const who = `<strong>${escapeHtml(seatById(a.seat_id)?.name || "Участник")}</strong>`;
+    const title = a.send
+      ? `${who} хочет отправить через «${escapeHtml(a.send.connection)}»: ${escapeHtml(a.send.tool)}`
+      : `${who} хочет выполнить команду`;
+    const where = !a.send
+      ? `Папка: ${escapeHtml(a.folder)}`
+      : `${escapeHtml(a.send.about)}${a.send.files.length ? `<br>Файлы: ${a.send.files.map(escapeHtml).join("<br>")}` : ""}`;
     card.innerHTML = `
-      <div class="approval-title"><strong>${escapeHtml(seatById(a.seat_id)?.name || "Участник")}</strong> хочет выполнить команду</div>
+      <div class="approval-title">${title}</div>
       ${a.reason ? `<div class="approval-reason">⚠️ ${escapeHtml(a.reason)}</div>` : ""}
       <pre class="approval-command">${escapeHtml(a.command)}</pre>
-      <div class="approval-folder">Папка: ${escapeHtml(a.folder)}</div>
+      <div class="approval-folder">${where}</div>
       <div class="approval-actions">
-        <button class="btn btn-primary btn-sm" data-verdict="once">Разрешить</button>
-        ${a.reason ? "" : `<button class="btn btn-secondary btn-sm" data-verdict="turn" title="Отправка наружу, удаление и доступ к секретам всё равно спросят отдельно">Разрешить все до конца хода</button>`}
+        <button class="btn btn-primary btn-sm" data-verdict="once">${a.send ? "Отправить" : "Разрешить"}</button>
+        ${a.reason || a.send ? "" : `<button class="btn btn-secondary btn-sm" data-verdict="turn" title="Отправка наружу, удаление и доступ к секретам всё равно спросят отдельно">Разрешить все до конца хода</button>`}
         <button class="btn btn-danger btn-sm" data-verdict="deny">Запретить</button>
       </div>`;
     card.querySelectorAll("[data-verdict]").forEach((btn) =>
@@ -768,6 +776,8 @@ function seatCardHtml(seat) {
   const hasSession = Boolean(state.sessions?.[seat.id]?.session_id);
   const canWrite = seat.transport !== "mcp";
   const noTools = seat.transport === "http" && modelInfo(seat.provider_id, seat.model)?.tools === false;
+  const mine = seat.integrations ?? state.room.integrations;
+  const links = state.integrations.filter((i) => i.enabled && mine.includes(i.id)).map((i) => i.name);
   const action = seat.paused_reason
     ? `<button class="agent-mini-action" data-act="resume" title="Снять с паузы и вернуть в совет">▶ Вернуть</button>`
     : seat.transport === "http"
@@ -795,6 +805,7 @@ function seatCardHtml(seat) {
     <div class="agent-card-bottom">
       <span class="agent-status-pill ${status.cls}" title="${escapeHtml(status.title)}">${status.text}</span>
       <div class="agent-bottom-actions">
+        ${canWrite && state.integrations.length ? `<button class="agent-mini-action" data-act="links" aria-label="${name}: сервисы" title="${escapeHtml(links.length ? `Сервисы: ${links.join(", ")}` : "Сервисы не выбраны")}${seat.integrations ? " (свой выбор)" : ""}">🧰 ${links.length}</button>` : ""}
         ${hasSession ? `<button class="agent-mini-action" data-act="reset" title="Сбросить сохранённую сессию">↺</button>` : ""}
         ${action}
       </div>
@@ -869,6 +880,7 @@ async function onSeatAction(e) {
       }
     } else if (act === "pick-model") openModelPicker(seat.id);
     else if (act === "connections") openMcpModal();
+    else if (act === "links") openSeatLinks(seat);
     else if (act === "effort") await patchSeat(seat.id, { effort: el.value });
     else if (act === "model") {
       const value = el.value === "__custom__" ? prompt(`${seat.name}: точное название модели`, seat.model) : el.value;
@@ -1492,6 +1504,7 @@ async function openMcpModal() {
   renderConnections();
   renderWebSearchForm(state.agentStatus.web_search?.engine);
   renderMcpModal();
+  await loadIntegrations();
   // Local servers that are already running are offered with one click
   const { found } = await api("POST", "/api/connections/detect").catch(() => ({ found: {} }));
   state.localFound = found;
@@ -1541,8 +1554,245 @@ function renderConnections() {
 }
 
 function closeConnectForm() {
-  $("connectForm").classList.add("hidden");
-  $("connectForm").innerHTML = ""; // the typed key leaves the page together with the form
+  for (const id of ["connectForm", "integrationForm"]) {
+    $(id).classList.add("hidden");
+    $(id).innerHTML = ""; // the typed key leaves the page together with the form
+  }
+}
+
+// ---------- Services and tools (MCP) ----------
+
+const SERVICES = {
+  notion: { name: "Notion", target: "https://mcp.notion.com/mcp" },
+  linear: { name: "Linear", target: "https://mcp.linear.app/mcp" },
+  github: { name: "GitHub", target: "https://api.githubcopilot.com/mcp/", keyUrl: "https://github.com/settings/personal-access-tokens" },
+  playwright: { name: "Playwright", command: "npx -y @playwright/mcp@latest", note: "Браузер под управлением участников. При первом запуске npx скачает пакет из интернета." },
+};
+
+async function loadIntegrations() {
+  showIntegrations(await api("GET", "/api/integrations"));
+}
+
+function showIntegrations(res) {
+  state.integrations = res.integrations;
+  renderIntegrations();
+  renderAgentsSidebar();
+}
+
+function toolRowHtml(t) {
+  return `
+    <li>
+      <div><code>${escapeHtml(t.name)}</code><span>${escapeHtml(t.title || t.description.split("\n")[0].slice(0, 160))}</span></div>
+      <select class="agent-select" data-tool="${escapeHtml(t.name)}" aria-label="${escapeHtml(t.name)}: что делает">
+        <option value="reads" ${t.reads ? "selected" : ""}>Читает</option>
+        <option value="sends" ${t.reads ? "" : "selected"}>Отправляет или меняет</option>
+      </select>
+    </li>`;
+}
+
+function renderIntegrations() {
+  const open = new Set([...document.querySelectorAll("#integrations details[open]")].map((d) => d.closest("[data-integration]").dataset.integration));
+  const here = state.room?.integrations || [];
+  $("integrations").innerHTML = state.integrations
+    .map((i) => {
+      const sending = i.tools.filter((t) => !t.reads).length;
+      const signIn = i.auth_kind === "oauth" && i.error;
+      return `
+      <div class="setup-card" data-integration="${i.id}">
+        <div class="setup-card-head">
+          <div class="setup-card-title">${escapeHtml(i.name)}</div>
+          <div class="setup-badges">
+            <span class="status-tag ${i.error ? "warn" : "good"}">${signIn ? "Нужен вход" : i.error ? "Не работает" : `Инструментов: ${i.tools.length}`}</span>
+            ${i.secrets.length ? `<span class="status-tag" title="${escapeHtml(i.secrets.join(", "))}">Ключи сохранены</span>` : ""}
+          </div>
+        </div>
+        <div class="setup-path">${escapeHtml(i.how)}${i.error && !signIn ? `<br>${escapeHtml(i.error)}` : ""}</div>
+        <div class="integration-options">
+          <label><input type="checkbox" data-int="room" ${here.includes(i.id) ? "checked" : ""} ${state.room ? "" : "disabled"} /> В этой комнате</label>
+          <label>Доступ
+            <select class="agent-select" data-int="level">
+              <option value="read" ${i.level === "read" ? "selected" : ""}>Читать</option>
+              <option value="send" ${i.level === "send" ? "selected" : ""}>Читать и отправлять</option>
+            </select>
+          </label>
+        </div>
+        ${i.tools.length ? `
+        <details class="snippet-details" ${open.has(i.id) ? "open" : ""}>
+          <summary>Инструменты: читают ${i.tools.length - sending}, отправляют или меняют ${sending}</summary>
+          <p class="modal-subtitle">Если сервер не сообщил, что инструмент только читает, он считается отправляющим. Меняйте, только если уверены.</p>
+          <ul class="tool-list">${i.tools.map(toolRowHtml).join("")}</ul>
+        </details>` : ""}
+        <div class="setup-actions">
+          ${signIn ? `<button class="btn btn-primary btn-sm" data-int="sign-in">Войти в браузере</button>` : ""}
+          <button class="btn btn-secondary btn-sm" data-int="refresh">Проверить снова</button>
+          <button class="btn btn-secondary btn-sm" data-int="toggle">${i.enabled ? "Выключить везде" : "Включить"}</button>
+          <button class="btn btn-danger btn-sm" data-int="remove">Удалить</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+  const have = new Set(state.integrations.map((i) => i.name));
+  $("integrationActions").innerHTML =
+    `<button class="btn btn-primary btn-sm" data-add="import">Импортировать мои подключения</button>` +
+    Object.entries(SERVICES)
+      .filter(([, s]) => !have.has(s.name))
+      .map(([id, s]) => `<button class="btn btn-secondary btn-sm" data-add="${id}">＋ ${s.name}</button>`)
+      .join("") +
+    `<button class="btn btn-secondary btn-sm" data-add="own">＋ Свой сервер</button>`;
+}
+
+function openIntegrationForm(html, submitText) {
+  const form = $("integrationForm");
+  form.innerHTML = `${html}
+    <div class="setup-actions">
+      <button class="btn btn-primary btn-sm" type="submit">${submitText}</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-cancel>Отмена</button>
+    </div>
+    <p class="form-error" role="alert"></p>`;
+  form.classList.remove("hidden");
+  form.querySelector("input, select, textarea")?.focus();
+  form.scrollIntoView({ block: "nearest" });
+}
+
+/** `NAME=value` or `Name: value`, one per line. */
+function pairsOf(text, separator) {
+  const pairs = {};
+  for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    const at = line.indexOf(separator);
+    if (at < 1) throw new Error(`Не понимаю строку «${line.slice(0, 20)}…». Нужно: имя${separator}значение.`);
+    pairs[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return pairs;
+}
+
+/** A command line into its parts; quotes keep spaces, backslashes of Windows paths stay. */
+const splitCommand = (text) => [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+
+async function onIntegrationAdd(e) {
+  const kind = e.target.closest("[data-add]")?.dataset.add;
+  if (!kind) return;
+  const form = $("integrationForm");
+  form.dataset.kind = kind;
+  if (kind === "import") {
+    const { found } = await api("GET", `/api/integrations/import?room_id=${encodeURIComponent(state.activeRoomId || "")}`);
+    const rows = found.map((f) => `
+      <label class="import-row">
+        <input type="checkbox" name="source" value="${escapeHtml(f.source)}" ${f.added ? "disabled" : ""} />
+        <span><strong>${escapeHtml(f.name)}</strong> из ${escapeHtml(f.app)}${f.added ? ", уже добавлено" : ""}
+        <span class="setup-path">${escapeHtml(f.how)}${f.secrets.length ? `<br>Ключи: ${escapeHtml(f.secrets.join(", "))}` : ""}</span></span>
+      </label>`);
+    return openIntegrationForm(
+      `<div class="setup-card-title">Найдено в других программах</div>
+       <p class="modal-subtitle">Их настройки только читаются. Ключи переедут в системное хранилище паролей. Отмеченные серверы будут запущены для проверки.</p>
+       ${rows.join("") || "<p>Ничего не нашлось: Claude Desktop, Claude Code, Codex, Antigravity и Cursor серверов не знают.</p>"}`,
+      "Импортировать отмеченные");
+  }
+  const s = SERVICES[kind];
+  if (s) {
+    return openIntegrationForm(
+      `<div class="setup-card-title">${s.name}</div>
+       <div class="setup-path">${escapeHtml(s.target || s.command)}</div>
+       ${s.keyUrl ? `<label>Токен<input class="text-input" name="key" type="password" autocomplete="new-password" required /></label>
+         <p class="modal-subtitle">Токен создаётся здесь: <a href="${s.keyUrl}" data-source>${s.keyUrl.replace("https://", "")}</a></p>` : ""}
+       <p class="modal-subtitle">${s.note || (s.keyUrl ? "" : "После подключения нажмите «Войти в браузере».")}</p>`,
+      "Подключить");
+  }
+  openIntegrationForm(
+    `<div class="setup-card-title">Свой сервер MCP</div>
+     <label>Название<input class="text-input" name="name" maxlength="40" required /></label>
+     <label>Где работает
+       <select class="agent-select" name="transport">
+         <option value="http">В интернете или в сети (Streamable HTTP)</option>
+         <option value="sse">В интернете или в сети (SSE, старый протокол)</option>
+         <option value="stdio">Программа на этом компьютере</option>
+       </select></label>
+     <label>Адрес или команда<input class="text-input" name="target" placeholder="https://сервер/mcp или npx -y пакет" spellcheck="false" required /></label>
+     <label>Ключи, по одному в строке. Для адреса: «Authorization: Bearer …», для программы: «ИМЯ=значение»
+       <textarea class="text-input" name="secrets" rows="2" spellcheck="false" autocomplete="off"></textarea></label>
+     <p class="modal-subtitle">Программа работает с вашими правами. Подключайте только те, которым доверяете.</p>`,
+    "Проверить и подключить");
+}
+
+async function submitIntegration(fields, form) {
+  const kind = form.dataset.kind;
+  let body;
+  if (kind === "import") {
+    const sources = new FormData(form).getAll("source");
+    if (!sources.length) throw new Error("Отметьте хотя бы одно подключение.");
+    const res = await api("POST", "/api/integrations/import", { sources, room_id: state.activeRoomId || "" });
+    closeConnectForm();
+    showIntegrations(res);
+    return showToast([`Добавлено: ${res.added}. Включите нужные в комнате.`, ...res.problems].join(" "), 7000);
+  }
+  const s = SERVICES[kind];
+  if (s?.command) {
+    const [target, ...args] = splitCommand(s.command);
+    body = { name: s.name, transport: "stdio", target, args };
+  } else if (s) {
+    body = { name: s.name, transport: "http", target: s.target, headers: fields.key ? { Authorization: `Bearer ${fields.key.trim()}` } : {} };
+  } else if (fields.transport === "stdio") {
+    const [target, ...args] = splitCommand(fields.target);
+    body = { name: fields.name, transport: "stdio", target, args, env: pairsOf(fields.secrets, "=") };
+  } else {
+    body = { name: fields.name, transport: fields.transport, target: fields.target, headers: pairsOf(fields.secrets, ":") };
+  }
+  const res = await api("POST", "/api/integrations", body);
+  closeConnectForm();
+  showIntegrations(res);
+  if (state.activeRoomId) await chooseLinks([...state.room.integrations, res.id]);
+  showToast(`${body.name}: подключено${state.activeRoomId ? " и включено в этой комнате" : ""}`, 5000);
+}
+
+async function chooseLinks(ids, seatId = "") {
+  const { room } = await api("PUT", `/api/rooms/${state.activeRoomId}/integrations`, { ids, seat_id: seatId });
+  state.room = room;
+  renderAgentsSidebar();
+  renderIntegrations();
+}
+
+async function onIntegrationAction(e) {
+  const el = e.target.closest("[data-int], [data-tool]");
+  const id = e.target.closest("[data-integration]")?.dataset.integration;
+  if (!el || !id || (e.type === "click") !== (el.tagName === "BUTTON")) return;
+  const item = state.integrations.find((i) => i.id === id);
+  const act = el.dataset.int;
+  const path = `/api/integrations/${id}`;
+  if (act === "remove" && !confirm(`Удалить ${item.name}? Сохранённые ключи тоже удалятся.`)) return;
+  el.disabled = true;
+  try {
+    if (el.dataset.tool) showIntegrations(await api("PUT", `${path}/tool`, { tool: el.dataset.tool, reads: el.value === "reads" }));
+    else if (act === "room") await chooseLinks(el.checked ? [...state.room.integrations, id] : state.room.integrations.filter((x) => x !== id));
+    else if (act === "level") showIntegrations(await api("PATCH", path, { level: el.value }));
+    else if (act === "toggle") showIntegrations(await api("PATCH", path, { enabled: !item.enabled }));
+    else if (act === "remove") showIntegrations(await api("DELETE", path));
+    else {
+      if (act === "sign-in") showToast("Открываю браузер. Войдите там и вернитесь сюда.", 6000);
+      showIntegrations(await api("POST", `${path}/${act}`));
+      showToast(`${item.name}: работает`);
+    }
+  } catch (err) {
+    showToast(err.message, 7000);
+    await loadIntegrations(); // the server has remembered the reason
+  } finally {
+    el.disabled = false;
+  }
+}
+
+/** Which services one member may use. By default the same as the room. */
+function openSeatLinks(seat) {
+  const own = seat.integrations !== null;
+  const chosen = seat.integrations ?? state.room.integrations;
+  $("linksTitle").textContent = `Сервисы: ${seat.name}`;
+  $("linksForm").dataset.seat = seat.id;
+  $("linksForm").innerHTML = `
+    <label class="import-row"><input type="checkbox" name="same" ${own ? "" : "checked"} /><span>Как в комнате</span></label>
+    ${state.integrations.map((i) => `
+      <label class="import-row"><input type="checkbox" name="id" value="${i.id}" ${chosen.includes(i.id) ? "checked" : ""} ${own ? "" : "disabled"} />
+      <span>${escapeHtml(i.name)}${i.enabled ? "" : ", выключено везде"}</span></label>`).join("")}
+    <p class="modal-subtitle">Сами сервисы добавляются в разделе «Подключения».</p>
+    <div class="setup-actions"><button class="btn btn-primary btn-sm" type="submit">Сохранить</button></div>
+    <p class="form-error" role="alert"></p>`;
+  $("linksModal").classList.remove("hidden");
 }
 
 /** Form for a preset, for a new key of an existing connection, or for any other server. */
@@ -2177,6 +2427,31 @@ function bindEvents() {
       const res = await api("POST", "/api/connections", { app: e.target.dataset.app, ...fields });
       closeConnectForm();
       await applyConnections(res, res.message);
+    });
+  });
+  $("integrationActions").addEventListener("click", (e) => onIntegrationAdd(e).catch((err) => showToast(err.message, 7000)));
+  $("integrations").addEventListener("click", onIntegrationAction);
+  $("integrations").addEventListener("change", onIntegrationAction);
+  $("integrationForm").addEventListener("click", (e) => {
+    if (e.target.closest("[data-cancel]")) closeConnectForm();
+  });
+  $("integrationForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitForm(e.target, (fields) => submitIntegration(fields, e.target));
+  });
+  const closeLinks = () => $("linksModal").classList.add("hidden");
+  $("btnCloseLinksModal").addEventListener("click", closeLinks);
+  $("linksModal").addEventListener("click", (e) => {
+    if (e.target.id === "linksModal") closeLinks();
+  });
+  $("linksForm").addEventListener("change", (e) => {
+    if (e.target.name === "same") $("linksForm").querySelectorAll("[name=id]").forEach((box) => (box.disabled = e.target.checked));
+  });
+  $("linksForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitForm(e.target, async (fields) => {
+      await chooseLinks(fields.same ? null : new FormData(e.target).getAll("id"), e.target.dataset.seat);
+      closeLinks();
     });
   });
   $("webSearchForm").addEventListener("change", (e) => {

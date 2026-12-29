@@ -1,4 +1,4 @@
-"""Every test gets its own <DATA_DIR>. The real v1 database is never visible to tests."""
+"""Every test gets its own <DATA_DIR> and home folder. The real v1 database and the settings of other apps are never visible to tests."""
 
 from __future__ import annotations
 
@@ -19,6 +19,11 @@ def isolated_dirs(tmp_path, monkeypatch):
     data.mkdir()
     monkeypatch.setenv("AI_COUNCIL_DATA_DIR", str(data))
     monkeypatch.setenv("AI_COUNCIL_LEGACY_DIR", str(tmp_path / "no_legacy"))
+    home = tmp_path / "home"
+    for name, folder in {"USERPROFILE": home, "HOME": home, "APPDATA": home / "Roaming", "LOCALAPPDATA": home / "Local"}.items():
+        folder.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(name, str(folder))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     return data
 
 

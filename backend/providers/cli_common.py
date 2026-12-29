@@ -13,7 +13,7 @@ import time
 from abc import abstractmethod
 from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator
+from typing import Any, AsyncIterator, Callable, Iterator
 
 from .. import config
 from .base import BaseProvider, Capabilities, StreamEvent, ToolUse, TurnRequest, TurnResult, is_auth_error, is_quota_error
@@ -30,6 +30,11 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 def existing_file(candidates: list[str]) -> str:
     return next((c for c in candidates if c and Path(c).is_file()), "")
+
+
+def council_tool(name: str, args: dict[str, Any], ok: bool = True) -> ToolUse:
+    """A call through the connections of the user looks the same in the chat whoever makes it."""
+    return ToolUse(name, "running_tool", short(args.get("tool") or args.get("query")), ok)
 
 
 def short(text: Any, limit: int = 80) -> str:
@@ -94,15 +99,27 @@ class CliRun:
         self.returncode = 0
         self.noise = ""  # stderr and every stdout line that is not a JSON object
 
-    async def events(self, cmd: list[str], cwd: str, stdin: bytes) -> AsyncIterator[dict[str, Any]]:
+    async def events(
+        self, cmd: list[str], cwd: str, stdin: bytes, busy: Callable[[], bool] = lambda: False
+    ) -> AsyncIterator[dict[str, Any]]:
+        """`busy`: the CLI is silent because the council has not answered it yet, for example the user is reading a card."""
         noise: list[str] = []
+
+        async def next_line(stream: asyncio.StreamReader) -> bytes:
+            while True:
+                try:
+                    return await asyncio.wait_for(stream.readline(), SILENCE_TIMEOUT)
+                except asyncio.TimeoutError:
+                    if not busy():
+                        raise
+
         try:
             async with launch(cmd, cwd) as proc:
                 # The prompt can be larger than the pipe buffer: writing must not block reading.
                 feeder = asyncio.create_task(self._feed(proc, stdin))
                 errors = asyncio.create_task(proc.stderr.read())
                 try:
-                    while raw := await asyncio.wait_for(proc.stdout.readline(), SILENCE_TIMEOUT):
+                    while raw := await next_line(proc.stdout):
                         line = raw.decode("utf-8", "replace").strip()
                         try:
                             event = json.loads(line) if line.startswith("{") else None
@@ -208,7 +225,9 @@ class CliProvider(BaseProvider):
         run = CliRun()
         try:
             cmd = self.command(exe, req)
-            async with aclosing(run.events(cmd, req.project_dir if in_project else str(config.APP_ROOT), self.stdin(req))) as events:
+            cwd = req.project_dir if in_project else str(config.APP_ROOT)
+            busy = req.council.busy if req.council else lambda: False
+            async with aclosing(run.events(cmd, cwd, self.stdin(req), busy)) as events:
                 async for event in events:
                     for out in parser.feed(event):
                         yield out

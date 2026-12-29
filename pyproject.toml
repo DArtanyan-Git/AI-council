@@ -10,8 +10,9 @@ dependencies = [
     "uvicorn>=0.32",
     "websockets>=13",
     "pydantic>=2.9",
-    "mcp>=1.9",
+    "mcp>=2.4,<3",
     "keyring>=25",
+    "jsonschema>=4.20",
     "httpx2>=2.18,<3",
     "anthropic>=2.25,<3",
     "pathspec>=1,<2",
@@ -21,7 +22,7 @@ dependencies = [
 dev = ["pytest>=8", "httpx>=0.28", "pyinstaller>=6.11"]
 
 [tool.setuptools]
-packages = ["backend", "backend.security", "backend.providers"]
+packages = ["backend", "backend.security", "backend.providers", "backend.workspace", "backend.integrations"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
