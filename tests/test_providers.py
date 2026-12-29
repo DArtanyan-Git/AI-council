@@ -129,6 +129,12 @@ def test_claude_reports_the_real_model_and_limits(fake_cli):
     assert quotas == [Quota("five_hour", "5 ч", 8.0, 1798562400), Quota("seven_day", "7 дн", 68.0, 1798884000)]
 
 
+def test_claude_haiku_is_not_replaced_in_plan_mode():
+    for access, model in (("readonly", "claude-haiku-5-5"), ("full", "haiku")):
+        cmd = REGISTRY["claude"].command("claude", TurnRequest("q", model="haiku", access_mode=access))
+        assert cmd[cmd.index("--model") + 1] == model
+
+
 def test_claude_with_an_api_key_is_real_money(fake_cli):
     fake_cli("claude", lines=[{**CLAUDE[0], "apiKeySource": "ANTHROPIC_API_KEY"}, CLAUDE[-1]])
     usage = collect("claude")[-1].result.usage
@@ -369,3 +375,15 @@ def test_opened_page_becomes_a_source():
         {"url": "https://a.org/x", "title": "https://a.org/x"}, {"url": "https://b.org/", "title": "https://b.org/"},
         {"url": "https://c.org/n", "title": "Новости"}, {"url": "https://d.org/y", "title": "https://d.org/y"}]
     assert not web_sources([TurnResult("claude", content="")], answer, None)  # nobody has been on the web
+
+
+def test_address_from_memory_is_not_a_source_of_an_api_member():
+    from types import SimpleNamespace
+
+    from backend.agents import web_sources
+    from backend.providers import ToolUse, TurnResult
+
+    run = TurnResult("http_ollama", content="", tools=[ToolUse("read_project_file", "reading_file", "note.txt")])
+    answer = "Python 3.11 (https://www.python.org/downloads/), подробнее: https://b.org/"
+    assert not web_sources([run], answer, SimpleNamespace(titles={}))
+    assert web_sources([run], answer, SimpleNamespace(titles={"https://b.org/": "Б"})) == [{"url": "https://b.org/", "title": "Б"}]

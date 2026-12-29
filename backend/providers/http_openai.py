@@ -14,7 +14,7 @@ import httpx2
 from .base import Quota, Usage
 from .http_common import (
     IMAGE, NOT_CHAT, SEES, TIMEOUT, ApiError, Call, HttpProvider, ModelInfo, Reply, ToolCall, estimate_tokens,
-    image_data, parse_args, status_error,
+    image_data, parse_args, retry_after, status_error,
 )
 
 CACHE = {"cache_control": {"type": "ephemeral"}}
@@ -34,6 +34,18 @@ def error_text(raw: Any, fallback: str) -> str:
     return fallback
 
 
+def refusal(status: int, raw: Any, message: str, headers: Any = None) -> ApiError:
+    """OpenRouter names the provider when it was the provider's shared queue that refused, not the user's own limit."""
+    err = raw.get("error") if isinstance(raw, dict) else None
+    meta = err.get("metadata") if isinstance(err, dict) else None
+    provider = meta.get("provider_name") if isinstance(meta, dict) else None
+    if status == 429 and provider and not meta.get("is_byok"):
+        return ApiError(
+            f"модель сейчас перегружена у провайдера {provider}, ваш лимит ни при чём. "
+            f"Повторите позже или выберите другую модель. ({message})", "busy", retry_after(headers or {}))
+    return status_error(status, message, headers)
+
+
 @asynccontextmanager
 async def request(
     client: httpx2.AsyncClient, method: str, url: str, key: str | None, body: dict[str, Any] | None = None
@@ -47,7 +59,7 @@ async def request(
             except ValueError:
                 raw = None
             message = error_text(raw, text.strip()[:300] or "сервер не объяснил причину")
-            raise status_error(response.status_code, f"HTTP {response.status_code}: {message}", response.headers)
+            raise refusal(response.status_code, raw, f"HTTP {response.status_code}: {message}", response.headers)
         yield response
 
 
@@ -160,7 +172,8 @@ class OpenAiProvider(HttpProvider):
                     problem = chunk.get("error") or choice.get("error")
                     if problem:  # the answer had already begun, so the HTTP code is still 200
                         code = problem.get("code") if isinstance(problem, dict) else 0
-                        raise status_error(code if isinstance(code, int) else 502, error_text({"error": problem}, "ошибка модели"))
+                        raw = {"error": problem}
+                        raise refusal(code if isinstance(code, int) else 502, raw, error_text(raw, "ошибка модели"))
                     model = chunk.get("model") or model
                     usage = chunk.get("usage") or usage
                     finish = choice.get("finish_reason") or finish

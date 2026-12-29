@@ -148,7 +148,9 @@ class ClaudeCli(CliProvider):
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         cmd += ["--dangerously-skip-permissions"] if req.access_mode == "full" else ["--permission-mode", "plan"]
         if req.model:
-            cmd += ["--model", req.model]
+            # In plan mode the CLI runs Sonnet under the alias "haiku", but takes the full name as it is.
+            alias = req.model == "haiku" and req.access_mode != "full"
+            cmd += ["--model", "claude-haiku-5-5" if alias else req.model]
         if req.effort:
             cmd += ["--effort", req.effort]
         if req.session_id:

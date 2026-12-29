@@ -204,6 +204,16 @@ def test_limits(api, quick):
     assert res.quota_exceeded and not res.session_broken and quick == [7.0]  # nobody waits for two hours
 
 
+def test_busy_provider_of_a_free_model_is_not_the_users_limit(api, quick):
+    busy = as_json({"error": {"message": "Provider returned error", "code": 429, "metadata": {
+        "raw": "m:free is temporarily rate-limited upstream.", "provider_name": "Decart", "is_byok": False,
+        "limit_source": "upstream_provider_shared_pool"}}}, 429, Retry_After="5")
+    api.queue = [busy, busy, busy]
+    _, res = turn(openai(api), model="m:free")
+    assert res.is_error and not res.quota_exceeded and not res.session_broken  # so the member is asked again next round
+    assert "перегружена у провайдера Decart" in res.content and quick == [5.0, 5.0]
+
+
 def test_errors_in_the_middle_of_an_answer(api, quick):
     api.queue = [sse(delta(content="нача"), {"error": {"code": 502, "message": "upstream"}}),
                  sse(delta(content="обрыв"), done=False), sse(delta("stop", content="целый"))]

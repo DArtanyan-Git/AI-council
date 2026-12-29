@@ -531,7 +531,8 @@ def web_sources(runs: list[TurnResult], answer: str, toolbox: ToolBox | None) ->
         return []
     titles = dict(toolbox.titles) if toolbox else {}
     urls = dict.fromkeys([*(t.url for t in tools if t.url), *(u for u in titles if u in answer)])
-    for title, url in LINK.findall(answer):
+    # What an API member has seen is known in full, so any other address in its text comes from memory.
+    for title, url in LINK.findall(answer) if toolbox is None else ():
         url = url.rstrip(".,;:!?*")
         if not any(u.startswith(url) for u in urls):  # an address with brackets is cut here but may be known in full
             urls[url] = None
