@@ -1,5 +1,5 @@
 import { createHall } from "./scene.js";
-import { hasCast, loadCast, GENIES, glowOf } from "./genies.js";
+import { hasCast, loadCast, GENIES, glowOf, stills } from "./genies.js";
 import { SHAPES, COLORS, NAMES, MODELS, TOPIC, ASK, R1, R2, VERDICT, PAST } from "./data.js";
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, touch = matchMedia("(hover: none)").matches;
@@ -10,7 +10,10 @@ const PULL = { propose: 0.38, disagree: 0.05, partial: 0.8, agree: 0.97, "": 0.3
 const SAY = { idle: "слушает", reading: "читает", thinking: "думает", speaking: "отвечает", done: "ответ готов", pass: "добавить нечего", quota: "лимит ещё 42 мин", handoff: "передаёт слово:" };
 const TOOL = { web: "ищет:", peers: "читает", code: "пишет", file: "читает" };
 const STANCE = { propose: "есть предложение", disagree: "возражает", partial: "за, но есть риск", agree: "за" };
-const LOGO = `<svg viewBox="0 0 32 32"><ellipse cx="16" cy="22" rx="14" ry="6" fill="#2f7a62"/><circle cx="7" cy="12" r="4.500" fill="#9a7be0"/><circle cx="16" cy="8" r="4.500" fill="#f0773f"/><circle cx="25" cy="12" r="4.500" fill="#f2b632"/><path d="M16 15l4 4-4 5-4-5Z" fill="#ffd479"/></svg>`;
+// The mark, the seal of a verdict and the contour in the table are one shape: a circle of equal arcs.
+const arcs = (n, r, c, gap, stroke) => Array.from({ length: n }, (_, k) => { const at = (d) => `${(c + Math.sin(d) * r).toFixed(2)} ${(c - Math.cos(d) * r).toFixed(2)}`, w = Math.PI * 2 / n, m = (k - (n - 1) / 2) * w, a = m - w / 2 + gap, z = m + w / 2 - gap; return n < 2 ? `<circle cx="${c}" cy="${c}" r="${r}" style="stroke:${stroke(k)}"/>` : `<path d="M${at(a)}A${r} ${r} 0 ${z - a > Math.PI ? 1 : 0} 1 ${at(z)}" style="stroke:${stroke(k)}"/>`; }).join("");
+const LOGO = `<svg viewBox="0 0 32 32" fill="none" stroke-width="4.5" stroke-linecap="round">${arcs(3, 11.5, 16, 0.3, (k) => (k === 1 ? "var(--main)" : "var(--ink)"))}</svg>`;
+const seal = () => `<div class="stamp" aria-hidden="true"><svg viewBox="0 0 120 120">${arcs(seats.length, 50, 60, 0.05, (k) => seats[k].color).replace(/<path /g, '<path class="arc" ')}<path d="M40 61l14 14 27-30"/></svg></div>`;
 
 const newSeat = (k, name) => ({ id: "s" + k, k, name, model: MODELS[k], shape: SHAPES[k], hero: hasCast ? GENIES[k] : "", color: hasCast ? glowOf(GENIES[k]) : COLORS[k] });
 let seats = [0, 1, 2].map((k) => newSeat(k, NAMES[k]));
@@ -51,7 +54,7 @@ function roundBlock(n, note, lead) {
   $$("[data-v]", el).forEach((b) => (b.onclick = () => setView(b.dataset.v))); setView(document.body.dataset.view); return el;
 }
 function verdictBlock(v) {
-  const el = section("verdict", { nav: "verdict", title: v.title, note: "Итог" }, `<div class="stamp" style="--n:${seats.length}" aria-hidden="true">${seats.map((s) => face(s)).join("")}<svg viewBox="0 0 80 80"><path d="M40 5L72 40 40 75 8 40Z" fill="#ffd479"/><path d="M40 5L72 40H8Z" fill="#ffe7b0"/><path d="M27 41l9 9 18-19" fill="none" stroke="#2b5c4b" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  const el = section("verdict", { nav: "verdict", title: v.title, note: "Итог" }, `${seal()}
     <div><h2>${v.title}</h2><ol>${v.steps.map((x) => `<li>${x}</li>`).join("")}</ol>${v.risk ? `<p class="risk">Особое мнение. ${rich(v.risk)}</p>` : ""}<div class="acts"><button class="ghost cp">Копировать целиком</button></div></div>`);
   $(".cp", el).onclick = (e) => copy(e.target, [v.title, ...v.steps.map((x, i) => `${i + 1}. ${x}`), v.risk && "Особое мнение. " + plain(v.risk)].filter(Boolean).join("\n")); return el;
 }
@@ -157,7 +160,7 @@ function editPlate(plate) {
 function plates() {
   $(".plates").innerHTML = seats.map((s) => `<div class="plate" data-seat="${s.id}"><button title="Переименовать"><b data-name="${s.id}">${esc(s.name)}</b></button><span class="says"></span></div>`).join("");
   $$(".plate button").forEach((b) => (b.onclick = () => b.hidden || $("input", b.parentElement) || editPlate(b.parentElement)));
-  $(".strip").innerHTML = seats.map((s) => `<div class="chip" data-seat="${s.id}"><canvas width="128" height="75" style="background:${s.color}"></canvas><span><b data-name="${s.id}">${esc(s.name)}</b><span class="says"></span></span></div>`).join("");
+  $(".strip").innerHTML = seats.map((s) => `<div class="chip" data-seat="${s.id}"><canvas width="128" height="82" style="--c:${s.color}"></canvas><span><b data-name="${s.id}">${esc(s.name)}</b><span class="says"></span></span></div>`).join("");
 }
 function compose() {
   hall.setSeats(seats); seats.forEach((s) => { s.img = hall.portrait(s.id); if (s.hero) { s.still = new Image(); s.still.src = s.img; } state.seats[s.id] = fresh(); }); plates(); settingsList();
@@ -183,7 +186,9 @@ const DEMO = {
   "Нечего добавить": () => seat(seats.at(-1).id, { status: "pass", detail: "" }),
   "Лимит исчерпан": () => seat(seats[1].id, { status: "quota", detail: "", left: "42 мин" }),
   "Спор": () => { state.step = "split"; state.round = 2; seats.forEach((s) => Object.assign(state.seats[s.id], { status: "done", placed: true, verdict: R1[s.k].verdict, pull: PULL[R1[s.k].verdict] })); paint(); },
+  "За, но есть риск": () => { state.step = "agree"; state.round = 2; seats.forEach((s) => Object.assign(state.seats[s.id], { status: "done", placed: true, verdict: R2[s.k].verdict, pull: PULL[R2[s.k].verdict] })); paint(); },
   "Согласие": () => { state.step = "agree"; state.round = 2; seats.forEach((s) => Object.assign(state.seats[s.id], { status: "done", placed: true, verdict: "agree", pull: PULL.agree })); paint(); },
+  "Итог": () => { state.step = "agree"; state.round = 2; seats.forEach((s) => Object.assign(state.seats[s.id], { status: "done", placed: true, verdict: R2[s.k].verdict })); paint(); follow = true; verdict(); },
 };
 
 document.body.innerHTML = `
@@ -204,15 +209,20 @@ document.body.innerHTML = `
 </div>
 <details class="demo"><summary>Посмотреть действия</summary><div>${Object.keys(DEMO).map((k) => `<button>${k}</button>`).join("")}<button data-again>Показать раунд с начала</button></div></details>`;
 
-hall = createHall($(".stage"), (id, x, y) => { const p = $(`.plate[data-seat="${id}"]`); if (p) p.style.transform = `translate(-50%,0) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; });
-const theme = (t) => { document.documentElement.dataset.theme = t; $(".theme").textContent = t === "dark" ? "Светлая тема" : "Тёмная тема"; hall.setTheme(t); };
-theme(new URLSearchParams(location.search).get("theme") || "dark"); $(".theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+hall = createHall($(".stage"), (id, x) => { const p = $(`.plate[data-seat="${id}"]`); if (p) p.style.transform = `translateX(calc(-50% + ${x.toFixed(1)}px))`; });
+// The theme lives in the address, so a link or a reload keeps it.
+const query = new URLSearchParams(location.search), root = document.documentElement;
+function dress(theme) {
+  root.dataset.theme = theme; hall.setTheme(theme); $(".theme").textContent = theme === "dark" ? "Светлая тема" : "Тёмная тема";
+  query.set("theme", theme); try { window.history.replaceState(null, "", "?" + query); } catch { /* a page opened from a file may refuse */ }
+}
+dress(query.get("theme") === "light" ? "light" : "dark"); $(".theme").onclick = () => dress(root.dataset.theme === "dark" ? "light" : "dark");
 const fold = (on) => { document.body.dataset.scene = on ? "compact" : "full"; $(".fold").textContent = on ? "Развернуть зал" : "Свернуть зал"; $(".fold").setAttribute("aria-expanded", !on); hall.setCompact(on); };
 $(".fold").onclick = () => fold(document.body.dataset.scene !== "compact"); fold(!hall.has3d); if (!hall.has3d) $(".fold").hidden = true;
 // Folded hall and weak devices: a flat portrait that still answers to the state.
 function stillFace(g, s) {
   const t = calm ? 0 : performance.now() / 1000, st = state.seats[s.id].status, nod = st === "speaking" ? Math.abs(Math.sin(t * 5)) * 4 : Math.sin(t * 1.6 + s.k) * 1.2;
-  g.clearRect(0, 0, 128, 75); if (!s.still.complete || !s.still.naturalWidth) return; g.globalAlpha = st === "quota" ? 0.35 : 1; g.drawImage(s.still, 14, -20 - nod, 100, 100); g.globalAlpha = 1;
+  g.clearRect(0, 0, 128, 82); if (!s.still.complete || !s.still.naturalWidth) return; g.globalAlpha = st === "quota" ? 0.35 : 1; g.drawImage(s.still, 14, -20 - nod, 100, 100); g.globalAlpha = 1;
 }
 (function faces() { if (document.body.dataset.scene === "compact") $$(".chip canvas").forEach((c) => { const s = seatOf(c.parentElement.dataset.seat), g = c.getContext("2d"); if (s?.still) return stillFace(g, s); const f = hall.faceOf(s?.id); if (f) { g.clearRect(0, 0, 128, 75); g.drawImage(f, 7, 5, 114, 65); } }); setTimeout(() => requestAnimationFrame(faces), 40); })();
 document.body.dataset.view = innerWidth < 760 ? "feed" : "columns";
@@ -223,4 +233,6 @@ box.oninput = hear; box.onfocus = hear; box.onblur = hear; mic.onclick = () => {
 box.onkeydown = (e) => { if (e.key !== "Enter" || e.shiftKey) return; e.preventDefault(); const text = box.value.trim(); if (!text) return; box.value = ""; hear(); follow = true; begin(text, text.length > 46 ? text.slice(0, 44).trimEnd() + "…" : text, "Прототип: ответы ниже записаны заранее"); };
 $$(".demo button").forEach((b) => (b.onclick = () => { if (b.dataset.again !== undefined) return again(); if (state.step === "run") stop(); run++; Object.assign(state, { step: "idle", round: 0, handoff: null }); seats.forEach((s) => (state.seats[s.id] = fresh())); DEMO[b.textContent](); setMain("Начать заново", again); }));
 window.council = { hall, state };
-Promise.all([document.fonts.ready, hall.has3d && loadCast().catch((e) => console.error("персонажи не загрузились, сядут запасные фигуры:", e))]).then(() => { compose(); hall.start(); again(); $(".feed-wrap").scrollTop = 1e6; });
+// The feed does not wait for the models: until they are unpacked the page shows the talk, the names and a ready button.
+document.body.dataset.wait = ""; seats.forEach((s) => { s.img = stills[s.hero] || ""; state.seats[s.id] = fresh(); }); plates(); if (!hasCast || seats.every((s) => s.img)) history(); $(".feed-wrap").scrollTop = 1e6; setMain("Начать заново", again);
+Promise.all([document.fonts.ready, hall.has3d && loadCast().catch((e) => console.error("персонажи не загрузились, сядут запасные фигуры:", e))]).then(() => { compose(); hall.start(); again(); $(".feed-wrap").scrollTop = 1e6; delete document.body.dataset.wait; window.council.ready = true; });

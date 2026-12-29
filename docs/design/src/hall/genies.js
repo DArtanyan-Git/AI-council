@@ -130,7 +130,7 @@ export function makeGenie(id) {
   play("idle_hover"); mixer.setTime(Math.random() * 4); let blend = { l: 0, r: 0 };
   const up = look.model === "ywon" ? 0.065 : 0.03; // from the head bone to the middle of the face
   const arms = { l: { upper: bone.rightUpperArm, lower: bone.rightLowerArm, hand: bone.rightHand, s: -1 }, r: { upper: bone.leftUpperArm, lower: bone.leftLowerArm, hand: bone.leftHand, s: 1 } }; // l and r as seen by the viewer
-  const tail = Array.from({ length: 10 }, (_, i) => bone["ywon_tail_" + String(i + 1).padStart(2, "0")]), grey = new THREE.Color("#57536a");
+  const tail = Array.from({ length: 10 }, (_, i) => bone["ywon_tail_" + String(i + 1).padStart(2, "0")]), grey = new THREE.Color("#55585b");
   // The mixer skips bones whose clip value did not change, so our additions are taken off before every update.
   const touched = [bone.head, bone.neck, bone.chest, ...tail, ...["l", "r"].flatMap((k) => [arms[k].upper, arms[k].lower])].map((b) => ({ b, q: b.quaternion.clone() }));
   const body = {

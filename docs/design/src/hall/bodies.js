@@ -103,7 +103,7 @@ export function makeBody(shape, colorHex) {
   const color = new THREE.Color(colorHex), light = color.clone().lerp(new THREE.Color("#fff"), 0.35), root = new THREE.Group(), head = new THREE.Group();
   const shell = new THREE.MeshPhysicalMaterial({ color, roughness: 0.42, clearcoat: 0.55, clearcoatRoughness: 0.3, side: THREE.DoubleSide });
   const soft = new THREE.MeshStandardMaterial({ color: light, roughness: 0.45 });
-  const lit = new THREE.MeshStandardMaterial({ color: "#1a1428", emissive: light, emissiveIntensity: 1.2 });
+  const lit = new THREE.MeshStandardMaterial({ color: "#14171a", emissive: light, emissiveIntensity: 1.2 });
   const kit = HEADS[shape](shell, lit);
   const canvas = document.createElement("canvas"); canvas.width = FW; canvas.height = FH;
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
@@ -117,7 +117,7 @@ export function makeBody(shape, colorHex) {
   const hands = [hand(soft, -1), hand(soft, 1)];
   root.add(torso, head, ...hands);
   root.traverse((o) => { if (o.isMesh && o.material !== face.material) { o.castShadow = true; o.receiveShadow = true; } });
-  const grey = new THREE.Color("#6d6780");
+  const grey = new THREE.Color("#6b6f73");
   return { shape, root, head, torso, hands, brain, kit, canvas, tex, light, color, lit,
     power(p) { shell.color.copy(grey).lerp(color, p); soft.color.copy(grey).lerp(light, p); lit.emissiveIntensity = 0.08 + 1.2 * p; } };
 }
@@ -126,7 +126,7 @@ const EYES = { orb: [38, 52, 19], cube: [42, 42, 12], stack: [30, 58, 15], wide:
 // Draws the screen face: eyes carry the mood, the lower line carries the voice.
 export function drawFace(body, f, st, t) {
   const g = body.canvas.getContext("2d"), css = "#" + body.light.getHexString(), [ew, eh, er] = EYES[body.shape];
-  g.clearRect(0, 0, FW, FH); g.fillStyle = "#130e22"; g.beginPath(); g.roundRect(2, 2, FW - 4, FH - 4, 58); g.fill();
+  g.clearRect(0, 0, FW, FH); g.fillStyle = "#0f1215"; g.beginPath(); g.roundRect(2, 2, FW - 4, FH - 4, 58); g.fill();
   g.save(); g.clip(); g.fillStyle = g.strokeStyle = css; g.lineCap = "round"; g.lineJoin = "round"; g.shadowColor = css; g.shadowBlur = 12;
   if (st.status === "quota") {
     g.lineWidth = 6; g.beginPath(); g.roundRect(84, 30, 80, 40, 10); g.stroke(); g.fillRect(170, 42, 7, 16);
@@ -138,7 +138,7 @@ export function drawFace(body, f, st, t) {
       const x = FW / 2 + s * 44 + f.lookX * 20, h = Math.max(6, eh * open), w = ew * (1 + (1 - Math.min(1, open)) * 0.2);
       if (f.happy > 0.5) { g.lineWidth = 11; g.beginPath(); g.arc(x, cy + 13, 21, Math.PI * 1.12, Math.PI * 1.88); g.stroke(); continue; }
       g.beginPath(); g.roundRect(x - w / 2, cy - h / 2, w, h, Math.min(er, h / 2)); g.fill();
-      if (f.angry > 0.05) { g.save(); g.shadowBlur = 0; g.fillStyle = "#130e22"; g.beginPath(); g.moveTo(x - s * w, cy - h / 2 - 8 + f.angry * 32); g.lineTo(x + s * w, cy - h / 2 - 12); g.lineTo(x + s * w, cy - h); g.lineTo(x - s * w, cy - h); g.fill(); g.restore(); }
+      if (f.angry > 0.05) { g.save(); g.shadowBlur = 0; g.fillStyle = "#0f1215"; g.beginPath(); g.moveTo(x - s * w, cy - h / 2 - 8 + f.angry * 32); g.lineTo(x + s * w, cy - h / 2 - 12); g.lineTo(x + s * w, cy - h); g.lineTo(x - s * w, cy - h); g.fill(); g.restore(); }
     }
     if (f.talk > 0.05) for (let i = -5; i <= 5; i++) { const a = f.talk * (7 + 26 * Math.abs(Math.sin(t * 11 + i * 1.7) * Math.cos(t * 6.3 + i)) * (1 - Math.abs(i) / 7)); g.beginPath(); g.roundRect(FW / 2 + i * 13 - 4, 114 - a / 2, 8, a, 4); g.fill(); }
     else if (st.status === "thinking") for (let i = -1; i <= 1; i++) { g.globalAlpha = 0.25 + 0.75 * Math.max(0, Math.sin(t * 5 - i)); g.beginPath(); g.arc(FW / 2 + i * 18, 118, 5, 0, TAU); g.fill(); }

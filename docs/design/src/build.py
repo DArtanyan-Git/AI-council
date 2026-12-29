@@ -16,8 +16,8 @@ CONCEPTS = {
     "b": ("concept-b-forest-council", "Лесной совет", [("Unbounded Variable", "@fontsource-variable/unbounded", "unbounded", ["wght"]), ("Onest Variable", "@fontsource-variable/onest", "onest", ["wght"])]),
     "c": ("concept-c-score", "Партитура", [("Geologica Variable", "@fontsource-variable/geologica", "geologica", ["wght"])]),
 }
-CONCEPTS["hall"] = ("concept-b2-council-chamber", "Зал совета", CONCEPTS["b"][2])  # concept B with AI members, 3D scene from hall/
-CONCEPTS["genies"] = ("concept-b2-council-chamber-genies", "Зал совета", CONCEPTS["b"][2])
+CONCEPTS["hall"] = ("concept-b3-council-chamber", "Зал совета", CONCEPTS["b"][2])  # b2 stays as the "before" picture, its source is in git: 58fb509
+CONCEPTS["genies"] = ("concept-b3-council-chamber-genies", "Зал совета", CONCEPTS["b"][2])
 RANGE = {"cyrillic": "U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116", "latin": "U+0000-00FF,U+2000-206F,U+20AC,U+2212"}
 
 
@@ -43,7 +43,7 @@ def bundle(cast):
 for key in sys.argv[1:] or [k for k in CONCEPTS if k != "genies" or (HERE.parents[2] / "characters" / "ywon.glb").exists()]:
     name, title, fonts = CONCEPTS[key]
     if key in ("hall", "genies"):
-        css, js = "\n".join(map(read, ("core.css", "b.css", "hall/hall.css"))), bundle("cast" if key == "genies" else "no-cast")
+        css, js = "\n".join(map(read, ("core.css", "hall/palettes.css", "hall/hall.css"))), bundle("cast" if key == "genies" else "no-cast")
     else:
         css, js = read("core.css") + "\n" + read(key + ".css"), read("core.js") + "\n" + read(key + ".js")
     html = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
