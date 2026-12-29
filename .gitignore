@@ -58,3 +58,4 @@ node_modules/
 Thumbs.db
 desktop.ini
 .DS_Store
+/desktop-tauri/sidecar-dist/

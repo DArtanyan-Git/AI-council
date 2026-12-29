@@ -15,6 +15,8 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 MCP_BRIDGE_PATH = str((APP_ROOT / "mcp_bridge.py").resolve())
 PYTHON_EXE = str(Path(sys.executable).resolve())
 SERVER_KEY = "ai-council"
+# In the packaged app sys.executable is the app itself, which runs the bridge when given --mcp-bridge
+BRIDGE_ARG = "--mcp-bridge" if getattr(sys, "frozen", False) else MCP_BRIDGE_PATH
 
 
 def _detect_claude_desktop_config_path() -> Path:
@@ -41,13 +43,13 @@ def _detect_config_paths() -> dict[str, Path]:
 def _mcp_entry_json(agent_id: str, port: int = 4317) -> dict[str, Any]:
     return {
         "command": PYTHON_EXE,
-        "args": [MCP_BRIDGE_PATH, "--agent", agent_id, "--url", f"http://127.0.0.1:{port}"],
+        "args": [BRIDGE_ARG, "--agent", agent_id, "--url", f"http://127.0.0.1:{port}"],
     }
 
 
 def _mcp_entry_toml(agent_id: str, port: int = 4317) -> str:
     py_esc = PYTHON_EXE.replace("\\", "\\\\")
-    bridge_esc = MCP_BRIDGE_PATH.replace("\\", "\\\\")
+    bridge_esc = BRIDGE_ARG.replace("\\", "\\\\")
     return (
         f"\n[mcp_servers.{SERVER_KEY}]\n"
         f'command = "{py_esc}"\n'

@@ -66,30 +66,36 @@ STACK_SIGNATURES = {
 }
 
 
+def run_folder_dialog(initial_dir: str = "") -> str:
+    """Show the dialog. Must run on the main thread of its own process (tkinter, and Cocoa on macOS)."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    folder = filedialog.askdirectory(title="Выберите папку проекта для AI Council", initialdir=initial_dir or None)
+    root.destroy()
+    return folder or ""
+
+
 def pick_folder_native(initial_dir: str = "") -> str:
-    """Open a native Windows folder selection dialog via an isolated Python tkinter process."""
-    script = r"""
-import sys, tkinter as tk
-from tkinter import filedialog
-root = tk.Tk()
-root.withdraw()
-root.attributes('-topmost', True)
-initial = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
-folder = filedialog.askdirectory(title='Выберите папку проекта для AI Council', initialdir=initial)
-root.destroy()
-print(folder or '', end='')
-"""
-    args = [sys.executable, "-c", script]
+    """Open the OS folder dialog in a separate process."""
+    if getattr(sys, "frozen", False):
+        args = [sys.executable, "--pick-folder"]  # sys.executable is the packaged app: see desktop-tauri/sidecar/main.py
+    else:
+        code = "import sys; from backend.project_context import run_folder_dialog as d; print(d(*sys.argv[1:]), end='')"
+        args = [sys.executable, "-X", "utf8", "-c", code]
     if initial_dir and Path(initial_dir).is_dir():
         args.append(initial_dir)
 
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
         args,
+        cwd=None if getattr(sys, "frozen", False) else str(Path(__file__).resolve().parent.parent),
         capture_output=True,
         text=True,
         encoding="utf-8",
-        creationflags=creationflags,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         timeout=300,
     )
     return (proc.stdout or "").strip()
