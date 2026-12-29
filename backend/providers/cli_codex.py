@@ -1,0 +1,197 @@
+"""Codex CLI: turns go through `codex exec --json`, limits and models through `codex app-server`."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Iterator
+
+from .. import config
+from .base import Quota, StreamEvent, ToolUse, TurnRequest, Usage, window_label
+from .cli_common import CliParser, CliProvider, existing_file, launch, short, turn_share
+
+SHELL_WRAPPER = re.compile(r"""^"?[^"]*?(?:powershell|pwsh|bash|zsh|sh)(?:\.exe)?"?\s+-\w+\s+(.*)$""", re.I | re.S)
+
+
+def describe_item(item: dict[str, Any]) -> ToolUse | None:
+    kind = item.get("type")
+    ok = item.get("status") not in ("failed", "declined")
+    if kind == "command_execution":
+        command = str(item.get("command") or "")
+        inner = SHELL_WRAPPER.match(command)
+        return ToolUse("shell", "running_tool", short((inner.group(1) if inner else command).strip("\"'")), ok)
+    if kind == "web_search":
+        return ToolUse("web_search", "searching_web", short(item.get("query")), ok)
+    if kind == "file_change":
+        files = [Path(str(c.get("path"))).name for c in item.get("changes") or [] if isinstance(c, dict)]
+        return ToolUse("file_change", "running_tool", short(", ".join(files)), ok)
+    if kind == "mcp_tool_call":
+        return ToolUse(str(item.get("tool") or "mcp"), "running_tool", short(f"{item.get('server')}: {item.get('tool')}"), ok)
+    return None
+
+
+class CodexParser(CliParser):
+    def __init__(self, agent_id: str, req: TurnRequest) -> None:
+        super().__init__(agent_id, req)
+        self.final: list[str] = []
+        self.other: list[str] = []
+
+    def feed(self, ev: dict[str, Any]) -> Iterator[StreamEvent]:
+        kind, item = ev.get("type"), ev.get("item") or {}
+        if kind == "thread.started":
+            self.result.session_id = str(ev.get("thread_id") or "")
+            yield StreamEvent("status", status="thinking")
+        elif kind == "item.started":
+            tool = describe_item(item)
+            if tool:
+                yield from self.tool_started(tool)
+        elif kind == "item.completed":
+            tool = describe_item(item)
+            if tool:
+                yield from self.tool_finished(tool)
+            elif item.get("type") in ("agent_message", "message"):
+                text = str(item.get("text") or "").strip()
+                if text:
+                    # "commentary" is what the agent says while working, "final_answer" is the reply itself.
+                    (self.final if item.get("phase") == "final_answer" else self.other).append(text)
+                    self.result.content = "\n\n".join(self.final or self.other)
+                    yield StreamEvent("status", status="drafting")
+                    yield StreamEvent("text_delta", text=text)
+        elif kind == "error":
+            # May be a passing "reconnecting": only counts if the turn never completes.
+            self.error = str(ev.get("message") or "error").strip()
+        elif kind == "turn.failed":
+            self.error = str((ev.get("error") or {}).get("message") or self.error or "turn failed").strip()
+        elif kind == "turn.completed":
+            self.error = ""
+            self._usage(ev.get("usage") or {})
+
+    def _usage(self, u: dict[str, Any]) -> None:
+        # Counters cover the whole thread, and input_tokens includes the cached part.
+        total = {
+            "input": int(u.get("input_tokens") or 0), "read": int(u.get("cached_input_tokens") or 0),
+            "write": int(u.get("cache_write_input_tokens") or 0), "output": int(u.get("output_tokens") or 0),
+        }
+        share = turn_share(total, self.result.session_totals, self.result.resumed)
+        self.result.session_totals = total
+        if share:
+            fresh = max(0, share["input"] - share["read"] - share["write"])
+            self.result.usage = Usage(fresh, share["read"], share["write"], share["output"])
+
+
+class CodexCli(CliProvider):
+    id = "codex"
+    name = "Codex"
+    subtitle = "OpenAI Codex / ChatGPT"
+    color = "#10b981"
+    quota_group = "cli:codex:default"
+    login_args = ["login"]
+    static_models = [{"value": "", "label": "По умолчанию (config.toml)"}]
+    efforts = [
+        {"value": "", "label": "По умолчанию"},
+        {"value": "low", "label": "Low"},
+        {"value": "medium", "label": "Medium"},
+        {"value": "high", "label": "High"},
+        {"value": "xhigh", "label": "Extra High (xhigh)"},
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.default_model = ""  # filled by list_models(): exec itself never names the model
+
+    def find(self) -> str:
+        local, programs = os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")
+        # The folder name is a build hash, so the newest build is found by date, not by name.
+        bundled = list(Path(local, "OpenAI", "Codex", "bin").glob("*/codex.exe")) if local else []
+        store = list(Path(programs, "WindowsApps").glob("OpenAI.Codex*/app/resources/codex.exe")) if programs else []
+        newest = [str(p) for group in (bundled, store) for p in sorted(group, key=lambda p: p.stat().st_mtime, reverse=True)]
+        return existing_file([
+            *newest, shutil.which("codex.exe") or "", shutil.which("codex.cmd") or "", shutil.which("codex") or "",
+        ])
+
+    def parser(self, req: TurnRequest) -> CodexParser:
+        parser = CodexParser(self.id, req)
+        parser.result.model_used = req.model or self.default_model
+        return parser
+
+    def command(self, exe: str, req: TurnRequest) -> list[str]:
+        resume = bool(req.session_id)
+        cmd = [exe, "exec", *(["resume"] if resume else []), "--skip-git-repo-check", "--json"]
+        if req.access_mode == "full":
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            # `exec resume` has no --sandbox flag: without the override the sandbox would come from config.toml
+            cmd += ["-c", 'sandbox_mode="read-only"'] if resume else ["--sandbox", "read-only"]
+            cmd += ["-c", 'approval_policy="never"']
+        if req.model:
+            cmd += ["-m", req.model]
+        if req.effort:
+            cmd += ["-c", f'model_reasoning_effort="{req.effort}"']
+        if not resume and req.project_dir and Path(req.project_dir).is_dir():
+            cmd += ["-C", req.project_dir]
+        for image in req.image_paths:
+            if Path(image).is_file():
+                cmd += ["-i", image]
+        return [*cmd, *([req.session_id] if resume else []), "-"]
+
+    async def _ask(self, methods: dict[str, dict[str, Any]], timeout: float = 20) -> dict[str, dict[str, Any]]:
+        """Answers of a short-lived app-server. A method that failed or did not answer in time is absent."""
+        exe = self.find()
+        if not exe:
+            return {}
+        answers: dict[str, dict[str, Any]] = {}
+
+        async def talk(proc: asyncio.subprocess.Process) -> None:
+            def send(message: dict[str, Any]) -> None:
+                proc.stdin.write((json.dumps(message) + "\n").encode())
+
+            ids = dict(enumerate(methods, start=2))
+            client = {"name": "ai-council", "title": config.APP_NAME, "version": config.APP_VERSION}
+            send({"id": 1, "method": "initialize", "params": {"clientInfo": client}})
+            while ids and (raw := await proc.stdout.readline()):
+                message = json.loads(raw)
+                if message.get("id") == 1 and "result" in message:
+                    send({"method": "initialized"})
+                    for n, method in ids.items():
+                        send({"id": n, "method": method, "params": methods[method]})
+                elif message.get("id") in ids and "method" not in message:
+                    method = ids.pop(message["id"])
+                    if isinstance(message.get("result"), dict):
+                        answers[method] = message["result"]
+
+        try:
+            async with launch([exe, "app-server"]) as proc:
+                # Nobody reads the log otherwise, and a full pipe would freeze the server.
+                drain = asyncio.create_task(proc.stderr.read())
+                try:
+                    await asyncio.wait_for(talk(proc), timeout)
+                finally:
+                    drain.cancel()
+                    await asyncio.gather(drain, return_exceptions=True)
+        except (asyncio.TimeoutError, OSError, ValueError):
+            pass  # whatever has been answered so far still counts
+        return answers
+
+    async def read_quotas(self) -> list[Quota]:
+        limits = (await self._ask({"account/rateLimits/read": {}})).get("account/rateLimits/read", {}).get("rateLimits") or {}
+        return [
+            Quota(key, window_label(int(w.get("windowDurationMins") or 0)), float(w["usedPercent"]), w.get("resetsAt"))
+            for key in ("primary", "secondary")
+            if (w := limits.get(key)) and w.get("usedPercent") is not None
+        ]
+
+    async def list_models(self) -> list[dict[str, str]]:
+        answers = await self._ask({"model/list": {}, "config/read": {}})
+        found = [m for m in answers.get("model/list", {}).get("data") or [] if not m.get("hidden")]
+        if not found:
+            return self.static_models
+        standard = next((str(m["model"]) for m in found if m.get("isDefault")), "")
+        self.default_model = str((answers.get("config/read", {}).get("config") or {}).get("model") or standard)
+        return [
+            {"value": "", "label": f"По умолчанию ({self.default_model or 'config.toml'})"},
+            *({"value": str(m["model"]), "label": str(m.get("displayName") or m["model"])} for m in found),
+        ]

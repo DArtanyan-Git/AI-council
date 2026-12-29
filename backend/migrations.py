@@ -227,7 +227,12 @@ def _migration_2(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
 
 
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {2: _migration_2}
+def _migration_3(conn: sqlite3.Connection) -> None:
+    # Some CLIs report usage of the whole session: the last seen totals are needed to get one turn's share.
+    _add_columns(conn, "agent_sessions", {"usage_totals_json": "TEXT NOT NULL DEFAULT '{}'"})
+
+
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {2: _migration_2, 3: _migration_3}
 LATEST = max(MIGRATIONS)
 
 

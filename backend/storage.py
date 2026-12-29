@@ -505,11 +505,11 @@ def clear_room_messages(room_id: str) -> None:
 def get_agent_session(room_id: str, agent_id: str) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT session_id, last_seen_msg_id, delivered_ids, updated_at FROM agent_sessions WHERE room_id = ? AND agent_id = ?",
+            "SELECT session_id, last_seen_msg_id, delivered_ids, usage_totals_json, updated_at FROM agent_sessions WHERE room_id = ? AND agent_id = ?",
             (room_id, agent_id),
         ).fetchone()
         if not row:
-            return {"session_id": "", "last_seen_msg_id": 0, "delivered_ids": [], "updated_at": ""}
+            return {"session_id": "", "last_seen_msg_id": 0, "delivered_ids": [], "usage_totals": {}, "updated_at": ""}
         try:
             d_ids = [int(x) for x in json.loads(row["delivered_ids"] or "[]")]
         except Exception:
@@ -518,6 +518,7 @@ def get_agent_session(room_id: str, agent_id: str) -> dict[str, Any]:
             "session_id": row["session_id"] or "",
             "last_seen_msg_id": int(row["last_seen_msg_id"] or 0),
             "delivered_ids": d_ids,
+            "usage_totals": json.loads(row["usage_totals_json"] or "{}"),
             "updated_at": row["updated_at"] or "",
         }
 
@@ -532,6 +533,7 @@ def save_agent_session(
     session_id: str,
     last_seen_msg_id: int = 0,
     delivered_ids: list[int] | None = None,
+    usage_totals: dict[str, Any] | None = None,
 ) -> None:
     existing = get_agent_session(room_id, agent_id)
     merged_set = set(existing.get("delivered_ids") or [])
@@ -539,20 +541,23 @@ def save_agent_session(
         merged_set.update(int(x) for x in delivered_ids)
     merged_list = sorted(merged_set)[-500:]
     eff_session_id = session_id or existing.get("session_id") or ""
+    eff_totals = existing["usage_totals"] if usage_totals is None else usage_totals
     eff_last_seen = max(int(existing.get("last_seen_msg_id") or 0), int(last_seen_msg_id))
 
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO agent_sessions (room_id, agent_id, session_id, last_seen_msg_id, delivered_ids, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO agent_sessions (room_id, agent_id, session_id, last_seen_msg_id, delivered_ids,
+                                        usage_totals_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(room_id, agent_id) DO UPDATE SET
                 session_id = excluded.session_id,
                 last_seen_msg_id = excluded.last_seen_msg_id,
                 delivered_ids = excluded.delivered_ids,
+                usage_totals_json = excluded.usage_totals_json,
                 updated_at = excluded.updated_at
             """,
-            (room_id, agent_id, eff_session_id, eff_last_seen, json.dumps(merged_list), utc_now()),
+            (room_id, agent_id, eff_session_id, eff_last_seen, json.dumps(merged_list), json.dumps(eff_totals), utc_now()),
         )
 
 
@@ -562,6 +567,46 @@ def reset_agent_session(room_id: str, agent_id: str) -> None:
             "DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?",
             (room_id, agent_id),
         )
+
+
+def add_usage(
+    room_id: str,
+    seat_id: str,
+    provider_id: str,
+    quota_group: str,
+    model: str,
+    usage: dict[str, Any],
+    duration_ms: int = 0,
+    message_id: int | None = None,
+) -> None:
+    """Write one run to the ledger. Only real money counts towards the room budget: a subscription is already paid for."""
+    cost = float(usage.get("cost_usd") or 0)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO usage_ledger (room_id, seat_id, message_id, provider_id, quota_group, model, input_tokens,
+                cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, is_estimated, duration_ms, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (room_id, seat_id, message_id, provider_id, quota_group, model, usage["input_tokens"],
+             usage["cache_read_tokens"], usage["cache_write_tokens"], usage["output_tokens"], cost,
+             int(usage["is_estimated"]), duration_ms, utc_now()),
+        )
+        if usage["billing"] == "api_payg" and cost:
+            conn.execute("UPDATE rooms SET budget_spent_usd = budget_spent_usd + ? WHERE id = ?", (cost, room_id))
+
+
+def get_quotas() -> dict[str, dict[str, dict[str, Any]]]:
+    """Last known limits: quota group -> window -> state. Members of one group share one subscription."""
+    return json.loads(get_setting("quotas", "{}"))
+
+
+def save_quotas(group: str, quotas: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    board = get_quotas()
+    now = utc_now()
+    board.setdefault(group, {}).update({q["window"]: {**q, "updated_at": now} for q in quotas})
+    set_setting("quotas", json.dumps(board, ensure_ascii=False))
+    return board
 
 
 def get_setting(key: str, default: str = "") -> str:

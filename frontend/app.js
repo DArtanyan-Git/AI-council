@@ -18,7 +18,7 @@ const state = {
   messages: [],
   busy: false,
   projectTree: null,
-  agentStatus: { cli: {}, mcp_presence: {}, mcp_setup: { apps: {} } },
+  agentStatus: { cli: {}, quotas: {}, quota_groups: {}, mcp_presence: {}, mcp_setup: { apps: {} } },
   thinkingAgents: {},
   pendingAttachments: [],
   lightboxPath: "",
@@ -217,6 +217,7 @@ function connectWs() {
       renderAgentsSidebar();
       updateComposerLabels();
     } else if (data.type === "agent_status" && data.room_id === state.activeRoomId) {
+      const before = Object.keys(state.thinkingAgents).join();
       if (data.status === "thinking") {
         state.thinkingAgents[data.agent] = data.label || `${data.agent} думает...`;
       } else if (data.agent === "all") {
@@ -225,8 +226,11 @@ function connectWs() {
         delete state.thinkingAgents[data.agent];
       }
       updateThinkingUI();
-      renderRoundBar();
-      renderAgentsSidebar();
+      // Steps arrive several times a second: a full redraw would close a list the user has just opened.
+      if (Object.keys(state.thinkingAgents).join() !== before) {
+        renderRoundBar();
+        renderAgentsSidebar();
+      }
     } else if (data.type === "room_idle" && data.room_id === state.activeRoomId) {
       state.busy = false;
       state.thinkingAgents = {};
@@ -237,6 +241,9 @@ function connectWs() {
     } else if (data.type === "mcp_waiting" && data.room_id === state.activeRoomId) {
       const names = (data.agents || []).map((a) => AGENTS_META[a]?.name || a).join(", ");
       showToast(`📡 Раунд ${data.round || ""}: ждём ответы по MCP от ${names}`);
+    } else if (data.type === "quotas") {
+      state.agentStatus.quotas = data.quotas || {};
+      renderAgentsSidebar();
     } else if (data.type === "mcp_presence") {
       state.agentStatus.mcp_presence = data.presence || {};
       renderAgentsSidebar();
@@ -281,6 +288,7 @@ async function initApp() {
   if (state.activeRoomId) {
     await openRoom(state.activeRoomId);
   }
+  refreshAgentsLive();
 }
 
 async function refreshRoomsList() {
@@ -297,6 +305,16 @@ async function refreshRoomsList() {
 async function refreshAgentsStatus() {
   state.agentStatus = await api("GET", "/api/agents/status");
   renderAgentsSidebar();
+}
+
+/** Models and limits come from the CLIs themselves and take seconds, so the page opens without waiting for them. */
+async function refreshAgentsLive() {
+  try {
+    state.agentStatus = await api("POST", "/api/agents/refresh");
+    renderAgentsSidebar();
+  } catch (err) {
+    showToast(`Не удалось обновить модели и лимиты: ${err.message}`);
+  }
 }
 
 async function openRoom(roomId) {
@@ -509,6 +527,42 @@ function updateComposerLabels() {
       : "Режим Совет: Enter тихо добавит в буфер · @claude — сразу ответит · @all или Ctrl+Enter — Раунд всех";
 }
 
+const fmtTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
+
+/** Limits of a subscription. Members with the same quota group show the same numbers. */
+function quotaHtml(aid) {
+  const group = state.agentStatus.quota_groups?.[aid];
+  const windows = Object.values(state.agentStatus.quotas?.[group] || {});
+  if (!windows.length) return "";
+  const now = Date.now() / 1000;
+  return `<div class="agent-quotas">${windows
+    .map((w) => {
+      const reset = w.reset_at && w.reset_at <= now;
+      const used = reset ? 0 : Math.round(w.used_pct);
+      const when = w.reset_at && !reset ? `, сброс ${new Date(w.reset_at * 1000).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : "";
+      return `<span class="agent-quota ${used >= 90 ? "high" : ""}" title="Общий лимит подписки${escapeHtml(when)}">${escapeHtml(w.label)}: ${used}%</span>`;
+    })
+    .join("")}</div>`;
+}
+
+/** Tokens of one answer: new, from cache, written by the model. */
+function usageBadge(usage) {
+  if (!usage) return "";
+  const input = usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens;
+  const hit = input ? Math.round((usage.cache_read_tokens / input) * 100) : 0;
+  const paid = usage.billing === "api_payg";
+  const cost = usage.cost_usd == null ? "" : paid ? ` · $${usage.cost_usd.toFixed(4)}` : ` · ≈$${usage.cost_usd.toFixed(2)}`;
+  const note = usage.cost_usd == null || paid ? "" : ". Сумма по ценам API, подписка её не списывает";
+  const title = `Вход ${input}, из них из кэша ${usage.cache_read_tokens}, ответ ${usage.output_tokens}${note}`;
+  return `<span class="msg-badge" title="${escapeHtml(title)}">${fmtTokens(input)} → ${fmtTokens(usage.output_tokens)} · кэш ${hit}%${cost}</span>`;
+}
+
+function toolsBadge(tools) {
+  if (!tools?.length) return "";
+  const title = tools.map((t) => `${t.ok ? "✓" : "✗"} ${t.name}${t.detail ? `: ${t.detail}` : ""}`).join("\n");
+  return `<span class="msg-badge" title="${escapeHtml(title)}">🔧 ${tools.length}</span>`;
+}
+
 function renderAgentsSidebar() {
   const container = $("agentsList");
   if (!state.room) return;
@@ -600,6 +654,7 @@ function renderAgentsSidebar() {
             .join("")}
         </select>
       </div>
+      ${mode === "cli" ? quotaHtml(aid) : ""}
 
       <div class="agent-card-bottom">
         <span class="agent-status-pill ${statusClass}" title="${escapeHtml(pauseInfo ? pauseInfo.reason || "Авто-пауза из-за лимита" : hasSession ? "Сессия сохранена в кэше" : "")}">${statusText}</span>
@@ -749,6 +804,7 @@ function appendMessageElement(msg) {
           ${rnum > 0 ? `<span class="msg-badge">Р${rnum}</span>` : ""}
           <span class="msg-badge pass-tag">ПАС</span>
           <span>${escapeHtml(msg.meta.pass_note || msg.content || "Добавить нечего")}</span>
+          ${usageBadge(msg.meta.usage)}
         </div>
         <span class="msg-time">${timeStr}</span>
       </div>
@@ -819,6 +875,8 @@ function appendMessageElement(msg) {
         ${viaBadge}
         ${modelTag}
         ${cacheBadge}
+        ${usageBadge(msg.meta?.usage)}
+        ${toolsBadge(msg.meta?.tools)}
         ${dur ? `<span class="msg-badge">${dur}</span>` : ""}
       </div>
       <span class="msg-time">${timeStr}</span>

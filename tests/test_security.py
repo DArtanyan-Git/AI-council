@@ -203,13 +203,13 @@ def test_cli_never_gets_write_flags_unless_full(agent, needles, mode, resume, mo
         seen.append(" ".join(cmd))
         raise OSError("stop here")
 
-    monkeypatch.setattr(agents, "discover_binaries", lambda: {agent: {"cli_path": "x.exe"}})
+    monkeypatch.setattr(agents.REGISTRY[agent], "find", lambda: "x.exe")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
-    async def noop(_):
-        pass
+    async def run():
+        req = agents.TurnRequest(prompt="p", access_mode=mode, session_id=resume)
+        return [ev async for ev in agents.REGISTRY[agent].stream(req)]
 
-    orchestrator = agents.CouncilOrchestrator(noop)
-    asyncio.run(orchestrator._run_single_cli("r", agent, "p", "", access_mode=mode, resume_session_id=resume))
+    assert asyncio.run(run())[-1].type == "error"
     assert "dangerously" not in seen[0]
     assert all(n in seen[0] for n in needles)

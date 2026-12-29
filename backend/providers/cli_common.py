@@ -1,0 +1,246 @@
+"""Shared machinery of the CLI members: run the program, read its JSON lines as they appear, end with one result."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from abc import abstractmethod
+from contextlib import aclosing, asynccontextmanager, suppress
+from pathlib import Path
+from typing import Any, AsyncIterator, Iterator
+
+from .. import config
+from .base import BaseProvider, StreamEvent, ToolUse, TurnRequest, TurnResult, is_auth_error, is_quota_error
+
+if sys.platform == "win32":
+    from .win_job import Job
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SILENCE_TIMEOUT = 240  # seconds without a single line of output
+MODELS_TTL = 12 * 3600.0
+MAX_LINE = 64 * 1024 * 1024  # one JSON line may carry a whole file that the agent has read
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def existing_file(candidates: list[str]) -> str:
+    return next((c for c in candidates if c and Path(c).is_file()), "")
+
+
+def short(text: Any, limit: int = 80) -> str:
+    line = " ".join(str(text or "").split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+async def spawn(cmd: list[str], cwd: str | None = None) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=cwd,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        creationflags=CREATE_NO_WINDOW,
+        start_new_session=True,  # own process group on macOS and Linux, see launch()
+        limit=MAX_LINE,
+    )
+
+
+@asynccontextmanager
+async def launch(cmd: list[str], cwd: str | None = None) -> AsyncIterator[asyncio.subprocess.Process]:
+    """A running program. Leaving the block early kills it together with every command it has started."""
+    proc = await spawn(cmd, cwd)
+    job = Job(proc.pid) if sys.platform == "win32" else None
+    try:
+        yield proc
+    finally:
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                if job:
+                    job.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            with suppress(ProcessLookupError):
+                proc.kill()  # in case the group could not be created
+            await proc.wait()
+        if job:
+            job.release()
+
+
+async def run_once(cmd: list[str], timeout: float = 30) -> str:
+    """Output of a short service command, empty on any failure."""
+    try:
+        async with launch(cmd) as proc:
+            out, _ = await asyncio.wait_for(proc.communicate(b""), timeout)
+            return out.decode("utf-8", "replace") if proc.returncode == 0 else ""
+    except (OSError, asyncio.TimeoutError):
+        return ""
+
+
+class CliRun:
+    """One launched CLI. After events() ends, `returncode` and `noise` tell how it went."""
+
+    def __init__(self) -> None:
+        self.returncode = 0
+        self.noise = ""  # stderr and every stdout line that is not a JSON object
+
+    async def events(self, cmd: list[str], cwd: str, stdin: bytes) -> AsyncIterator[dict[str, Any]]:
+        noise: list[str] = []
+        try:
+            async with launch(cmd, cwd) as proc:
+                # The prompt can be larger than the pipe buffer: writing must not block reading.
+                feeder = asyncio.create_task(self._feed(proc, stdin))
+                errors = asyncio.create_task(proc.stderr.read())
+                try:
+                    while raw := await asyncio.wait_for(proc.stdout.readline(), SILENCE_TIMEOUT):
+                        line = raw.decode("utf-8", "replace").strip()
+                        try:
+                            event = json.loads(line) if line.startswith("{") else None
+                        except ValueError:
+                            event = None
+                        if isinstance(event, dict):
+                            yield event
+                        elif line:
+                            noise.append(line)
+                    self.returncode = await asyncio.wait_for(proc.wait(), SILENCE_TIMEOUT)
+                    # A command left in the background may hold stderr open after the CLI itself has gone.
+                    done, _ = await asyncio.wait({errors}, timeout=2)
+                    if done:
+                        noise.append(errors.result().decode("utf-8", "replace").strip())
+                finally:
+                    for task in (feeder, errors):
+                        task.cancel()
+                    await asyncio.gather(feeder, errors, return_exceptions=True)
+        finally:
+            self.noise = ANSI.sub("", "\n".join(n for n in noise if n)).strip()
+
+    @staticmethod
+    async def _feed(proc: asyncio.subprocess.Process, data: bytes) -> None:
+        try:
+            proc.stdin.write(data)
+            await proc.stdin.drain()
+            proc.stdin.close()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the CLI has already quit; its exit code and stderr explain why
+
+
+class CliParser:
+    """Turns the CLI's own events into StreamEvents and collects the outcome in `result`. One per turn."""
+
+    def __init__(self, agent_id: str, req: TurnRequest) -> None:
+        self.req = req
+        self.result = TurnResult(
+            agent_id=agent_id, content="", resumed=bool(req.session_id), effort_used=req.effort, model_used=req.model,
+            session_id=req.session_id, session_totals=dict(req.session_totals),
+        )
+        self.error = ""  # what the CLI itself called an error
+
+    def feed(self, event: dict[str, Any]) -> Iterator[StreamEvent]:
+        raise NotImplementedError
+
+    def tool_started(self, tool: ToolUse) -> Iterator[StreamEvent]:
+        yield StreamEvent("tool_call", tool=tool)
+        yield StreamEvent("status", status=tool.status, detail=tool.detail)
+
+    def tool_finished(self, tool: ToolUse) -> Iterator[StreamEvent]:
+        self.result.tools.append(tool)
+        yield StreamEvent("tool_result", tool=tool)
+        yield StreamEvent("status", status="thinking")
+
+
+class CliProvider(BaseProvider):
+    login_args: list[str]
+
+    def __init__(self) -> None:
+        self.models = self.static_models
+        self._models_read_at = -MODELS_TTL
+
+    async def refresh_models(self) -> None:
+        if time.monotonic() - self._models_read_at >= MODELS_TTL and self.available():
+            self._models_read_at = time.monotonic()
+            self.models = await self.list_models()
+
+    @abstractmethod
+    def find(self) -> str:
+        """Path of the installed program, or an empty string."""
+
+    @abstractmethod
+    def command(self, exe: str, req: TurnRequest) -> list[str]: ...
+
+    @abstractmethod
+    def parser(self, req: TurnRequest) -> CliParser: ...
+
+    def stdin(self, req: TurnRequest) -> bytes:
+        return req.prompt.encode("utf-8")
+
+    def available(self) -> bool:
+        return bool(self.find())
+
+    async def stream(self, req: TurnRequest) -> AsyncIterator[StreamEvent]:
+        started = time.monotonic()
+        parser = self.parser(req)
+        res = parser.result
+        exe = self.find()
+        if not exe:
+            res.is_error = True
+            res.content = (
+                f"CLI для **{self.name}** не найден на компьютере. "
+                "Переключите агента в режим **MCP** в левой панели для подключения десктопного приложения."
+            )
+            yield StreamEvent("error", result=res)
+            return
+
+        in_project = bool(req.project_dir and Path(req.project_dir).is_dir())
+        run = CliRun()
+        try:
+            cmd = self.command(exe, req)
+            async with aclosing(run.events(cmd, req.project_dir if in_project else str(config.APP_ROOT), self.stdin(req))) as events:
+                async for event in events:
+                    for out in parser.feed(event):
+                        yield out
+            self._finish(parser, run)
+        except asyncio.TimeoutError:
+            res.is_error, res.content = True, f"{self.name} молчит дольше {SILENCE_TIMEOUT} секунд, запуск остановлен."
+        except Exception as exc:  # one member must never bring down the round of the others
+            res.is_error, res.content = True, f"Ошибка запуска {self.name}: {exc}"
+        res.duration_ms = int((time.monotonic() - started) * 1000)
+        if res.usage:
+            yield StreamEvent("usage", usage=res.usage)
+        yield StreamEvent("error" if res.is_error else "done", result=res)
+
+    def _finish(self, parser: CliParser, run: CliRun) -> None:
+        """Decide between an answer, an error and an empty turn. Raw JSON never reaches the chat."""
+        res = parser.result
+        res.content = res.content.strip()
+        failed = bool(parser.error) or run.returncode != 0
+        if not failed and res.content:
+            return
+        res.is_error = True
+        if not failed:
+            res.empty_response = True
+            return
+        problem = parser.error or run.noise or res.content
+        if is_auth_error(problem) or is_auth_error(run.noise):
+            res.needs_auth = True
+            res.content = (
+                f"**Требуется вход в {self.name} CLI.**\n\n"
+                "Нажмите **«🔑 Войти в CLI»** ниже или переключите этого агента в режим **MCP Desktop**."
+            )
+            return
+        res.quota_exceeded = res.quota_exceeded or is_quota_error(problem)
+        res.content = (problem or f"Агент завершил работу с кодом {run.returncode} без текста.")[:12000]
+
+
+def turn_share(now: dict[str, float], before: dict[str, float], resumed: bool) -> dict[str, float] | None:
+    """Some CLIs report totals of the whole session. Returns this turn's part, None when it cannot be known."""
+    if resumed and not before:
+        return None
+    if any(now[k] < before.get(k, 0) for k in now):
+        return now  # the counter was started anew
+    return {k: now[k] - before.get(k, 0) for k in now}
+

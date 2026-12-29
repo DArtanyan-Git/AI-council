@@ -622,9 +622,18 @@ async def api_room_project_search(
 async def api_agents_status() -> dict[str, Any]:
     return {
         "cli": agents.discover_binaries(),
+        "quotas": storage.get_quotas(),
+        "quota_groups": {p.id: p.quota_group for p in agents.REGISTRY.values()},
         "mcp_presence": orchestrator.get_mcp_presence(),
         "mcp_setup": mcp_installer.get_mcp_setup_status(DEFAULT_PORT),
     }
+
+
+@app.post("/api/agents/refresh")
+async def api_agents_refresh() -> dict[str, Any]:
+    """Ask the installed CLIs for their current models and limits. Takes seconds, so the page calls it after it has opened."""
+    await orchestrator.refresh_agents()
+    return await api_agents_status()
 
 
 @app.post("/api/agents/{agent_id}/login")

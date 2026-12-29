@@ -3,93 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-import glob
-import json
-import os
 import re
-import shutil
 import subprocess
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from contextlib import aclosing
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Coroutine
 
 from . import config, project_context, storage
+from .providers import REGISTRY, Quota, TurnRequest, TurnResult
 from .security import paths as safe_paths
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
 AGENT_CATALOG: dict[str, dict[str, Any]] = {
-    "antigravity": {
-        "id": "antigravity",
-        "name": "Antigravity",
-        "subtitle": "Google Antigravity (Gemini)",
-        "color": "#60a5fa",
-        "models": [
-            {"value": "", "label": "По умолчанию (из agy)"},
-            {"value": "pro", "label": "Pro (флагман)"},
-            {"value": "Gemini 4 Neon", "label": "Gemini 4 Neon"},
-            {"value": "Gemini 4 Carbon", "label": "Gemini 4 Carbon"},
-            {"value": "Gemini 4 Hydrogen", "label": "Gemini 4 Hydrogen"},
-            {"value": "Orchestrator", "label": "Orchestrator"},
-            {"value": "flash", "label": "Flash (быстрая)"},
-            {"value": "flash_lite", "label": "Flash Lite"},
-        ],
-        "efforts": [
-            {"value": "", "label": "По умолчанию"},
-            {"value": "none", "label": "None"},
-            {"value": "low", "label": "Low"},
-            {"value": "medium", "label": "Medium"},
-            {"value": "high", "label": "High"},
-            {"value": "xhigh", "label": "Extra High (xhigh)"},
-            {"value": "max", "label": "Max"},
-        ],
-    },
-    "claude": {
-        "id": "claude",
-        "name": "Claude",
-        "subtitle": "Anthropic Claude",
-        "color": "#f59e0b",
-        "models": [
-            {"value": "", "label": "По умолчанию (из Claude)"},
-            {"value": "opus", "label": "Opus (макс. глубина)"},
-            {"value": "sonnet", "label": "Sonnet (баланс)"},
-            {"value": "haiku", "label": "Haiku (быстрая)"},
-            {"value": "fable", "label": "Fable"},
-        ],
-        "efforts": [
-            {"value": "", "label": "По умолчанию"},
-            {"value": "low", "label": "Low"},
-            {"value": "medium", "label": "Medium"},
-            {"value": "high", "label": "High"},
-            {"value": "xhigh", "label": "Extra High (xhigh)"},
-            {"value": "max", "label": "Max"},
-        ],
-    },
-    "codex": {
-        "id": "codex",
-        "name": "Codex",
-        "subtitle": "OpenAI Codex / ChatGPT",
-        "color": "#10b981",
-        "models": [
-            {"value": "", "label": "По умолчанию (config.toml)"},
-            {"value": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
-            {"value": "gpt-5.4", "label": "gpt-5.4"},
-            {"value": "gpt-5.3-codex", "label": "gpt-5.3-codex"},
-            {"value": "gpt-5.1-codex-mini", "label": "gpt-5.1-codex-mini (лёгкая)"},
-            {"value": "gpt-5-mini", "label": "gpt-5-mini (лёгкая)"},
-            {"value": "o3", "label": "o3"},
-            {"value": "o4-mini", "label": "o4-mini"},
-        ],
-        "efforts": [
-            {"value": "", "label": "По умолчанию"},
-            {"value": "low", "label": "Low"},
-            {"value": "medium", "label": "Medium"},
-            {"value": "high", "label": "High"},
-            {"value": "xhigh", "label": "Extra High (xhigh)"},
-        ],
-    },
+    p.id: {"id": p.id, "name": p.name, "subtitle": p.subtitle, "color": p.color} for p in REGISTRY.values()
 }
 
 MENTION_ALIASES: dict[str, list[str]] = {
@@ -99,86 +27,22 @@ MENTION_ALIASES: dict[str, list[str]] = {
 }
 
 
-@dataclass
-class AgentRunResult:
-    agent_id: str
-    content: str
-    is_error: bool = False
-    needs_auth: bool = False
-    quota_exceeded: bool = False
-    empty_response: bool = False
-    denied_actions: list[str] = field(default_factory=list)
-    is_pass: bool = False
-    pass_note: str = ""
-    session_id: str = ""
-    resumed: bool = False
-    duration_ms: int = 0
-    model_used: str = ""
-    effort_used: str = ""
+STATUS_TEXT = {
+    "thinking": "думает", "reading_file": "читает", "searching_web": "ищет в интернете", "running_tool": "выполняет",
+    "searching_memory": "ищет в памяти", "drafting": "пишет ответ", "paused_quota": "ждёт сброса лимита",
+}
+QUOTA_TTL = 300  # seconds; `agy usage` starts every MCP server the user has, so it must stay rare
 
 
 def discover_binaries() -> dict[str, dict[str, Any]]:
-    """Locate local CLI executables for Antigravity, Claude, and Codex on Windows."""
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    roaming_app = os.environ.get("APPDATA", "")
-    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-
-    agy_candidates = [
-        str(Path(local_app) / "agy" / "bin" / "agy.exe") if local_app else "",
-        shutil.which("agy") or "",
-        shutil.which("agy.exe") or "",
-    ]
-    agy_bin = next((p for p in agy_candidates if p and Path(p).is_file()), "")
-
-    claude_candidates = [
-        str(Path(roaming_app) / "npm" / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe")
-        if roaming_app
-        else "",
-        shutil.which("claude.exe") or "",
-        shutil.which("claude.cmd") or "",
-        shutil.which("claude") or "",
-    ]
-    claude_bin = next((p for p in claude_candidates if p and Path(p).is_file()), "")
-
-    codex_candidates: list[str] = []
-    if local_app:
-        codex_candidates.extend(
-            sorted(
-                glob.glob(str(Path(local_app) / "OpenAI" / "Codex" / "bin" / "*" / "codex.exe")),
-                reverse=True,
-            )
-        )
-    codex_candidates.extend(
-        sorted(
-            glob.glob(str(Path(program_files) / "WindowsApps" / "OpenAI.Codex*" / "app" / "resources" / "codex.exe")),
-            reverse=True,
-        )
-    )
-    codex_candidates.extend(
-        [
-            shutil.which("codex.exe") or "",
-            shutil.which("codex.cmd") or "",
-        ]
-    )
-    codex_bin = next((p for p in codex_candidates if p and Path(p).is_file()), "")
-
-    return {
-        aid: {
-            "id": aid,
-            "name": AGENT_CATALOG[aid]["name"],
-            "subtitle": AGENT_CATALOG[aid]["subtitle"],
-            "color": AGENT_CATALOG[aid]["color"],
-            "cli_path": path_val,
-            "cli_available": bool(path_val),
-            "models": AGENT_CATALOG[aid]["models"],
-            "efforts": AGENT_CATALOG[aid]["efforts"],
+    """Which CLI members are installed, with the models known so far."""
+    out: dict[str, dict[str, Any]] = {}
+    for p in REGISTRY.values():
+        path = p.find()
+        out[p.id] = {
+            **AGENT_CATALOG[p.id], "cli_path": path, "cli_available": bool(path), "models": p.models, "efforts": p.efforts,
         }
-        for aid, path_val in (
-            ("antigravity", agy_bin),
-            ("claude", claude_bin),
-            ("codex", codex_bin),
-        )
-    }
+    return out
 
 
 def launch_cli_login(agent_id: str) -> dict[str, Any]:
@@ -188,15 +52,7 @@ def launch_cli_login(agent_id: str) -> dict[str, Any]:
     if not info or not info["cli_available"]:
         return {"ok": False, "error": f"CLI для {agent_id} не найден на этом компьютере."}
 
-    exe = info["cli_path"]
-    if agent_id == "antigravity":
-        ps_cmd = f"& '{exe}' login"
-    elif agent_id == "claude":
-        ps_cmd = f"& '{exe}' auth login"
-    elif agent_id == "codex":
-        ps_cmd = f"& '{exe}' login"
-    else:
-        return {"ok": False, "error": f"Неизвестный агент: {agent_id}"}
+    ps_cmd = f"& '{info['cli_path']}' {' '.join(REGISTRY[agent_id].login_args)}"
 
     full_script = (
         f"$Host.UI.RawUI.WindowTitle = 'AI Council — Авторизация {info['name']}'; "
@@ -440,15 +296,14 @@ def build_initial_prompt(
 ) -> str:
     meta = AGENT_CATALOG[agent_id]
     others = [AGENT_CATALOG[a]["name"] for a in ["antigravity", "claude", "codex"] if a != agent_id]
-    is_argv_limited = (agent_id == "antigravity")
     project_summary = project_context.build_project_context_summary(
         room.get("project_dir", ""),
         room.get("pinned_files", []),
-        max_pinned_chars=5000 if is_argv_limited else 9000,
+        max_pinned_chars=9000,
         extra_dirs=room.get("extra_dirs") or [],
     )
 
-    msg_budget = 16000 if is_argv_limited else 42000
+    msg_budget = 42000
     digest = (room.get("summary_digest") or "").strip()
     if digest:
         transcript = (
@@ -649,48 +504,14 @@ def build_handoff_brief(room_id: str) -> dict[str, Any]:
     }
 
 
-def _extract_auth_error(text: str) -> bool:
-    low = text.lower()
-    markers = [
-        "authentication required",
-        "failed to authenticate",
-        "oauth session expired",
-        "please visit the url to log in",
-        "not logged in",
-        "please run `claude login`",
-        "login required",
-    ]
-    return any(m in low for m in markers)
-
-
-def _extract_quota_error(text: str) -> bool:
-    """Strictly invoked ONLY when CLI returned an error status/code — never on normal text!"""
-    low = text.lower()
-    markers = [
-        "usage limit",
-        "rate limit",
-        "rate_limit",
-        "quota exceeded",
-        "insufficient_quota",
-        "purchase more credits",
-        "hit your usage limit",
-        "too many requests",
-        "http 429",
-        "status 429",
-        "error 429",
-        "credit balance is too low",
-        "overloaded_error",
-    ]
-    return any(m in low for m in markers)
-
-
 class CouncilOrchestrator:
     """Manages synchronized rounds, smart @addressing, agent handoffs, quota auto-pause, and AI verdict."""
 
     def __init__(self, broadcast: Callable[[dict[str, Any]], Awaitable[None]]):
         self.broadcast = broadcast
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
-        self._active_procs: dict[str, set[asyncio.subprocess.Process]] = {}
+        self._background: set[asyncio.Task[Any]] = set()
+        self._quota_read_at: dict[str, float] = {}
         self._mcp_presence: dict[str, float] = {}
 
     def record_mcp_heartbeat(self, agent_id: str) -> None:
@@ -715,12 +536,6 @@ class CouncilOrchestrator:
 
     async def cancel_room(self, room_id: str) -> bool:
         task = self._active_tasks.get(room_id)
-        procs = list(self._active_procs.get(room_id, set()))
-        for proc in procs:
-            try:
-                proc.kill()
-            except Exception:
-                pass
         if task and not task.done():
             task.cancel()
             storage.update_room(room_id, round_status="waiting_gate")
@@ -789,6 +604,9 @@ class CouncilOrchestrator:
         if agent_id not in AGENT_CATALOG:
             return {"ok": False, "error": f"Неизвестный агент: {agent_id}"}
 
+        if self.is_room_busy(room_id):
+            return {"ok": False, "error": "Совет ещё отвечает. Дождитесь конца раунда или остановите его."}
+
         messages = storage.get_messages(room_id, limit=180)
         transcript = _format_messages_block(messages, max_chars=18000, max_count=60)
         cfg = (room.get("agent_configs") or {}).get(agent_id) or {}
@@ -805,17 +623,21 @@ class CouncilOrchestrator:
             f"=== ИСТОРИЯ ДИСКУССИИ ===\n{transcript}"
         )
 
-        res = await self._run_single_cli(
-            room_id=room_id,
-            agent_id=agent_id,
+        req = TurnRequest(
             prompt=prompt,
             project_dir=room.get("project_dir", ""),
             model=str(cfg.get("model") or "").strip(),
             effort=str(cfg.get("effort") or "").strip(),
-            resume_session_id="",
             access_mode=room.get("access_mode", "readonly"),
             extra_dirs=room.get("extra_dirs") or [],
         )
+        task = asyncio.create_task(self._run_turn(room_id, agent_id, req))
+        self._active_tasks[room_id] = task  # so that Stop works here too
+        await asyncio.wait({task})
+        if task.cancelled():
+            return {"ok": False, "error": "Остановлено."}
+        res = task.result()
+        self._record_usage(room_id, agent_id, [res])
         if res.is_error:
             return {"ok": False, "error": res.content}
 
@@ -832,7 +654,6 @@ class CouncilOrchestrator:
         target_agents: list[str] | None,
         force_sequential: bool,
     ) -> None:
-        self._active_procs.setdefault(room_id, set())
         try:
             room = storage.get_room(room_id)
             if not room:
@@ -886,7 +707,7 @@ class CouncilOrchestrator:
                 }
             )
 
-            round_results: list[tuple[str, AgentRunResult]] = []
+            round_results: list[tuple[str, TurnResult]] = []
             if mode in ("sync_round", "parallel"):
                 snapshot = storage.get_messages(room_id, limit=120)
                 results = await asyncio.gather(
@@ -914,14 +735,13 @@ class CouncilOrchestrator:
         except asyncio.CancelledError:
             await self.broadcast({"type": "agent_status", "room_id": room_id, "agent": "all", "status": "cancelled"})
         finally:
-            self._active_procs.pop(room_id, None)
             await self.broadcast({"type": "room_idle", "room_id": room_id})
 
     async def _process_handoffs(
         self,
         room_id: str,
         round_num: int,
-        initial_results: list[tuple[str, AgentRunResult]],
+        initial_results: list[tuple[str, TurnResult]],
         max_handoffs: int,
     ) -> None:
         """Allow agents to pass the mic via @mention up to max_handoffs times, then hard-stop."""
@@ -1002,7 +822,6 @@ class CouncilOrchestrator:
         agent_id: str,
         preface: str,
     ) -> None:
-        self._active_procs.setdefault(room_id, set())
         try:
             room = storage.get_room(room_id)
             if not room:
@@ -1032,7 +851,6 @@ class CouncilOrchestrator:
         except asyncio.CancelledError:
             await self.broadcast({"type": "agent_status", "room_id": room_id, "agent": "all", "status": "cancelled"})
         finally:
-            self._active_procs.pop(room_id, None)
             await self.broadcast({"type": "room_idle", "room_id": room_id})
 
     async def _invoke_and_save(
@@ -1046,7 +864,7 @@ class CouncilOrchestrator:
         handoff_step: int = 0,
         max_handoffs: int = 0,
         consolidate_preface: str | None = None,
-    ) -> AgentRunResult:
+    ) -> TurnResult:
         meta = AGENT_CATALOG[agent_id]
         cfg = (room.get("agent_configs") or {}).get(agent_id) or {}
         model = str(cfg.get("model") or "").strip()
@@ -1065,15 +883,7 @@ class CouncilOrchestrator:
             handoff_txt = f" ↪ слово от {AGENT_CATALOG[handoff_from]['name']} ({handoff_step}/{max_handoffs})"
         else:
             handoff_txt = f" — Раунд {round_num}"
-        await self.broadcast(
-            {
-                "type": "agent_status",
-                "room_id": room_id,
-                "agent": agent_id,
-                "status": "thinking",
-                "label": f"{meta['name']}{model_hint}{handoff_txt}...",
-            }
-        )
+        title = f"{meta['name']}{model_hint}{handoff_txt}"
 
         # Pick EXACTLY the undelivered messages for this agent (never skips parallel colleagues!)
         valid_snapshot = [
@@ -1128,54 +938,44 @@ class CouncilOrchestrator:
         if uploads_dir.is_dir():
             extra_dirs_all.append(str(uploads_dir))
 
-        result = await self._run_single_cli(
-            room_id=room_id,
-            agent_id=agent_id,
+        req = TurnRequest(
             prompt=prompt,
             project_dir=room.get("project_dir", ""),
             model=model,
             effort=effort,
-            resume_session_id=existing_session_id if use_resume else "",
+            session_id=existing_session_id if use_resume else "",
             access_mode=access_mode,
             extra_dirs=extra_dirs_all,
             image_paths=turn_image_paths,
+            session_totals=sess.get("usage_totals") or {},
         )
+        result = await self._run_turn(room_id, agent_id, req, title)
+        runs = [result]
 
         # If CLI returned an empty response because an action/tool was denied,
         # automatically nudge the same session once to answer in plain text!
         if result.empty_response:
             denied_str = ", ".join(result.denied_actions) if result.denied_actions else "внешний инструмент"
-            nudge_session = result.session_id or (existing_session_id if use_resume else "")
             nudge_prompt = (
                 f"Инструмент ({denied_str}) заблокирован политикой текущего режима. "
                 "Все сообщения пользователя и коллег уже переданы тебе выше в этой переписке — "
                 "НЕ вызывай заблокированный инструмент. Пожалуйста, дай свой текстовый ответ по сути дискуссии прямо сейчас."
             )
-            nudge_res = await self._run_single_cli(
-                room_id=room_id,
-                agent_id=agent_id,
-                prompt=nudge_prompt,
-                project_dir=room.get("project_dir", ""),
-                model=model,
-                effort=effort,
-                resume_session_id=nudge_session,
-                access_mode=access_mode,
-                extra_dirs=extra_dirs_all,
+            nudge_req = replace(
+                req, prompt=nudge_prompt, session_id=result.session_id, session_totals=result.session_totals, image_paths=[]
             )
+            nudge_res = await self._run_turn(room_id, agent_id, nudge_req, title)
+            runs.append(nudge_res)
             if not nudge_res.empty_response:
                 result = nudge_res
             else:
-                result = AgentRunResult(
-                    agent_id=agent_id,
+                result = replace(
+                    nudge_res,
+                    empty_response=False,
                     content=(
                         f"**{meta['name']} попытался использовать ограниченный инструмент ({denied_str}) и не выдал текстовый ответ.**\n\n"
                         f"Попробуйте переспросить напрямую через `@{agent_id}`."
                     ),
-                    is_error=True,
-                    session_id=nudge_res.session_id or result.session_id,
-                    duration_ms=result.duration_ms + nudge_res.duration_ms,
-                    model_used=model,
-                    effort_used=effort,
                 )
 
         # If resume failed (not auth/quota/empty_response), retry once with a fresh full-context session
@@ -1188,18 +988,10 @@ class CouncilOrchestrator:
                 handoff_from=handoff_from,
                 consolidate_preface=consolidate_preface,
             )
-            retry_res = await self._run_single_cli(
-                room_id=room_id,
-                agent_id=agent_id,
-                prompt=full_prompt,
-                project_dir=room.get("project_dir", ""),
-                model=model,
-                effort=effort,
-                resume_session_id="",
-                access_mode=access_mode,
-                extra_dirs=extra_dirs_all,
-                image_paths=turn_image_paths,
+            retry_res = await self._run_turn(
+                room_id, agent_id, replace(req, prompt=full_prompt, session_id="", session_totals={}), title
             )
+            runs.append(retry_res)
             if not retry_res.is_error or retry_res.needs_auth or retry_res.quota_exceeded:
                 result = retry_res
 
@@ -1220,6 +1012,8 @@ class CouncilOrchestrator:
             else []
         )
 
+        usages = [r.usage for r in runs if r.usage]
+        total_usage = sum(usages[1:], usages[0]).as_dict() if usages else None
         saved = storage.add_message(
             room_id=room_id,
             sender=agent_id,
@@ -1238,13 +1032,17 @@ class CouncilOrchestrator:
                 "handoff_from": handoff_from,
                 "handoff_step": handoff_step,
                 "max_handoffs": max_handoffs,
-                "duration_ms": result.duration_ms,
+                "duration_ms": sum(r.duration_ms for r in runs),
+                "usage": total_usage,
+                "tools": [asdict(t) for r in runs for t in r.tools][:60],
                 "session_id": result.session_id,
                 "resumed": result.resumed,
                 "model": result.model_used or model or "default",
                 "effort": result.effort_used or effort or "default",
             },
         )
+
+        self._record_usage(room_id, agent_id, runs, message_id=saved["id"])
 
         if not result.is_error:
             newly_delivered = [m["id"] for m in valid_snapshot] + [saved["id"]]
@@ -1255,7 +1053,11 @@ class CouncilOrchestrator:
                 result.session_id or existing_session_id,
                 last_seen_msg_id=snapshot_max_id,
                 delivered_ids=newly_delivered,
+                usage_totals=result.session_totals,
             )
+        elif existing_session_id and result.session_id == existing_session_id:
+            # The failed turn is already in the ledger: without the new totals the next one would count it again.
+            storage.save_agent_session(room_id, agent_id, existing_session_id, usage_totals=result.session_totals)
 
         await self.broadcast({"type": "message_created", "room_id": room_id, "message": saved})
         await self.broadcast(
@@ -1271,352 +1073,62 @@ class CouncilOrchestrator:
             await self.broadcast({"type": "project_files_maybe_changed", "room_id": room_id})
         return result
 
-    async def _run_single_cli(
-        self,
-        room_id: str,
-        agent_id: str,
-        prompt: str,
-        project_dir: str,
-        model: str = "",
-        effort: str = "",
-        resume_session_id: str = "",
-        access_mode: str = "readonly",
-        extra_dirs: list[str] | None = None,
-        image_paths: list[str] | None = None,
-    ) -> AgentRunResult:
-        t0 = time.monotonic()
-        bins = discover_binaries()
-        info = bins.get(agent_id, {})
-        exe = info.get("cli_path", "")
-        if not exe:
-            return AgentRunResult(
-                agent_id=agent_id,
-                content=(
-                    f"CLI для **{AGENT_CATALOG[agent_id]['name']}** не найден на компьютере. "
-                    "Переключите агента в режим **MCP** в левой панели для подключения десктопного приложения."
-                ),
-                is_error=True,
-                model_used=model,
-                effort_used=effort,
-            )
-
-        cwd = project_dir if (project_dir and Path(project_dir).is_dir()) else str(storage.APP_ROOT)
-        stdin_bytes: bytes | None = None
-        resumed = bool(resume_session_id)
-        is_full = (access_mode == "full")
-        valid_extra = [d for d in (extra_dirs or []) if d and Path(d).is_dir()]
-        valid_imgs = [p for p in (image_paths or []) if p and Path(p).is_file()]
-
-        if agent_id == "antigravity":
-            safe_prompt = prompt[:26000]
-            cmd = [exe, "--output-format", "json"]
-            if is_full:
-                cmd.append("--dangerously-skip-permissions")
-            else:
-                cmd.extend(["--mode", "plan"])
-            if model:
-                cmd.extend(["--model", model])
-            if effort:
-                cmd.extend(["--effort", effort])
-            if resume_session_id:
-                cmd.extend(["--conversation", resume_session_id])
-            if project_dir and Path(project_dir).is_dir():
-                cmd.extend(["--add-dir", project_dir])
-            for d in valid_extra:
-                cmd.extend(["--add-dir", d])
-            cmd.append(f"-p={safe_prompt}")
-
-        elif agent_id == "claude":
-            cmd = [exe, "-p", "--output-format", "json"]
-            if is_full:
-                cmd.append("--dangerously-skip-permissions")
-            else:
-                cmd.extend(["--permission-mode", "plan"])
-            if model:
-                cmd.extend(["--model", model])
-            if effort:
-                cmd.extend(["--effort", effort])
-            if resume_session_id:
-                cmd.extend(["--resume", resume_session_id])
-            if project_dir and Path(project_dir).is_dir():
-                cmd.extend(["--add-dir", project_dir])
-            for d in valid_extra:
-                cmd.extend(["--add-dir", d])
-            stdin_bytes = prompt.encode("utf-8")
-
-        elif agent_id == "codex":
-            if resume_session_id:
-                cmd = [exe, "exec", "resume", "--skip-git-repo-check", "--json"]
-                if is_full:
-                    cmd.append("--dangerously-bypass-approvals-and-sandbox")
-                else:
-                    # `exec resume` has no --sandbox flag: without this override the sandbox comes from config.toml
-                    cmd.extend(["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'])
-                if model:
-                    cmd.extend(["-m", model])
-                if effort:
-                    cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
-                for img in valid_imgs:
-                    cmd.extend(["-i", img])
-                cmd.extend([resume_session_id, "-"])
-            else:
-                cmd = [exe, "exec", "--skip-git-repo-check", "--json"]
-                if is_full:
-                    cmd.append("--dangerously-bypass-approvals-and-sandbox")
-                else:
-                    cmd.extend(["--sandbox", "read-only", "-c", 'approval_policy="never"'])
-                if model:
-                    cmd.extend(["-m", model])
-                if effort:
-                    cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
-                if project_dir and Path(project_dir).is_dir():
-                    cmd.extend(["-C", project_dir])
-                for img in valid_imgs:
-                    cmd.extend(["-i", img])
-                cmd.append("-")
-            stdin_bytes = prompt.encode("utf-8")
-        else:
-            return AgentRunResult(agent_id=agent_id, content="Неизвестный агент.", is_error=True)
-
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                cwd=cwd,
-                stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                creationflags=CREATE_NO_WINDOW,
-            )
-            self._active_procs.setdefault(room_id, set()).add(proc)
-            try:
-                stdout_b, stderr_b = await asyncio.wait_for(
-                    proc.communicate(input=stdin_bytes),
-                    timeout=240,
-                )
-            except asyncio.TimeoutError:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                return AgentRunResult(
-                    agent_id=agent_id,
-                    content=f"Таймаут ожидания ответа от {AGENT_CATALOG[agent_id]['name']} (240 сек).",
-                    is_error=True,
-                    duration_ms=int((time.monotonic() - t0) * 1000),
-                    model_used=model,
-                    effort_used=effort,
-                )
-            finally:
-                self._active_procs.get(room_id, set()).discard(proc)
-
-            stdout = stdout_b.decode("utf-8", errors="replace").strip()
-            stderr = stderr_b.decode("utf-8", errors="replace").strip()
-            duration_ms = int((time.monotonic() - t0) * 1000)
-
-            res = self._parse_cli_output(agent_id, proc.returncode or 0, stdout, stderr, duration_ms)
-            res.resumed = resumed
-            res.model_used = model
-            res.effort_used = effort
-            return res
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            return AgentRunResult(
-                agent_id=agent_id,
-                content=f"Ошибка запуска {AGENT_CATALOG[agent_id]['name']}: {exc}",
-                is_error=True,
-                duration_ms=int((time.monotonic() - t0) * 1000),
-                model_used=model,
-                effort_used=effort,
-            )
-
-    def _parse_cli_output(
-        self,
-        agent_id: str,
-        rc: int,
-        stdout: str,
-        stderr: str,
-        duration_ms: int,
-    ) -> AgentRunResult:
-        combined = f"{stdout}\n{stderr}".strip()
-
-        if rc != 0 and _extract_auth_error(combined):
-            return AgentRunResult(
-                agent_id=agent_id,
-                content=(
-                    f"**Требуется вход в {AGENT_CATALOG[agent_id]['name']} CLI.**\n\n"
-                    "Нажмите **«🔑 Войти в CLI»** ниже или переключите этого агента в режим **MCP Desktop**."
-                ),
-                is_error=True,
-                needs_auth=True,
-                duration_ms=duration_ms,
-            )
-
-        if agent_id == "claude":
-            data = _try_parse_last_json(stdout)
-            if isinstance(data, dict):
-                text = str(data.get("result") or "").strip()
-                is_err = bool(data.get("is_error")) or rc != 0
-                sess_id = str(data.get("session_id") or "")
-                if is_err and _extract_auth_error(text):
-                    return AgentRunResult(
-                        agent_id=agent_id,
-                        content=(
-                            "**Сессия Claude CLI истекла.**\n\n"
-                            "Нажмите **«🔑 Войти в CLI»** или переключите Claude в режим **MCP Desktop**."
-                        ),
-                        is_error=True,
-                        needs_auth=True,
-                        duration_ms=duration_ms,
+    async def _run_turn(self, room_id: str, agent_id: str, req: TurnRequest, title: str = "") -> TurnResult:
+        """Run one turn of a member, showing each step live. Cancelling the task also stops the member."""
+        provider = REGISTRY[agent_id]
+        title = title or provider.name
+        shown = None
+        result: TurnResult | None = None
+        async with aclosing(provider.stream(req)) as events:
+            async for ev in events:
+                if ev.type == "status" and (ev.status, ev.detail) != shown:
+                    shown = (ev.status, ev.detail)
+                    await self.broadcast(
+                        {
+                            "type": "agent_status",
+                            "room_id": room_id,
+                            "agent": agent_id,
+                            "status": "thinking",
+                            "phase": ev.status,
+                            "detail": ev.detail,
+                            "label": f"{title}: {STATUS_TEXT[ev.status]} {ev.detail}".rstrip(),
+                        }
                     )
-                if text:
-                    return AgentRunResult(
-                        agent_id=agent_id,
-                        content=text,
-                        is_error=is_err,
-                        quota_exceeded=(is_err and _extract_quota_error(text)),
-                        session_id=sess_id,
-                        duration_ms=duration_ms,
-                    )
-                # Structured JSON returned with empty result -> never dump raw JSON into chat!
-                denials = [
-                    str(d.get("tool_name") or d.get("tool") or "tool")
-                    for d in (data.get("permission_denials") or [])
-                    if isinstance(d, dict)
-                ]
-                return AgentRunResult(
-                    agent_id=agent_id,
-                    content="",
-                    is_error=True,
-                    empty_response=True,
-                    denied_actions=denials,
-                    session_id=sess_id,
-                    duration_ms=duration_ms,
+                elif ev.type == "quota_update":
+                    await self._store_quotas(provider.quota_group, ev.quotas)
+                elif ev.result:
+                    result = ev.result
+        if result is None:
+            raise RuntimeError(f"{provider.name}: stream ended without a result")
+        self._in_background(self.refresh_quotas(agent_id))
+        return result
+
+    def _record_usage(self, room_id: str, agent_id: str, runs: list[TurnResult], message_id: int | None = None) -> None:
+        for run in runs:
+            if run.usage:
+                storage.add_usage(
+                    room_id, agent_id, f"cli_{agent_id}", REGISTRY[agent_id].quota_group,
+                    run.model_used, run.usage.as_dict(), run.duration_ms, message_id,
                 )
 
-        elif agent_id == "codex":
-            messages_out: list[str] = []
-            errors_out: list[str] = []
-            thread_id = ""
-            for line in stdout.splitlines():
-                line = line.strip()
-                if not line or not line.startswith("{"):
-                    continue
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                ev_type = ev.get("type", "")
-                if ev_type == "thread.started":
-                    thread_id = str(ev.get("thread_id") or "")
-                elif ev_type == "item.completed":
-                    item = ev.get("item") or {}
-                    if item.get("type") in ("agent_message", "message"):
-                        txt = item.get("text") or ""
-                        if not txt and isinstance(item.get("content"), list):
-                            txt = "\n".join(
-                                str(part.get("text", ""))
-                                for part in item["content"]
-                                if isinstance(part, dict)
-                            )
-                        if txt.strip():
-                            messages_out.append(txt.strip())
-                elif ev_type == "error":
-                    msg = str(ev.get("message") or "").strip()
-                    if msg:
-                        errors_out.append(msg)
-                elif ev_type == "turn.failed":
-                    err_obj = ev.get("error") or {}
-                    msg = str(err_obj.get("message") or "").strip()
-                    if msg and msg not in errors_out:
-                        errors_out.append(msg)
+    def _in_background(self, coro: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
-            if messages_out:
-                return AgentRunResult(
-                    agent_id=agent_id,
-                    content="\n\n".join(messages_out),
-                    is_error=False,
-                    session_id=thread_id,
-                    duration_ms=duration_ms,
-                )
-            if errors_out:
-                err_txt = "\n".join(errors_out)
-                return AgentRunResult(
-                    agent_id=agent_id,
-                    content=err_txt,
-                    is_error=True,
-                    quota_exceeded=_extract_quota_error(err_txt),
-                    session_id=thread_id,
-                    duration_ms=duration_ms,
-                )
+    async def _store_quotas(self, group: str, quotas: list[Quota]) -> None:
+        if quotas:
+            board = storage.save_quotas(group, [q.as_dict() for q in quotas])
+            await self.broadcast({"type": "quotas", "quotas": board})
 
-        elif agent_id == "antigravity":
-            data = _try_parse_last_json(stdout)
-            if isinstance(data, dict):
-                text = (
-                    str(data.get("result") or data.get("response") or data.get("text") or data.get("output") or "")
-                    .strip()
-                )
-                sess_id = str(
-                    data.get("conversation_id")
-                    or data.get("conversationId")
-                    or data.get("session_id")
-                    or ""
-                )
-                denied = [
-                    str(a.get("display_name") or a.get("action") or "tool")
-                    for a in (data.get("denied_actions") or [])
-                    if isinstance(a, dict)
-                ]
-                is_err = bool(data.get("is_error")) or rc != 0
-                if text:
-                    return AgentRunResult(
-                        agent_id=agent_id,
-                        content=text,
-                        is_error=is_err,
-                        quota_exceeded=(is_err and _extract_quota_error(text)),
-                        session_id=sess_id,
-                        duration_ms=duration_ms,
-                    )
-                # Structured agy JSON with empty response (often after denied_actions) -> NEVER dump raw JSON!
-                return AgentRunResult(
-                    agent_id=agent_id,
-                    content="",
-                    is_error=True,
-                    empty_response=True,
-                    denied_actions=denied,
-                    session_id=sess_id,
-                    duration_ms=duration_ms,
-                )
+    async def refresh_quotas(self, agent_id: str) -> None:
+        """Ask the CLI for its limits, at most once per QUOTA_TTL: the same subscription may serve several members."""
+        provider = REGISTRY[agent_id]
+        if time.monotonic() - self._quota_read_at.get(provider.quota_group, -QUOTA_TTL) < QUOTA_TTL:
+            return
+        self._quota_read_at[provider.quota_group] = time.monotonic()
+        await self._store_quotas(provider.quota_group, await provider.read_quotas())
 
-        fallback = stdout or stderr or f"Агент завершил работу с кодом {rc} без текста."
-        fallback = re.sub(r"\x1b\[[0-9;]*m", "", fallback)
-        is_err = rc != 0
-        return AgentRunResult(
-            agent_id=agent_id,
-            content=fallback[:12000],
-            is_error=is_err,
-            quota_exceeded=(is_err and _extract_quota_error(fallback)),
-            duration_ms=duration_ms,
-        )
-
-
-def _try_parse_last_json(text: str) -> Any:
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except Exception:
-        pass
-    for line in reversed(text.splitlines()):
-        s = line.strip()
-        if s.startswith("{") and s.endswith("}"):
-            try:
-                return json.loads(s)
-            except Exception:
-                continue
-    return None
+    async def refresh_agents(self) -> None:
+        """Models and limits of every installed CLI."""
+        await asyncio.gather(*(p.refresh_models() for p in REGISTRY.values()), *(self.refresh_quotas(a) for a in REGISTRY))

@@ -1,0 +1,334 @@
+"""CLI members: parsing of recorded output, usage of one turn, launching, stopping and a whole round."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import time
+
+import pytest
+
+from backend import agents, storage
+from backend.providers import REGISTRY, StreamEvent, TurnRequest, Usage, cli_common
+from backend.providers.base import Quota
+
+# Shapes recorded from the real CLIs on 2026-12-29, shortened.
+CLAUDE = [
+    {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-haiku-5-5", "apiKeySource": "none"},
+    {"type": "assistant", "message": {"model": "claude-sonnet-5-5", "content": [
+        {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/work/note.txt"}}]}},
+    {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+        "five_hour": {"utilization": 0.08, "resetsAt": 1798562400}, "seven_day": {"utilization": 0.68, "resetsAt": 1798884000}}}},
+    {"type": "user", "message": {"content": [{"tool_use_id": "t1", "type": "tool_result", "content": "not logged in"}]}},
+    {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text", "text": ""}}},
+    {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "heron"}}},
+    {"type": "stream_event", "parent_tool_use_id": "t9",
+     "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "sub-agent"}}},
+    {"type": "result", "subtype": "success", "is_error": False, "result": "heron", "session_id": "s1", "total_cost_usd": 0.18,
+     "usage": {"input_tokens": 4, "cache_creation_input_tokens": 44374, "cache_read_input_tokens": 40196, "output_tokens": 124}},
+]
+CODEX = [
+    {"type": "thread.started", "thread_id": "c1"},
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "Читаю файл.", "phase": "commentary"}},
+    {"type": "error", "message": "Reconnecting... 1/5"},
+    {"type": "item.started", "item": {"type": "command_execution", "status": "in_progress",
+                                      "command": '"C:\\\\WINDOWS\\\\powershell.exe" -Command "Get-Content note.txt"'}},
+    {"type": "item.completed", "item": {"type": "command_execution", "status": "completed", "exit_code": 0,
+                                        "command": '"C:\\\\WINDOWS\\\\powershell.exe" -Command "Get-Content note.txt"'}},
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "heron", "phase": "final_answer"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 28696, "cached_input_tokens": 25697, "output_tokens": 55}},
+]
+AGY = [
+    {"event": "init", "conversation_id": "a1", "init": {}},
+    {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response",
+                                             "usage": {"input_tokens": 20359, "output_tokens": 357, "cache_read_tokens": 0}}},
+    {"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
+                                             "tool_info": {"parameters": {"Path": "/work/note.txt"}}}},
+    {"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "read_file",
+                                             "tool_info": {"parameters": {"Path": "/work/note.txt"}}}},
+    {"event": "step_update", "step_update": {"step_index": 3, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "heron"}},
+    {"event": "step_update", "step_update": {"step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": "\n",
+                                             "usage": {"input_tokens": 2707, "output_tokens": 39, "cache_read_tokens": 20750}}},
+    # Counts the whole conversation, not this turn.
+    {"event": "result", "result": {"conversation_id": "a1", "status": "SUCCESS", "response": "heron\n",
+                                   "usage": {"input_tokens": 99999, "output_tokens": 9999, "cache_read_tokens": 99999}}},
+]
+RECORDED = {"claude": CLAUDE, "codex": CODEX, "antigravity": AGY}
+
+FAKE_CLI = """
+import json, subprocess, sys, time
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+if plan.get("flood"):  # answers before it has read its input
+    print("x" * 300000, flush=True)
+data = sys.stdin.buffer.read()
+if plan.get("save"):
+    open(plan["save"], "wb").write(data)
+for line in plan["lines"]:
+    print(line if isinstance(line, str) else json.dumps(line), flush=True)
+if plan.get("child"):  # a command started by the agent: ticks until somebody kills it
+    ticker = "import sys, time\\nwhile True: open(sys.argv[1], 'a').write('.'); time.sleep(0.05)"
+    middle = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])"
+    subprocess.run([sys.executable, "-c", middle, ticker, plan["child"]])  # its parent is gone at once
+time.sleep(plan.get("sleep", 0))
+sys.stderr.write(plan.get("stderr", ""))
+sys.exit(plan.get("code", 0))
+"""
+
+
+@pytest.fixture
+def fake_cli(tmp_path, monkeypatch):
+    """Replaces a CLI with a script that follows a plan. Everything else, pipes included, is real."""
+    script = tmp_path / "fake_cli.py"
+    script.write_text(FAKE_CLI, encoding="utf-8")
+
+    def install(agent: str, **plan) -> None:
+        path = tmp_path / f"{agent}.json"
+        path.write_text(json.dumps({"lines": [], **plan}), encoding="utf-8")
+        monkeypatch.setattr(REGISTRY[agent], "find", lambda: sys.executable)
+        monkeypatch.setattr(REGISTRY[agent], "command", lambda exe, req: [exe, str(script), str(path)])
+
+        async def no_quotas():
+            return []
+
+        monkeypatch.setattr(REGISTRY[agent], "read_quotas", no_quotas)
+
+    return install
+
+
+def collect(agent: str, **req) -> list[StreamEvent]:
+    async def run():
+        return [ev async for ev in REGISTRY[agent].stream(TurnRequest(**{"prompt": "p", **req}))]
+
+    return asyncio.run(run())
+
+
+# ---------- One turn ----------
+
+@pytest.mark.parametrize("agent,usage", [
+    ("claude", Usage(4, 40196, 44374, 124, cost_usd=0.18, is_estimated=True)),
+    ("codex", Usage(28696 - 25697, 25697, 0, 55)),
+    ("antigravity", Usage(20359 + 2707, 20750, 0, 357 + 39)),
+])
+def test_recorded_output(agent, usage, fake_cli):
+    fake_cli(agent, lines=RECORDED[agent])
+    events = collect(agent)
+    res = events[-1].result
+    assert events[-1].type == "done" and sum(e.type in ("done", "error") for e in events) == 1
+    assert res.content == "heron" and res.usage == usage and res.session_id
+    assert [(t.status, t.ok) for t in res.tools] == [("running_tool" if agent == "codex" else "reading_file", True)]
+    assert "note.txt" in res.tools[0].detail and "powershell" not in res.tools[0].detail
+    assert "sub-agent" not in "".join(e.text for e in events)
+
+
+def test_claude_reports_the_real_model_and_limits(fake_cli):
+    fake_cli("claude", lines=CLAUDE)
+    events = collect("claude", model="haiku")
+    assert events[-1].result.model_used == "claude-sonnet-5-5"
+    quotas = next(e.quotas for e in events if e.type == "quota_update")
+    assert quotas == [Quota("five_hour", "5 ч", 8.0, 1798562400), Quota("seven_day", "7 дн", 68.0, 1798884000)]
+
+
+def test_claude_with_an_api_key_is_real_money(fake_cli):
+    fake_cli("claude", lines=[{**CLAUDE[0], "apiKeySource": "ANTHROPIC_API_KEY"}, CLAUDE[-1]])
+    usage = collect("claude")[-1].result.usage
+    assert usage.billing == "api_payg" and not usage.is_estimated
+
+
+def test_resumed_session_counts_only_its_own_turn(fake_cli):
+    fake_cli("codex", lines=[CODEX[0], CODEX[5], {"type": "turn.completed", "usage": {
+        "input_tokens": 43124, "cached_input_tokens": 39905, "output_tokens": 60}}])
+    before = {"input": 28696, "read": 25697, "write": 0, "output": 55}
+    res = collect("codex", session_id="c1", session_totals=before)[-1].result
+    assert res.usage == Usage(14428 - 14208, 14208, 0, 5)
+    assert res.session_totals == {"input": 43124, "read": 39905, "write": 0, "output": 60}
+
+    fake_cli("claude", lines=[CLAUDE[0], {**CLAUDE[-1], "total_cost_usd": 0.2}])
+    res = collect("claude", session_id="s1", session_totals={"cost_usd": 0.18})[-1].result
+    assert res.usage.cost_usd == pytest.approx(0.02)
+
+
+def test_unknown_start_of_a_session_is_not_guessed(fake_cli):
+    """A session from before the ledger: its whole past must not be booked on the first turn."""
+    fake_cli("codex", lines=CODEX)
+    res = collect("codex", session_id="c1")[-1].result
+    assert res.content == "heron" and res.usage is None and res.session_totals["input"] == 28696
+
+
+# ---------- Launching ----------
+
+@pytest.mark.parametrize("agent", list(REGISTRY))
+def test_long_prompt_arrives_whole_and_not_on_the_command_line(agent, fake_cli, tmp_path):
+    prompt = "Длинный контекст. " * 20000 + "КОНЕЦ"
+    assert all(len(arg) < 1000 for arg in REGISTRY[agent].command("cli", TurnRequest(prompt=prompt)))
+    fake_cli(agent, lines=RECORDED[agent], save=str(tmp_path / "in"), flood=True)
+    assert collect(agent, prompt=prompt)[-1].result.content == "heron"
+    got = (tmp_path / "in").read_bytes().decode("utf-8")
+    assert (json.loads(got)["message"]["content"] if agent == "antigravity" else got) == prompt
+
+
+@pytest.mark.parametrize("model,passed", [
+    ("gemini-4-neon", True), ("", True), ("gemini-4-neon-low", False), ("gemini-pro-orchestrator", False),
+])
+def test_antigravity_level_is_not_sent_twice(model, passed):
+    cmd = REGISTRY["antigravity"].command("agy", TurnRequest(prompt="p", model=model, effort="high"))
+    assert ("--effort" in cmd) is passed
+
+
+# ---------- Failures ----------
+
+@pytest.mark.parametrize("agent,plan,flags", [
+    ("claude", {"code": 1, "stderr": "Not logged in"}, (True, False, False)),
+    ("codex", {"lines": [{"type": "turn.failed", "error": {"message": "You've hit your usage limit"}}], "code": 1}, (False, True, False)),
+    ("antigravity", {"lines": [{"event": "result", "result": {"status": "ERROR", "error": "invalid model"}}], "code": 1}, (False, False, False)),
+    ("claude", {"lines": [{"type": "result", "result": "", "permission_denials": [{"tool_name": "Write"}]}]}, (False, False, True)),
+    ("codex", {"code": 3}, (False, False, False)),
+])
+def test_failures_are_told_apart(agent, plan, flags, fake_cli):
+    fake_cli(agent, **plan)
+    events = collect(agent)
+    res = events[-1].result
+    assert events[-1].type == "error" and res.is_error
+    assert (res.needs_auth, res.quota_exceeded, res.empty_response) == flags
+    assert res.empty_response or res.content
+
+
+def test_words_from_a_file_are_not_an_error(fake_cli):
+    """The agent has read a file that says "not logged in"; the run then failed for another reason."""
+    fake_cli("claude", lines=CLAUDE[:-1], code=1, stderr="disk full")
+    res = collect("claude")[-1].result
+    assert res.is_error and not res.needs_auth and res.content == "disk full"
+
+
+def test_silent_cli_is_stopped(fake_cli, monkeypatch):
+    monkeypatch.setattr(cli_common, "SILENCE_TIMEOUT", 1)
+    fake_cli("codex", sleep=30)
+    started = time.monotonic()
+    assert "молчит" in collect("codex")[-1].result.content
+    assert time.monotonic() - started < 10
+
+
+def test_missing_cli(monkeypatch):
+    monkeypatch.setattr(REGISTRY["codex"], "find", lambda: "")
+    assert "не найден" in collect("codex")[-1].result.content
+
+
+# ---------- In the council ----------
+
+@pytest.fixture
+def council(isolated_dirs):
+    storage.init_db()
+    sent: list[dict] = []
+
+    async def broadcast(payload):
+        sent.append(payload)
+
+    room = storage.create_room(title="t")
+    storage.add_message(room["id"], "user", "Вы", "Вопрос", round_num=1)
+    return room["id"], broadcast, sent
+
+
+def ledger() -> list[dict]:
+    with storage.get_conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM usage_ledger ORDER BY id")]
+
+
+async def play_round(orchestrator, room_id: str) -> None:
+    assert orchestrator.start_next_round(room_id)["started"]
+    await orchestrator._active_tasks[room_id]
+
+
+def test_round_of_three(council, fake_cli):
+    room_id, broadcast, sent = council
+    for agent, lines in RECORDED.items():
+        fake_cli(agent, lines=lines)
+
+    asyncio.run(play_round(agents.CouncilOrchestrator(broadcast), room_id))
+
+    answers = {m["sender"]: m for m in storage.get_messages(room_id) if m["sender"] in REGISTRY}
+    assert set(answers) == set(REGISTRY) and all(m["content"] == "heron" for m in answers.values())
+    assert answers["claude"]["meta"]["usage"]["cache_read_tokens"] == 40196
+    assert answers["codex"]["meta"]["tools"][0]["detail"] == "Get-Content note.txt"
+    rows = {r["seat_id"]: r for r in ledger()}
+    assert set(rows) == set(REGISTRY) and rows["codex"]["message_id"] == answers["codex"]["id"]
+    assert rows["claude"]["quota_group"] == "cli:claude:default"
+    assert storage.get_quotas()["cli:claude:default"]["seven_day"]["used_pct"] == 68.0
+    labels = [p["label"] for p in sent if p["type"] == "agent_status" and "label" in p]
+    assert any("читает note.txt" in label for label in labels) and any("пишет ответ" in label for label in labels)
+    assert storage.get_room(room_id)["round_status"] == "waiting_gate"
+    with storage.get_conn() as c:  # a subscription costs the room nothing
+        assert c.execute("SELECT budget_spent_usd FROM rooms WHERE id = ?", (room_id,)).fetchone()[0] == 0
+
+
+def test_second_round_books_only_its_share(council, fake_cli):
+    room_id, broadcast, _ = council
+    storage.update_room(room_id, active_agents=["codex"])
+    orchestrator = agents.CouncilOrchestrator(broadcast)
+
+    async def two_rounds():
+        fake_cli("codex", lines=CODEX)
+        await play_round(orchestrator, room_id)
+        fake_cli("codex", lines=[*CODEX[:-1], {"type": "turn.completed", "usage": {
+            "input_tokens": 43124, "cached_input_tokens": 39905, "output_tokens": 60}}])
+        storage.add_message(room_id, "user", "Вы", "Ещё", round_num=2)
+        await play_round(orchestrator, room_id)
+
+    asyncio.run(two_rounds())
+    assert [r["output_tokens"] for r in ledger()] == [55, 5]
+    assert sum(r["input_tokens"] + r["cache_read_tokens"] for r in ledger()) == 43124
+
+
+def test_stop_kills_the_cli_and_its_commands(council, fake_cli, monkeypatch, tmp_path):
+    room_id, broadcast, _ = council
+    storage.update_room(room_id, active_agents=["codex"])
+    ticks = tmp_path / "ticks"
+    fake_cli("codex", lines=CODEX[:1], sleep=60, child=str(ticks))
+    procs = []
+
+    async def spy(*args):
+        procs.append(await real_spawn(*args))
+        return procs[-1]
+
+    real_spawn = cli_common.spawn
+    monkeypatch.setattr(cli_common, "spawn", spy)
+
+    async def run():
+        orchestrator = agents.CouncilOrchestrator(broadcast)
+        orchestrator.start_next_round(room_id)
+        while not ticks.exists():
+            await asyncio.sleep(0.02)
+        assert await orchestrator.cancel_room(room_id)
+        await asyncio.wait({orchestrator._active_tasks[room_id]}, timeout=10)
+        assert not orchestrator.is_room_busy(room_id)
+
+    asyncio.run(run())
+    assert procs[0].returncode is not None
+    size = ticks.stat().st_size
+    time.sleep(0.5)
+    assert ticks.stat().st_size == size
+
+
+def test_verdict_can_be_stopped_and_is_booked(council, fake_cli):
+    room_id, broadcast, _ = council
+    orchestrator = agents.CouncilOrchestrator(broadcast)
+
+    async def run():
+        fake_cli("claude", sleep=60)
+        task = asyncio.create_task(orchestrator.synthesize_verdict(room_id, "claude"))
+        while not orchestrator.is_room_busy(room_id):
+            await asyncio.sleep(0.02)
+        assert not (await orchestrator.synthesize_verdict(room_id, "codex"))["ok"]
+        await orchestrator.cancel_room(room_id)
+        assert await task == {"ok": False, "error": "Остановлено."}
+        fake_cli("claude", lines=CLAUDE)
+        return await orchestrator.synthesize_verdict(room_id, "claude")
+
+    assert asyncio.run(run())["verdict"] == "heron"
+    assert [(r["seat_id"], r["message_id"]) for r in ledger()] == [("claude", None)]
+
+
+def test_paid_usage_adds_to_the_room_budget(council):
+    room_id, *_ = council
+    storage.add_usage(room_id, "s", "p", "g", "m", Usage(1, 0, 0, 1, cost_usd=0.5, billing="api_payg").as_dict())
+    with storage.get_conn() as c:
+        assert c.execute("SELECT budget_spent_usd FROM rooms WHERE id = ?", (room_id,)).fetchone()[0] == 0.5
