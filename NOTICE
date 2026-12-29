@@ -1,0 +1,8 @@
+AI Council
+Copyright 2026 Yevhenii Zinchenko (Dartanyan.pro)
+
+The source code in this repository is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Ywon characters in characters/ (3D models, looks, textures, animations, faces, portraits),
+the names "Ywon" and "Ювон" and the Ywon logo are NOT covered by the Apache License.
+They are licensed separately: see characters/CHARACTERS_LICENSE.md.

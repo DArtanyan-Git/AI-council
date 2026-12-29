@@ -81,7 +81,7 @@ const HEADS = {
   },
 };
 
-function mind(color) {
+export function mind(color) {
   const g = new THREE.Group(), nodes = [], N = 16;
   for (let i = 0; i < N; i++) { const y = 1 - (i + 0.5) / N * 2, r = Math.sqrt(1 - y * y), a = i * 2.4; nodes.push(new THREE.Vector3(Math.cos(a) * r, y * 0.8, Math.sin(a) * r).multiplyScalar(0.3)); }
   const links = []; nodes.forEach((a, i) => [...nodes].sort((p, q) => a.distanceTo(p) - a.distanceTo(q)).slice(1, 4).forEach((b) => links.push(a, b)));

@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { makeBody, drawFace, glow, Spring, TAU, clamp } from "./bodies.js";
+import { makeGenie, drawGenieFace, castReady, stills } from "./genies.js";
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -11,7 +12,7 @@ const THEMES = {
   light: { cloth: "#4aa587", rim: "#327a62", pane: "#b5ced3", moon: "#fff6d8", hemi: 1.3, env: 0.4, lamp: 34, rimLight: 1.1, cone: 0.1, holo: 1 },
 };
 const RISK = new THREE.Color("#ff5b49"), GOLD = new THREE.Color("#ffd479"), AMBER = new THREE.Color("#f0a01c"), CENTRE = V(0, 0.66, 0.42);
-const REST = { hx: 0, hy: 1.32, hz: 0, yaw: 0, pitch: 0, roll: 0, open: 0, by: 0.22, lean: 0, lx: -0.62, ly: 0.12, lz: 0.95, rx: 0.62, ry: 0.12, rz: 0.95, lt: 0, rt: 0, power: 1, eye: 1, lookX: 0, lookY: 0, angry: 0, happy: 0, talk: 0, ears: 0, veil: 0 };
+const REST = { hx: 0, hy: 1.32, hz: 0, yaw: 0, pitch: 0, roll: 0, open: 0, by: 0.22, lean: 0, lx: -0.62, ly: 0.12, lz: 0.95, rx: 0.62, ry: 0.12, rz: 0.95, lt: 0, rt: 0, power: 1, eye: 1, lookX: 0, lookY: 0, angry: 0, happy: 0, talk: 0, ears: 0, veil: 0, rise: 0 };
 
 const flat = (color, opacity = 1, extra = {}) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, ...extra });
 const shader = (uniforms, fragment, extra = {}) => new THREE.ShaderMaterial({ uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
@@ -38,7 +39,7 @@ export function createHall(stage, onAnchor) {
   try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "low-power" }); } catch { /* no WebGL: faces still animate in the compact strip */ }
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(23, 3, 0.1, 60);
   if (renderer) {
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
     stage.append(renderer.domElement);
     scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
   }
@@ -92,10 +93,11 @@ export function createHall(stage, onAnchor) {
 
   function dispose(o) { o.traverse((m) => { m.geometry?.dispose(); for (const x of [m.material].flat()) if (x) { x.map?.image !== undefined && x.map.dispose?.(); x.dispose(); } }); }
   function setSeats(list) {
-    for (const s of seats) for (const o of [s.body.root, s.shard, s.holo.g, s.veil, s.inlay, s.beam, s.charge]) { scene.remove(o); dispose(o); }
+    for (const s of seats) if (s.body.genie) { scene.remove(s.body.root); s.body.dispose(); }
+    for (const s of seats) for (const o of [s.body.genie ? new THREE.Group() : s.body.root, s.shard, s.holo.g, s.veil, s.inlay, s.beam, s.charge]) { scene.remove(o); dispose(o); }
     const n = list.length;
     seats = list.map((cfg, i) => {
-      const body = makeBody(cfg.shape, cfg.color), s = { id: cfg.id, i, u: n === 1 ? 0 : i / (n - 1) * 2 - 1, body, sp: new Spring(REST), hold: 0, blink: 2 + Math.random() * 3, glance: 0, gaze: null, st: { status: "idle", verdict: "", pull: 0.3, progress: 0 }, since: 0, t0: Math.random() * 9 };
+      const body = cfg.hero && castReady() ? makeGenie(cfg.hero) : makeBody(cfg.shape, cfg.color), s = { id: cfg.id, hero: cfg.hero, i, u: n === 1 ? 0 : i / (n - 1) * 2 - 1, body, sp: new Spring(REST), hold: 0, blink: 2 + Math.random() * 3, glance: 0, gaze: null, st: { status: "idle", verdict: "", pull: 0.3, progress: 0 }, since: 0, t0: Math.random() * 9 };
       const color = "#" + body.light.getHexString();
       s.shard = shard(n, i, cfg.color); s.sh = new Spring({ x: 0, y: 0, z: 0, s: 0, spin: 0 }, 46, 11);
       s.holo = holo(color); s.holoS = new Spring({ s: 0 }, 60, 12);
@@ -107,7 +109,7 @@ export function createHall(stage, onAnchor) {
       s.charge = new THREE.Group(); s.arc = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.035, 10, 80, TAU * 0.3), flat("#ffd479", 0.95)); s.charge.add(new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.02, 8, 80), flat("#fff", 0.18)), s.arc); s.charge.rotation.x = Math.PI / 2; s.charge.visible = false;
       scene.add(body.root, s.shard, s.holo.g, s.veil, s.inlay, s.beam, s.charge); return s;
     });
-    frames = -120; place(); if (state) update(state);
+    frames = -120; slow = 0; trial = null; capped = false; place(); if (state) update(state);
   }
 
   function place() {
@@ -115,7 +117,7 @@ export function createHall(stage, onAnchor) {
     const reach = { 2: 0.55, 3: 0.86, 4: 0.96, 5: 1 }[n] || 0.5;
     for (const s of seats) {
       const x = s.u * reach * spread, z = -Math.sqrt(Math.max(0, 1 - (x / (spread + 0.35)) ** 2)) * az - 0.62;
-      s.pos = V(x, 0, z); s.yaw = Math.atan2(-x, 4.6 - z); s.side = x > 0.1 ? -1 : 1;
+      s.pos = V(x, 0, z); s.yaw = Math.atan2(-x, 4.6 - z); s.side = n < 3 && x > 0.1 ? -1 : 1; // from three seats on all sheets open to the same side, so neighbours never share a gap
       s.scale = 1 - (z + 2.4) * 0.05;
       s.body.root.position.copy(s.pos); s.body.root.rotation.y = s.yaw; s.body.root.scale.setScalar(s.scale);
       s.veil.position.set(x, 1.05, z + 0.1); s.charge.position.set(x, 0.62, z);
@@ -127,7 +129,7 @@ export function createHall(stage, onAnchor) {
   }
 
   const world = (s, x, y, z) => s.body.root.localToWorld(V(x, y, z));
-  const headOf = (s) => world(s, s.sp.x.hx, s.sp.x.hy, s.sp.x.hz + 0.4);
+  const headOf = (s) => s.body.genie ? s.body.headAt() : world(s, s.sp.x.hx, s.sp.x.hy, s.sp.x.hz + 0.4);
   const holoPos = (s) => world(s, s.side * 1.12, 1.12, 0.62);
 
   // Turns the state of one seat into goals for its springs. This is the whole vocabulary of gestures.
@@ -179,15 +181,38 @@ export function createHall(stage, onAnchor) {
     else g.yaw += -s.yaw * 0.35;
     if (t > s.blink) { if (t < s.blink + 0.12) g.eye = 0; else s.blink = t + 2 + Math.random() * 4; }
     g.veil = solo ? 1 : 0;
+    g.rise = st.status === "quota" ? -0.3 : state.step === "verdict" && T < 2.4 ? 0.62 : 0;
   }
 
-  function apply(s, t, dt) {
-    const x = s.sp.x, b = s.body, st = s.st;
+  // Purposeful hands of a genie, in seat space; everything else in the arms comes from the clips.
+  function genieHands(s, t) {
+    const st = s.st, T = t - s.since, W = (x, y, z) => world(s, x, y, z), near = s.side > 0 ? "r" : "l", both = (x, y, z) => ({ l: W(-x, y, z), r: W(x, y, z) });
+    if (state.step === "verdict") return null;
+    if (state.step === "merge") return { l: CENTRE.clone().add(V(-0.3, 0.3, 0)), r: CENTRE.clone().add(V(0.3, 0.3, 0)) };
+    if (toss && toss.to === s && t - toss.t < 1.7) return both(0.17, 1.0, 0.85);
+    if (st.status === "reading" && (!st.tool || st.tool === "file" || st.tool === "web")) return { [near]: holoPos(s).add(V(0, st.tool === "web" ? Math.sin(T * 3) * 0.15 : 0.25 - ((T * 0.42) % 1) * 0.5, 0)) };
+    if (st.status === "speaking" && state.round <= 1) return { [s.side > 0 ? "l" : "r"]: W(-s.side * 0.12, 0.6, 0.85) };
+    if (st.status === "handoff") { const to = seats.find((o) => o.id === state.handoff?.[1]), left = to && to.pos.x < s.pos.x; return { [left ? "l" : "r"]: T < 0.45 ? W(left ? -0.6 : 0.6, 2.1, -0.2) : to ? headOf(to) : W(0, 1.2, 1.2) }; }
+    if (st.status === "pass") return T < 1.2 ? both(0.8, 1.15, 0.35) : null;
+    if (st.status !== "done" || listen) return null;
+    if (state.round === 1 && state.step === "run") return both(0.2, 0.62, 0.85);
+    if (st.verdict === "disagree" && T > 1.6) return { l: W(0.24, 0.98, 0.42), r: W(-0.24, 0.9, 0.48) };
+    if (st.verdict === "partial") return { r: W(0.55, 1.95, 0.45) };
+    return null;
+  }
+  function moveToy(s, x, t, dt) {
+    const b = s.body, st = s.st;
     b.head.position.set(x.hx, x.hy, x.hz + x.lean * 0.6); b.head.rotation.set(x.pitch + x.lean * 0.3, x.yaw, x.roll, "YXZ");
     b.torso.position.set(0, x.by, x.lean * 0.25); b.torso.rotation.x = x.lean;
     b.hands[0].position.set(x.lx, x.ly, x.lz); b.hands[1].position.set(x.rx, x.ry, x.rz); b.hands[0].rotation.set(x.lt, 0.12, 0); b.hands[1].rotation.set(x.rt, -0.12, 0);
     b.kit.open(clamp(x.open, 0, 1.15), t, dt, x); b.brain.visible = x.open > 0.04; b.brain.scale.setScalar(Math.max(0.001, x.open)); b.brain.position.y = b.kit.top * 0.45 + x.open * 0.22; b.brain.rotation.y = t * 1.6; b.brain.userData.tick(t);
     b.power(clamp(x.power)); b.lit.emissiveIntensity *= 1 + 0.35 * Math.sin(t * (st.status === "speaking" ? 12 : 2) + s.t0);
+  }
+
+  function apply(s, t, dt) {
+    const x = s.sp.x, b = s.body, st = s.st;
+    if (b.genie) { b.power(clamp(x.power)); b.move({ x, st, state, T: t - s.since, t: t + s.t0, dt, hands: genieHands(s, t), listening: listen || seats.some((o) => o !== s && o.st.status === "speaking") && state.round > 1 }); }
+    else moveToy(s, x, t, dt);
     s.veilU.k.value = clamp(x.veil) * 0.42; s.veilU.t.value = t; s.veil.visible = x.veil > 0.02; s.veil.scale.set(1, clamp(x.veil, 0.05, 1.1), 1);
     // sheet, globe, scanning beam
     const file = st.status === "reading" && st.tool !== "peers", H = s.holo; s.holoS.goal.s = file ? 1 : 0; s.holoS.step(dt); H.g.visible = s.holoS.x.s > 0.02;
@@ -198,7 +223,7 @@ export function createHall(stage, onAnchor) {
       const rows = codeMode ? 1 + Math.floor(T * 3.2) % 10 : 10, key = (st.detail || "") + rows; if (!web && file && key !== H.key) { H.key = key; sheetCanvas(H.c, "#" + b.light.getHexString(), st.detail || "", rows); H.tex.needsUpdate = true; }
       H.scan.position.y = codeMode ? 0.24 - rows * 0.08 : 0.3 - ((T * 0.42) % 1) * 0.78; H.globe.rotation.set(0.35, t * 0.9, 0); H.pings.forEach((p, i) => p.scale.setScalar(0.12 + 0.34 * Math.max(0, Math.sin(t * 3 - i * 1.3)) ** 2));
     }
-    const eye = world(s, x.hx + Math.sin(x.yaw) * 0.66, x.hy, x.hz + Math.cos(x.yaw) * 0.66), target = st.tool === "peers" ? CENTRE : H.g.position; s.beam.material.opacity += ((reading && st.tool !== "code" ? 0.24 : 0) - s.beam.material.opacity) * 0.15; s.beam.visible = s.beam.material.opacity > 0.01;
+    const eye = b.genie ? headOf(s) : world(s, x.hx + Math.sin(x.yaw) * 0.66, x.hy, x.hz + Math.cos(x.yaw) * 0.66), target = st.tool === "peers" ? CENTRE : H.g.position; s.beam.material.opacity += ((reading && st.tool !== "code" ? 0.24 : 0) - s.beam.material.opacity) * 0.15; s.beam.visible = s.beam.material.opacity > 0.01;
     if (s.beam.visible && reading) { const y = st.tool === "peers" ? Math.sin(t * 3) * 0.3 : st.tool === "web" ? 0 : H.scan.position.y * s.scale, w = st.tool === "web" ? 0.36 : 0.4, a = s.beam.geometry.attributes.position; a.setXYZ(0, eye.x, eye.y, eye.z); a.setXYZ(1, target.x - w, target.y + y, target.z); a.setXYZ(2, target.x + w, target.y + y + (st.tool === "web" ? 0.25 : 0.02), target.z); a.needsUpdate = true; }
     const every = (hz) => Math.floor(t * hz) !== Math.floor((t - dt) * hz);
     if (reading && st.tool !== "code" && every(16)) emit(target.clone().add(V(0, st.tool ? 0 : H.scan.position.y, 0)), headOf(s), b.light, { dur: 0.7, arc: 0.25, spread: 0.22, size: 0.8 });
@@ -217,7 +242,7 @@ export function createHall(stage, onAnchor) {
     // inlay carries thoughts between the seat and the well
     const flow = reading && st.tool === "peers" ? 1 : st.status === "speaking" && state.round > 1 || (question && t - question.t < 2) ? (question ? 1 : -1) : 0; s.inlayU.dir.value = flow; s.inlayU.t.value = t * 1.3; s.inlayU.c.value.copy(b.light).lerp(RISK, st.verdict === "disagree" && placed ? 0.85 : 0); s.inlayU.k.value = 0.3 + 0.4 * (placed ? 1 : 0);
     s.charge.visible = st.status === "quota"; if (s.charge.visible) { s.arc.rotation.z = t * 0.5; s.charge.position.y = 0.6 + Math.sin(t) * 0.04; }
-    if (calm || (beat + s.i) % 2 === 0) drawFace(b, x, st, t + s.t0); // screens refresh at half rate
+    if (calm || (beat + s.i) % 2 === 0) (b.genie ? drawGenieFace : drawFace)(b, x, st, t + s.t0); // screens refresh at half rate
   }
 
   let spin = 0, beat = 0;
@@ -249,16 +274,19 @@ export function createHall(stage, onAnchor) {
     const talk = seats.find((s) => s.st.status === "speaking" || s.st.status === "handoff"); cam.f += ((talk && state.round > 1 ? talk.pos.x * 0.1 : 0) - cam.f) * Math.min(1, dt * 1.6); cam.x += (mouse.x * 0.7 - cam.x) * Math.min(1, dt * 3); cam.y += (-mouse.y * 0.3 - cam.y) * Math.min(1, dt * 3);
     camera.position.set(cam.x + cam.f, camY + cam.y, camZ); camera.lookAt(cam.f, lookY, -0.3);
     if (!renderer || compact) return;
+    if (calm || beat % 3 === 0) renderer.shadowMap.needsUpdate = true; // soft shadows at a third of the rate cost nothing to the eye
     renderer.render(scene, camera);
     for (const s of seats) { const p = s.label.clone().project(camera); onAnchor(s.id, (p.x + 1) / 2 * width, (1 - p.y) / 2 * height); }
   }
 
-  let last = 0, clock = 0, slow = 0.0167, frames = -120, ratio = Math.min(devicePixelRatio, 2), camY = 3.0, camZ = 9.6, lookY = 0.93, width = 1, height = 1;
+  let last = 0, clock = 0, slow = 0, frames = -120, trial = null, capped = false, ratio = Math.min(devicePixelRatio, 2), camY = 3.0, camZ = 9.6, lookY = 0.93, width = 1, height = 1;
   function tick(now) {
     if (!awake || document.hidden) return; requestAnimationFrame(tick);
     const raw = (now - last) / 1000; last = now; const dt = Math.min(raw, 1 / 30); clock += dt; frame(clock, dt);
-    // A weak GPU gets fewer pixels, then no shadows, instead of a stuttering scene.
-    if (raw < 0.12 && ++frames > 0) { slow = slow * 0.98 + raw * 0.02; if (slow > 0.032 && !compact) { frames = -60; slow = 0.0167; if (ratio > 0.8) { ratio = Math.max(0.75, ratio * 0.75); resize(); } else if (lamp.castShadow) lamp.castShadow = false; } }
+    if (raw > 0.12 || ++frames <= 0) return; slow = slow ? slow * 0.98 + raw * 0.02 : raw;
+    // A weak GPU gets fewer pixels, then no shadows. If a step did not help, the limit is not ours (30 Hz screen, power saving): take it back and stop.
+    if (trial && frames > 90) { if (slow > trial.slow * 0.9) { ratio = trial.ratio; lamp.castShadow = trial.shadow; capped = true; resize(); } trial = null; }
+    else if (!trial && !capped && !compact && frames > 60 && slow > 0.0235) { trial = { slow, ratio, shadow: lamp.castShadow }; frames = -30; slow = 0; if (ratio > 0.8) { ratio = Math.max(0.75, ratio * 0.75); resize(); } else lamp.castShadow = false; }
   }
   function resize() {
     if (!renderer || !stage.clientWidth) return; width = stage.clientWidth; height = stage.clientHeight;
@@ -280,12 +308,23 @@ export function createHall(stage, onAnchor) {
   }
   function setTheme(name) { theme = THEMES[name]; clothMat.color.set(theme.cloth); rimMat.color.set(theme.rim); paneMat.color.set(theme.pane); moonMat.color.set(theme.moon); hemi.intensity = theme.hemi; scene.environmentIntensity = theme.env; back.intensity = theme.rimLight; if (calm && state) frame(clock, 0); }
 
+  function lights() {
+    const studio = new THREE.Scene(), eye = new THREE.PerspectiveCamera(24, 1, 0.1, 20), key = new THREE.DirectionalLight("#fff0d8", 2.6), rim = new THREE.DirectionalLight("#b7c8ff", 1.6); studio.environment = scene.environment; studio.environmentIntensity = 0.5; key.position.set(1.5, 3, 4); rim.position.set(-3, 2, -2); studio.add(key, rim, new THREE.AmbientLight("#fff", 0.6)); return { studio, eye };
+  }
+  function bust(s, out, g) {
+    const b = s.body, { studio, eye } = lights(), rest = { ...REST, by: 0, yaw: 0 }; studio.add(b.root); b.root.position.set(0, 0, 0); b.root.rotation.y = 0.35; b.root.scale.setScalar(1); b.power(1);
+    b.move({ x: rest, st: { status: "idle" }, state: { step: "idle" }, T: 9, t: 0, dt: 0 }); drawGenieFace(b, rest, { status: "idle" }, 0); const h = b.headAt(); eye.position.set(0, h.y + 0.1, s.hero === "ignis" ? 2.6 : 3.1); eye.lookAt(h.x, h.y + 0.02, 0);
+    renderer.setPixelRatio(1); renderer.setSize(144, 144, false); renderer.render(studio, eye); g.drawImage(renderer.domElement, 0, 0); scene.add(b.root); resize(); return out.toDataURL("image/webp", 0.9);
+  }
+
   // A still picture of a member for message cards, taken with the same model as the scene.
   function portrait(id) {
     const s = seats.find((x) => x.id === id), out = document.createElement("canvas"); out.width = out.height = 144; const g = out.getContext("2d");
+    if (!renderer && stills[s.hero]) return stills[s.hero];
+    if (s.body.genie) return bust(s, out, g);
     Object.assign(s.sp.goal, REST); s.body.kit.open(0, 0, 0, REST); s.body.brain.visible = false; s.body.power(1); drawFace(s.body, { ...REST, lookX: 0 }, { status: "idle" }, 0);
     if (!renderer) { g.fillStyle = "#" + s.body.color.getHexString(); g.beginPath(); g.roundRect(4, 20, 136, 104, 34); g.fill(); g.drawImage(s.body.canvas, 14, 36, 116, 70); return out.toDataURL(); }
-    const studio = new THREE.Scene(), eye = new THREE.PerspectiveCamera(24, 1, 0.1, 20), key = new THREE.DirectionalLight("#fff0d8", 2.6), rim = new THREE.DirectionalLight("#b7c8ff", 1.6); studio.environment = scene.environment; studio.environmentIntensity = 0.5; key.position.set(1.5, 3, 4); rim.position.set(-3, 2, -2); studio.add(key, rim, new THREE.AmbientLight("#fff", 0.6));
+    const { studio, eye } = lights();
     const { head } = s.body, pos = head.position.clone(), rot = head.rotation.clone(); studio.add(head); head.position.set(0, 0, 0); head.rotation.set(0.04, 0.3, 0); eye.position.set(0, 0.25, 4.7); eye.lookAt(0, 0.06, 0);
     renderer.setPixelRatio(1); renderer.setSize(144, 144, false); renderer.render(studio, eye); g.drawImage(renderer.domElement, 0, 0);
     s.body.root.add(head); head.position.copy(pos); head.rotation.copy(rot); resize(); return out.toDataURL();
@@ -296,6 +335,6 @@ export function createHall(stage, onAnchor) {
     setCompact(on) { compact = on; if (!on) resize(); }, setListening(mode) { listen = mode; if (calm && state) frame(clock, 0); },
     ask: () => new Promise((done) => { if (calm || compact || !renderer) return done(); question = { t: clock, p: V(0, -1, 4), done }; }),
     deliver: () => new Promise((done) => { if (calm || compact || !renderer) return done(); delivery = { t: clock, done }; }),
-    start: wake, get stats() { return { fps: Math.round(1 / (slow || 0.0167)), ratio, shadows: lamp.castShadow, gpu: renderer && (() => { const g = renderer.getContext(), e = g.getExtension("WEBGL_debug_renderer_info"); return e && g.getParameter(e.UNMASKED_RENDERER_WEBGL); })() }; },
+    start: wake, get stats() { return { fps: slow ? Math.round(1 / slow) : null, ratio, shadows: lamp.castShadow, gpu: renderer && (() => { const g = renderer.getContext(), e = g.getExtension("WEBGL_debug_renderer_info"); return e && g.getParameter(e.UNMASKED_RENDERER_WEBGL); })() }; },
   };
 }
