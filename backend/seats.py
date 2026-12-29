@@ -186,11 +186,9 @@ def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[s
         if app != seat["app"]:  # another product: neither its models nor the old session fit
             new["model"], new["effort"] = changes.get("model", model), changes.get("effort", DEFAULT_EFFORTS.get(app, ""))
             conn.execute("DELETE FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id))
-    if transport != "cli" and new["is_executor"]:
+    if transport == "mcp" and new["is_executor"]:
         if changes.get("is_executor"):
-            if transport == "http":
-                raise SeatError("Модели по API пока только читают файлы. Право записи можно дать участнику с CLI.")
-            raise SeatError("Правами приложения, подключённого по MCP, управляет оно само. Выберите участника с CLI.")
+            raise SeatError("Правами приложения, подключённого по MCP, управляет оно само. Выберите участника с CLI или моделью по API.")
         new["is_executor"] = False
     if new["is_executor"]:
         conn.execute("UPDATE room_seats SET is_executor = 0 WHERE room_id = ?", (room_id,))

@@ -37,14 +37,16 @@ def short(text: Any, limit: int = 80) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
-async def spawn(cmd: list[str], cwd: str | None = None) -> asyncio.subprocess.Process:
+async def spawn(
+    cmd: list[str], cwd: str | None = None, env: dict[str, str] | None = None, merge_errors: bool = False
+) -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec(
         *cmd,
         cwd=cwd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        stderr=asyncio.subprocess.STDOUT if merge_errors else asyncio.subprocess.PIPE,
+        env=env if env is not None else {**os.environ, "PYTHONIOENCODING": "utf-8"},
         creationflags=CREATE_NO_WINDOW,
         start_new_session=True,  # own process group on macOS and Linux, see launch()
         limit=MAX_LINE,
@@ -52,15 +54,18 @@ async def spawn(cmd: list[str], cwd: str | None = None) -> asyncio.subprocess.Pr
 
 
 @asynccontextmanager
-async def launch(cmd: list[str], cwd: str | None = None) -> AsyncIterator[asyncio.subprocess.Process]:
-    """A running program. Leaving the block early kills it together with every command it has started."""
-    proc = await spawn(cmd, cwd)
+async def launch(
+    cmd: list[str], cwd: str | None = None, env: dict[str, str] | None = None, merge_errors: bool = False, keep_children: bool = True
+) -> AsyncIterator[asyncio.subprocess.Process]:
+    """A running program. Leaving the block early kills it together with every command it has started.
+    After a normal end its children live on, unless keep_children is off."""
+    proc = await spawn(cmd, cwd, env, merge_errors)
     job = Job(proc.pid) if sys.platform == "win32" else None
     try:
         yield proc
     finally:
-        if proc.returncode is None:
-            with suppress(ProcessLookupError):
+        if proc.returncode is None or not keep_children:
+            with suppress(ProcessLookupError, PermissionError):  # macOS: no permission for a group that has already ended
                 if job:
                     job.kill()
                 else:

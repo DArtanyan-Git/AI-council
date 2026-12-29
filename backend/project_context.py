@@ -53,7 +53,7 @@ SECRET_FILES = [
     ".env", ".env.*", "!.env.example", "!.env.sample", "!.env.template", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore",
     "*.jks", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "secrets.*", "credentials", "credentials*.json",
     "client_secret*.json", "service-account*.json", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials",
-    ".aws/", ".ssh/", ".gnupg/",
+    ".aws/", ".ssh/", ".gnupg/", ".git/",  # .git: its settings may hold a password, its hooks are programs
 ]
 
 STACK_SIGNATURES = {

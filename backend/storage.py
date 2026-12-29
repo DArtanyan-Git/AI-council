@@ -179,6 +179,7 @@ def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, A
         "extra_dirs": json.loads(row["extra_dirs"] or "[]") if "extra_dirs" in keys else [],
         "web_search_enabled": bool(row["web_search_enabled"]),
         "budget_spent_usd": row["budget_spent_usd"],
+        "budget_limit_usd": row["budget_limit_usd"],
         "summary_seat_id": row["summary_agent"] if row["summary_agent"] in ids else seats.next_after(members, ""),
         "current_round": int(row["current_round"]) if "current_round" in keys else 0,
         "round_status": str(row["round_status"]) if "round_status" in keys else "idle",
@@ -353,6 +354,12 @@ def add_message(
         conn.execute("UPDATE rooms SET updated_at = ? WHERE id = ?", (now, room_id))
         row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
     return _row_to_message(row)
+
+
+def get_message(room_id: str, message_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE room_id = ? AND id = ?", (room_id, message_id)).fetchone()
+    return _row_to_message(row) if row else None
 
 
 def get_messages(

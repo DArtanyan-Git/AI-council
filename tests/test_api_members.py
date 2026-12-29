@@ -139,8 +139,9 @@ def test_a_connection_in_use_cannot_be_removed(api):
     storage.update_seat(room["id"], seat, provider_id=pid, model="qwen")
     with pytest.raises(connections.ConnectionProblem, match="Нокс в «t»"):
         connections.disconnect(pid.removeprefix("http_"))
-    with pytest.raises(seats.SeatError, match="только читают"):
-        storage.update_seat(room["id"], seat, is_executor=True)
+    storage.update_seat(room["id"], seat, is_executor=True)
+    storage.update_seat(room["id"], seat, provider_id="mcp_codex")  # an open app has rights of its own
+    assert not any(s["is_executor"] for s in storage.get_room(room["id"])["seats"])
 
 
 def test_connections_over_the_api(api, user, monkeypatch):
@@ -238,7 +239,7 @@ def test_a_model_without_tools_is_asked_again_without_them(api, project):
 def test_a_model_that_never_stops_calling_tools(api, project):
     api.routes["/chat/completions"] = sse(delta("tool_calls", tool_calls=[{**READ, "function": {"name": "нет_такого", "arguments": "{"}}]))
     _, res = turn(openai(api), model="m", toolbox=ToolBox("r", str(project)))
-    assert res.is_error and "не остановилась" in res.content and len(api.asked) == http_common.MAX_TOOL_STEPS + 3
+    assert res.is_error and "не остановилась" in res.content and len(api.asked) == ToolBox.max_steps + 3
 
 
 def test_server_is_off():

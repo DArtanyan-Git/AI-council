@@ -2012,6 +2012,101 @@ html, body {
   color: var(--text-2);
 }
 
+/* THE MEMBER THAT WRITES: command cards and diffs */
+.approvals {
+  max-width: 900px;
+  width: calc(100% - 48px);
+  margin: 0 auto;
+}
+.approval {
+  margin-bottom: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-2);
+  font-size: 13px;
+}
+.approval.risky {
+  border-color: #f59e0b;
+}
+.approval-reason {
+  margin-top: 4px;
+  color: #fcd34d;
+}
+.approval-command {
+  margin: 8px 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+  background: var(--bg-0);
+  font-family: var(--font-mono);
+}
+.approval-folder {
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.msg-changes,
+.msg-plan {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 13px;
+  color: var(--text-1);
+}
+.msg-changes summary,
+.msg-plan summary {
+  cursor: pointer;
+}
+.msg-changes ul,
+.msg-plan ul {
+  margin: 6px 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.diff {
+  max-height: 480px;
+  overflow: auto;
+  padding: 8px 0;
+  border-radius: 6px;
+  background: var(--bg-0);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.diff span {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 10px;
+}
+.diff-add {
+  color: #6ee7b7;
+}
+.diff-del {
+  color: #fca5a5;
+}
+.diff span.diff-add {
+  background: rgba(16, 185, 129, 0.12);
+}
+.diff span.diff-del {
+  background: rgba(239, 68, 68, 0.12);
+}
+.diff-at {
+  color: #a5b4fc;
+}
+.diff-head {
+  color: var(--text-2);
+}
+
 /* TOAST */
 .toast {
   position: fixed;

@@ -22,6 +22,7 @@ const state = {
   modelFilters: new Set(),
   pickingFor: "",
   thinkingSeats: {},
+  approvals: [], // commands that wait for the user
   renaming: false,
   pendingAttachments: [],
   lightboxPath: "",
@@ -267,6 +268,12 @@ function connectWs() {
         renderRoundBar();
         renderAgentsSidebar();
       }
+    } else if (data.type === "approval_requested" && data.room_id === state.activeRoomId) {
+      state.approvals.push(data.approval);
+      renderApprovals();
+    } else if (data.type === "approval_closed" && data.room_id === state.activeRoomId) {
+      state.approvals = state.approvals.filter((a) => a.id !== data.id);
+      renderApprovals();
     } else if (data.type === "room_idle" && data.room_id === state.activeRoomId) {
       state.busy = false;
       state.thinkingSeats = {};
@@ -372,6 +379,8 @@ async function openRoom(roomId) {
   state.sessions = data.sessions || {};
   state.busy = Boolean(data.busy);
   state.thinkingSeats = {};
+  state.approvals = data.approvals || [];
+  renderApprovals();
   renderRoomsList();
   renderRoomHeader();
   renderRoundBar();
@@ -636,6 +645,73 @@ function sourcesHtml(sources) {
   return `<div class="msg-sources"><span>🌐 Источники:</span>${links.join("")}</div>`;
 }
 
+// ---------- The member that writes ----------
+
+/** A command waits here for the user. The answer goes to the server, and the card leaves when the server closes it. */
+function renderApprovals() {
+  const box = $("approvals");
+  const shown = new Set(state.approvals.map((a) => a.id));
+  box.querySelectorAll(".approval").forEach((el) => shown.has(el.dataset.id) || el.remove());
+  for (const a of state.approvals) {
+    if (box.querySelector(`[data-id="${a.id}"]`)) continue;
+    const card = document.createElement("section");
+    card.className = `approval ${a.reason ? "risky" : ""}`;
+    card.dataset.id = a.id;
+    card.setAttribute("role", "alertdialog");
+    card.setAttribute("aria-label", "Разрешить команду?");
+    card.innerHTML = `
+      <div class="approval-title"><strong>${escapeHtml(seatById(a.seat_id)?.name || "Участник")}</strong> хочет выполнить команду</div>
+      ${a.reason ? `<div class="approval-reason">⚠️ ${escapeHtml(a.reason)}</div>` : ""}
+      <pre class="approval-command">${escapeHtml(a.command)}</pre>
+      <div class="approval-folder">Папка: ${escapeHtml(a.folder)}</div>
+      <div class="approval-actions">
+        <button class="btn btn-primary btn-sm" data-verdict="once">Разрешить</button>
+        ${a.reason ? "" : `<button class="btn btn-secondary btn-sm" data-verdict="turn" title="Отправка наружу, удаление и доступ к секретам всё равно спросят отдельно">Разрешить все до конца хода</button>`}
+        <button class="btn btn-danger btn-sm" data-verdict="deny">Запретить</button>
+      </div>`;
+    card.querySelectorAll("[data-verdict]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+        try {
+          await api("POST", `/api/rooms/${a.room_id}/approvals/${a.id}`, { verdict: btn.dataset.verdict });
+        } catch (err) {
+          showToast(err.message);
+          card.querySelectorAll("button").forEach((b) => (b.disabled = false));
+        }
+      })
+    );
+    box.appendChild(card);
+  }
+}
+
+function changesHtml(changes, plan) {
+  const steps = plan?.length
+    ? `<details class="msg-plan"><summary>План: ${plan.filter((s) => s.startsWith("[x]")).length} из ${plan.length}</summary><ul>${plan.map((s) => `<li>${escapeHtml(s.replace(/^\[x\]/i, "✓").replace(/^\[>\]/, "▸").replace(/^\[ \]/, "○"))}</li>`).join("")}</ul></details>`
+    : "";
+  if (!changes) return steps;
+  if (changes.error) return `${steps}<div class="msg-changes">⚠️ ${escapeHtml(changes.error)}</div>`;
+  const files = changes.files.map((f) => {
+    const mark = { A: "новый", D: "удалён" }[f.status] || "";
+    const lines = f.added == null ? "не текст" : `<span class="diff-add">+${f.added}</span> <span class="diff-del">−${f.removed}</span>`;
+    return `<li><code>${escapeHtml(f.path)}</code> ${mark} ${lines}</li>`;
+  });
+  return `${steps}<details class="msg-changes" data-diff><summary>Изменено файлов: ${files.length}</summary><ul>${files.join("")}</ul><pre class="diff">Загружаю…</pre></details>`;
+}
+
+async function loadDiff(details, msg) {
+  if (!details.open || details.dataset.loaded) return;
+  details.dataset.loaded = "1";
+  const pre = details.querySelector("pre");
+  try {
+    const { patch } = await api("GET", `/api/rooms/${msg.room_id}/messages/${msg.id}/diff`);
+    const cls = (l) => (/^(diff|index|---|\+\+\+|new file|deleted file)/.test(l) ? "diff-head" : l[0] === "+" ? "diff-add" : l[0] === "-" ? "diff-del" : l.startsWith("@@") ? "diff-at" : "");
+    pre.innerHTML = patch.replace(/\r/g, "").trimEnd().split("\n").map((l) => `<span class="${cls(l)}">${escapeHtml(l) || " "}</span>`).join("");
+  } catch (err) {
+    delete details.dataset.loaded;
+    pre.textContent = err.message;
+  }
+}
+
 /** What the member is doing now, in a few words. */
 function seatStatus(seat) {
   if (seat.paused_reason) return { text: "⏸ На паузе (лимит)", cls: "paused", title: seat.paused_reason };
@@ -690,12 +766,13 @@ function seatCardHtml(seat) {
   ];
   const status = seatStatus(seat);
   const hasSession = Boolean(state.sessions?.[seat.id]?.session_id);
-  const canWrite = seat.transport === "cli";
+  const canWrite = seat.transport !== "mcp";
+  const noTools = seat.transport === "http" && modelInfo(seat.provider_id, seat.model)?.tools === false;
   const action = seat.paused_reason
     ? `<button class="agent-mini-action" data-act="resume" title="Снять с паузы и вернуть в совет">▶ Вернуть</button>`
     : seat.transport === "http"
       ? `<button class="agent-mini-action" data-act="connections" title="Подключения и ключи">🔌</button>`
-    : canWrite
+    : seat.transport === "cli"
       ? `<button class="agent-mini-action" data-act="login" title="Открыть окно входа в ${escapeHtml(appName(seat.app))}">🔑</button>`
       : `<button class="agent-mini-action" data-act="ping" title="Скопировать приглашение для приложения">📋</button>`;
   return `
@@ -706,7 +783,7 @@ function seatCardHtml(seat) {
         <button class="agent-name" data-act="rename" title="Переименовать">${name}</button>
       </div>
       <div class="agent-bottom-actions">
-        ${canWrite ? `<button class="agent-mini-action ${seat.is_executor ? "writer" : ""}" data-act="writer" aria-pressed="${seat.is_executor}" title="Право записи в папку проекта. Есть только у одного участника и действует, когда запись включена сверху">✍️${seat.is_executor ? " Пишет" : ""}</button>` : ""}
+        ${canWrite ? `<button class="agent-mini-action ${seat.is_executor ? "writer" : ""}" data-act="writer" aria-pressed="${seat.is_executor}" ${noTools && !seat.is_executor ? "disabled" : ""} title="${noTools ? "Эта модель не умеет пользоваться инструментами, поэтому менять файлы не может" : "Право записи в папку проекта. Есть только у одного участника и действует, когда запись включена сверху"}">✍️${seat.is_executor ? " Пишет" : ""}</button>` : ""}
         <button class="agent-mini-action" data-act="remove" ${allSeats().length <= MIN_SEATS ? "disabled" : ""} aria-label="${name}: убрать из совета" title="Убрать из совета">✕</button>
       </div>
     </div>
@@ -953,9 +1030,12 @@ function appendMessageElement(msg) {
     </div>
     <div class="msg-body">${renderMarkdown(msg.content)}</div>
     ${imagesHtml}
+    ${changesHtml(msg.meta?.changes, msg.meta?.plan)}
     ${sourcesHtml(msg.meta?.sources)}
     ${extraActions}
   `;
+  const diff = card.querySelector("[data-diff]");
+  diff?.addEventListener("toggle", () => loadDiff(diff, msg));
 
   card.querySelector("[data-inline-connections]")?.addEventListener("click", openMcpModal);
 
@@ -1894,7 +1974,9 @@ function bindEvents() {
       next === "readonly"
         ? "🔒 Только чтение: никто не может изменять файлы"
         : writer
-          ? `🔓 ${writer.name} может изменять файлы и запускать все инструменты. Остальные только читают`
+          ? writer.transport === "http"
+            ? `🔓 ${writer.name} может изменять файлы. Перед командами спросит вас. Остальные только читают`
+            : `🔓 ${writer.name} может изменять файлы и запускать все инструменты. Остальные только читают`
           : "🔓 Запись включена. Выберите, кто пишет: кнопка ✍️ у участника",
       5000
     );

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import re
+import subprocess
 import uuid
 import webbrowser
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from . import agents, config, connections, mcp_installer, project_context, seats
 from .config import DEFAULT_PORT
 from .security import paths as safe_paths, vault
 from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
+from .workspace.snapshots import SnapshotError, Snapshots
 
 FRONTEND_DIR = config.RESOURCE_ROOT / "frontend"
 
@@ -265,6 +267,7 @@ async def api_get_room(room_id: str) -> dict[str, Any]:
         "round_summary": storage.get_round_summary(room_id),
         "sessions": storage.get_room_sessions(room_id),
         "busy": orchestrator.is_room_busy(room_id),
+        "approvals": orchestrator.approvals.pending(room_id),
     }
 
 
@@ -606,6 +609,36 @@ async def api_get_local_image(path: str = Query(...), room_id: str = Query("")) 
 async def api_cancel_room(room_id: str) -> dict[str, Any]:
     cancelled = await orchestrator.cancel_room(room_id)
     return {"ok": True, "cancelled": cancelled}
+
+
+# ---------- The member that writes: approvals and changes ----------
+
+class ApprovalReq(BaseModel):
+    verdict: Literal["once", "turn", "deny"]
+
+
+@app.post("/api/rooms/{room_id}/approvals/{card_id}")
+async def api_answer_approval(
+    room_id: str, card_id: str, req: ApprovalReq, authorization: str | None = Header(default=None)
+) -> dict[str, bool]:
+    if authorization:  # the token of local helpers, the MCP bridge of the agents among them: only a window may answer
+        raise HTTPException(status_code=403, detail="Команду разрешает только пользователь в окне приложения")
+    if not orchestrator.approvals.answer(room_id, card_id, req.verdict):
+        raise HTTPException(status_code=404, detail="Этот вопрос уже закрыт")
+    return {"ok": True}
+
+
+@app.get("/api/rooms/{room_id}/messages/{message_id}/diff")
+async def api_message_diff(room_id: str, message_id: int) -> dict[str, str]:
+    message = storage.get_message(room_id, message_id)
+    changes = message["meta"].get("changes") if message else None
+    if not changes or not changes["files"]:
+        raise HTTPException(status_code=404, detail="Изменений в этом сообщении нет")
+    try:
+        patch = await asyncio.to_thread(Snapshots(changes["project_dir"]).patch, changes["before"], changes["after"])
+    except (SnapshotError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=410, detail=f"Diff больше недоступен: {exc}") from exc
+    return {"patch": patch}
 
 
 # ---------- Handoff & AI-Synthesized Verdict ----------

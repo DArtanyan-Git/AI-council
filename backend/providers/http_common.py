@@ -22,15 +22,16 @@ import httpx2
 
 from ..security.vault import mask
 from .base import (
-    BaseProvider, Billing, Capabilities, StreamEvent, TurnRequest, TurnResult, Usage, is_quota_error,
+    BaseProvider, Billing, Capabilities, StreamEvent, ToolUse, TurnRequest, TurnResult, Usage, is_quota_error,
 )
-from .local_tools import ToolSpec
+from .cli_common import short
+from .local_tools import ToolBox, ToolSpec
 
 TIMEOUT = httpx2.Timeout(240, connect=15)  # a reasoning model may stay silent for minutes
-MAX_TOOL_STEPS = 12
 MAX_ATTEMPTS = 3
 LONGEST_WAIT = 30  # seconds; a longer pause is the user's decision
 MAX_HISTORY_TOKENS = 80_000
+MAX_TURN_TOKENS = 200_000  # the conversation may grow to this within one turn of the member that writes
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_TOKENS = 1600
 IMAGE = "council_image"  # pictures stay files on the disk and are encoded only for the request itself
@@ -263,7 +264,8 @@ class HttpProvider(BaseProvider):
         images = [p for p in req.image_paths if Path(p).is_file() and Path(p).stat().st_size <= MAX_IMAGE_BYTES]
         messages.append(self.user_message(req.prompt, images if info.vision else []))
 
-        step = 0
+        step = refused = 0
+        started = time.monotonic()
         while True:
             yield StreamEvent("status", status="thinking")
             call = Call(req.model, info, req.effort if req.effort in info.efforts else "", history["system"], messages,
@@ -292,9 +294,12 @@ class HttpProvider(BaseProvider):
             if not reply.calls:
                 break
             step += 1
-            if step > MAX_TOOL_STEPS + 2:
-                raise ApiError(f"модель не остановилась после {MAX_TOOL_STEPS} обращений к инструментам.")
-            async for event in self._use_tools(req, res, reply.calls, messages, step > MAX_TOOL_STEPS):
+            assert req.toolbox is not None
+            if refused == 2:
+                raise ApiError(f"модель не остановилась, когда предел хода был исчерпан. Обращений к инструментам: {step}.")
+            over_limit = refused > 0 or self._over_limit(req.toolbox, info, history, res.usage, step, time.monotonic() - started)
+            refused += over_limit
+            async for event in self._use_tools(req.toolbox, res, reply.calls, messages, over_limit):
                 yield event
 
         res.content = reply.text.strip()
@@ -304,15 +309,42 @@ class HttpProvider(BaseProvider):
             res.content += "\n\n*(Ответ обрезан: модель дошла до своего предела длины.)*"
         res.history = history
 
+    @staticmethod
+    def _over_limit(
+        toolbox: ToolBox, info: ModelInfo, history: dict[str, Any], usage: Usage | None, step: int, seconds: float
+    ) -> bool:
+        if step > toolbox.max_steps or toolbox.max_seconds and seconds - toolbox.waited > toolbox.max_seconds:
+            return True
+        if toolbox.max_usd is not None and usage and usage.billing == "api_payg" and (usage.cost_usd or 0) >= toolbox.max_usd:
+            return True
+        most = min(MAX_TURN_TOKENS, info.context * 3 // 4) if info.context else MAX_TURN_TOKENS
+        return estimate_tokens(history["system"], history["tools"], history["messages"]) > most
+
     async def _use_tools(
-        self, req: TurnRequest, res: TurnResult, calls: list[ToolCall], messages: list[dict[str, Any]], over_limit: bool
+        self, toolbox: ToolBox, res: TurnResult, calls: list[ToolCall], messages: list[dict[str, Any]], over_limit: bool
     ) -> AsyncIterator[StreamEvent]:
-        assert req.toolbox is not None
-        for call in calls:
-            tool = req.toolbox.describe(call.name, call.args)
-            yield StreamEvent("tool_call", tool=tool)
-            yield StreamEvent("status", status=tool.status, detail=tool.detail)
-        done = await asyncio.gather(*(req.toolbox.run(c.name, c.args, over_limit) for c in calls))
+        done: list[tuple[str, ToolUse]] = []
+        for group in [[c] for c in calls] if toolbox.in_order else [calls]:
+            for call in group:
+                tool = toolbox.describe(call.name, call.args)
+                yield StreamEvent("tool_call", tool=tool)
+                yield StreamEvent("status", status=tool.status, detail=tool.detail)
+            # A long command shows its last line while it runs
+            lines: asyncio.Queue[str] = asyncio.Queue()
+            toolbox.progress = lines.put_nowait
+            work = asyncio.gather(*(toolbox.run(c.name, c.args, over_limit) for c in group))
+            try:
+                while not work.done():
+                    await asyncio.wait({work}, timeout=0.5)
+                    line = ""
+                    while not lines.empty():
+                        line = lines.get_nowait()
+                    if line and not work.done():
+                        yield StreamEvent("status", status="running_tool", detail=f"{tool.detail} › {short(line)}")
+                done += await work
+            finally:
+                work.cancel()  # does nothing when the work is done
+                await asyncio.gather(work, return_exceptions=True)
         for _, tool in done:
             res.tools.append(tool)
             yield StreamEvent("tool_result", tool=tool)
