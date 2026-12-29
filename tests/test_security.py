@@ -6,7 +6,6 @@ import base64
 import os
 
 import pytest
-from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from backend import agents, config, server, storage
@@ -14,24 +13,6 @@ from backend import agents, config, server, storage
 BASE = "http://127.0.0.1:4317"
 WS = "ws://127.0.0.1:4317/ws"  # a full URL: otherwise TestClient sends Host: testserver
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
-
-
-@pytest.fixture
-def anon():
-    with TestClient(server.app, base_url=BASE, follow_redirects=False) as client:
-        yield client
-
-
-@pytest.fixture
-def bearer():
-    return {"Authorization": f"Bearer {server.auth.master_token}"}
-
-
-@pytest.fixture
-def user(anon, bearer):
-    code = anon.post("/api/auth/bootstrap-code", headers=bearer).json()["code"]
-    assert anon.get(f"/auth/bootstrap?code={code}").status_code == 303
-    return anon
 
 
 @pytest.fixture

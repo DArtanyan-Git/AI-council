@@ -1,4 +1,4 @@
-"""Multi-agent CLI orchestrator with native sessions, per-room models, [PASS], quota auto-pause, agent handoffs, and AI verdict."""
+"""Orchestrator of the council: rounds of equal members, native sessions, [PASS], quota auto-pause, handoffs, and AI verdict."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Coroutine
 
-from . import config, project_context, storage
+from . import config, project_context, seats, storage
 from .providers import REGISTRY, Quota, TurnRequest, TurnResult
 from .security import paths as safe_paths
 
@@ -20,22 +20,16 @@ AGENT_CATALOG: dict[str, dict[str, Any]] = {
     p.id: {"id": p.id, "name": p.name, "subtitle": p.subtitle, "color": p.color} for p in REGISTRY.values()
 }
 
-MENTION_ALIASES: dict[str, list[str]] = {
-    "antigravity": ["@antigravity", "@agy", "@антигравити"],
-    "claude": ["@claude", "@клод"],
-    "codex": ["@codex", "@chatgpt", "@кодекс", "@гпт"],
-}
-
-
 STATUS_TEXT = {
     "thinking": "думает", "reading_file": "читает", "searching_web": "ищет в интернете", "running_tool": "выполняет",
     "searching_memory": "ищет в памяти", "drafting": "пишет ответ", "paused_quota": "ждёт сброса лимита",
 }
+NOBODY_TO_ASK = "Все участники выключены или на паузе. Верните хотя бы одного."
 QUOTA_TTL = 300  # seconds; `agy usage` starts every MCP server the user has, so it must stay rare
 
 
 def discover_binaries() -> dict[str, dict[str, Any]]:
-    """Which CLI members are installed, with the models known so far."""
+    """Which CLIs are installed, with the models known so far."""
     out: dict[str, dict[str, Any]] = {}
     for p in REGISTRY.values():
         path = p.find()
@@ -68,47 +62,24 @@ def launch_cli_login(agent_id: str) -> dict[str, Any]:
     return {"ok": True, "message": f"Открыто окно входа для {info['name']}."}
 
 
-def parse_user_addressing(text: str, active_unpaused: list[str]) -> tuple[str, list[str]]:
-    """Detect @all, specific @mentions, or plain message."""
-    lower = (text or "").lower()
-    if any(tok in lower for tok in ("@all", "@все", "@совет")):
-        return "all", list(active_unpaused)
-
-    # Preserve mention order in text
-    positions: list[tuple[int, str]] = []
-    for aid, tags in MENTION_ALIASES.items():
-        idxs = [lower.find(tag) for tag in tags if tag in lower]
-        if idxs:
-            positions.append((min(idxs), aid))
-    if positions:
-        positions.sort(key=lambda x: x[0])
-        return "mentions", [aid for _, aid in positions]
-
-    return "none", list(active_unpaused)
+def parse_user_addressing(text: str, room: dict[str, Any]) -> tuple[str, list[str]]:
+    """Detect @all, specific @mentions (they also reach a paused member), or a plain message."""
+    if not seats.find_mentions(text, [f"@{word}" for word in seats.EVERYONE]):
+        ids = seats.mentioned(text, room["seats"])
+        if ids:
+            return "mentions", ids
+        kind = "none"
+    else:
+        kind = "all"
+    return kind, [s["id"] for s in room["seats"] if seats.is_available(s)]
 
 
-def parse_agent_handoff_mention(text: str, sender_id: str, eligible_agents: list[str]) -> str | None:
-    """Detect if an agent explicitly addressed a colleague via @mention outside code blocks."""
-    if not text:
-        return None
+def parse_agent_handoff_mention(text: str, sender_id: str, eligible: list[dict[str, Any]]) -> str | None:
+    """Detect if a member explicitly addressed a colleague via @mention outside code blocks."""
     # Strip fenced code blocks and inline code so decorators like @app.route never trigger handoffs
-    cleaned = re.sub(r"```[\s\S]*?```", "", text)
-    cleaned = re.sub(r"`[^`\n]+`", "", cleaned).lower()
-
-    candidates: list[tuple[int, str]] = []
-    for aid in eligible_agents:
-        if aid == sender_id:
-            continue
-        tags = MENTION_ALIASES.get(aid, [])
-        for tag in tags:
-            m = re.search(rf"(?<![\w.]){re.escape(tag)}(?![\w])", cleaned)
-            if m:
-                candidates.append((m.start(), aid))
-                break
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: x[0])
-    return candidates[0][1]
+    cleaned = re.sub(r"```[\s\S]*?```", "", text or "")
+    cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
+    return next(iter(seats.mentioned(cleaned, [s for s in eligible if s["id"] != sender_id])), None)
 
 
 def parse_pass_response(text: str) -> tuple[bool, str]:
@@ -121,7 +92,7 @@ def parse_pass_response(text: str) -> tuple[bool, str]:
     if len(note) > 220:
         # Agent wrote a full substantive reply after [PASS], treat as regular reply
         return False, ""
-    return True, note or "Согласен с коллегами, добавить нечего."
+    return True, note or "Возражений нет, добавить нечего."
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -270,13 +241,44 @@ def _format_messages_block(messages: list[dict[str, Any]], max_chars: int = 4400
     return "\n\n---\n\n".join(entries)
 
 
-def _access_rules_text(room: dict[str, Any]) -> str:
-    if room.get("access_mode") != "full":
+def _find_seat(room: dict[str, Any], seat_id: str) -> dict[str, Any] | None:
+    return next((s for s in room["seats"] if s["id"] == seat_id), None)
+
+
+def seat_access(room: dict[str, Any], seat: dict[str, Any]) -> str:
+    """Two members must never edit one folder at the same time, so full access of the room reaches only its executor."""
+    return "full" if room.get("access_mode") == "full" and seat["is_executor"] else "readonly"
+
+
+def _council_text(seat: dict[str, Any], room: dict[str, Any]) -> str:
+    """The same for every member: who is at the table and how the council works. Sent each turn, so renames reach old sessions."""
+    others = ", ".join(s["name"] for s in room["seats"] if s is not seat and s["enabled"])
+    return (
+        f"Твоё имя в совете: {seat['name']}. Другие участники: {others or 'пока никого'}.\n"
+        "Все участники равны, ролей нет. Каждый предлагает своё решение, проверяет чужие доводы и честно называет риски. "
+        "Не соглашайся из вежливости: если видишь ошибку, скажи о ней.\n"
+    )
+
+
+def _handoff_rule(seat: dict[str, Any], room: dict[str, Any]) -> str:
+    handles = ", ".join(s["mention_handle"] for s in room["seats"] if s is not seat and s["enabled"])
+    limit = int(room.get("max_handoffs", 2))
+    if limit <= 0 or not handles:
+        return "- Не передавай слово коллегам автоматически — отвечай напрямую пользователю.\n"
+    return (
+        f"- Если нужно передать слово коллеге для проверки конкретной детали прямо сейчас, напиши обращение точно так: {handles} "
+        f"(не более {limit} передач подряд, затем слово возвращается пользователю). НЕ используй @имя, если не хочешь вызывать коллегу.\n"
+    )
+
+
+def _access_rules_text(room: dict[str, Any], seat: dict[str, Any]) -> str:
+    if seat_access(room, seat) != "full":
         return (
-            "- Сейчас включён режим **Только чтение**: читай файлы проекта и любые папки на компьютере, "
-            "но НЕ изменяй файлы проекта.\n"
+            "- Тебе доступно **только чтение**: читай файлы проекта и любые папки на компьютере, "
+            "но НЕ изменяй файлы проекта. Нужные правки опиши в ответе.\n"
         )
     return (
+        "- Право записи в папку сейчас у тебя. Это техническое право, веса в обсуждении оно не даёт.\n"
         "- Сейчас включён **ПОЛНЫЙ доступ**: ты можешь полноценно пользоваться ВСЕМИ своими родными инструментами "
         "(создавать и редактировать файлы в папке проекта, читать любые другие папки/проекты на компьютере по просьбе пользователя, "
         "запускать команды, генерировать картинки через встроенные инструменты вроде Nano Banana и т.д.).\n"
@@ -287,15 +289,13 @@ def _access_rules_text(room: dict[str, Any]) -> str:
 
 
 def build_initial_prompt(
-    agent_id: str,
+    seat: dict[str, Any],
     room: dict[str, Any],
     messages: list[dict[str, Any]],
     round_num: int,
     handoff_from: str = "",
     consolidate_preface: str | None = None,
 ) -> str:
-    meta = AGENT_CATALOG[agent_id]
-    others = [AGENT_CATALOG[a]["name"] for a in ["antigravity", "claude", "codex"] if a != agent_id]
     project_summary = project_context.build_project_context_summary(
         room.get("project_dir", ""),
         room.get("pinned_files", []),
@@ -313,20 +313,14 @@ def build_initial_prompt(
     else:
         transcript = f"=== СООБЩЕНИЯ В ЧАТЕ ===\n{_format_messages_block(messages, max_chars=msg_budget, max_count=28)}"
 
-    max_h = int(room.get("max_handoffs", 2))
-    handoff_rule = (
-        f"- Если нужно передать слово коллеге для проверки конкретной детали прямо сейчас, обратись к нему через @antigravity, @claude или @codex "
-        f"(действует лимит не более {max_h} передач подряд, затем слово возвращается пользователю). НЕ используй @имя, если не хочешь вызывать коллегу.\n"
-        if max_h > 0 and consolidate_preface is None
-        else "- Не передавай слово коллегам автоматически — отвечай напрямую пользователю.\n"
-    )
+    handoff_rule = _handoff_rule(seat, room) if consolidate_preface is None else ""
 
     if consolidate_preface is not None:
         proj_dir = room.get("project_dir", "")
         write_instr = (
             f"Так как включён полный доступ и выбрана папка проекта `{proj_dir}`, сразу **создай или обнови файл спецификации** "
             f"(например `SPEC.md` или файл с именем, указанным пользователем) прямо в папке проекта и укажи точный путь к созданному файлу в ответе."
-            if proj_dir and room.get("access_mode") == "full"
+            if proj_dir and seat_access(room, seat) == "full"
             else "Выведи готовую структурированную спецификацию/решение прямо в ответе."
         )
         pref = f"\nДополнительные указания/предисловие пользователя:\n{consolidate_preface}\n" if consolidate_preface.strip() else ""
@@ -337,24 +331,23 @@ def build_initial_prompt(
             f"2. {write_instr}\n"
             "3. В чате дай чёткий структурированный итог без воды. НЕ используй @-упоминания коллег."
         )
-    elif handoff_from and handoff_from in AGENT_CATALOG:
-        goal = f"{AGENT_CATALOG[handoff_from]['name']} передал тебе слово в Раунде {round_num}. Отреагируй точечно на его запрос."
+    elif giver := _find_seat(room, handoff_from):
+        goal = f"Раунд {round_num}: слово передано тебе. Кто передаёт: {giver['name']}. Ответь точечно на этот запрос."
     else:
         goal = f"Дай свой глубокий, конкретный ответ на запрос пользователя в Раунде {round_num}."
 
     return (
-        f"Ты — {meta['name']}, работаешь внутри своей родной среды (со всеми своими инструментами, "
-        f"памятью о пользователе, стилем общения и кэшированием).\n"
-        f"Сейчас ты участвуешь в общем рабочем чате AI Council («{room.get('title', 'Общий совет')}») "
-        f"вместе с пользователем и двумя коллегами: {', '.join(others)}.\n\n"
+        f"Ты участвуешь в общем рабочем чате AI Council («{room.get('title', 'Общий совет')}») и работаешь внутри своей родной среды: "
+        f"со всеми своими инструментами, памятью о пользователе и стилем общения.\n"
+        f"{_council_text(seat, room)}\n"
         f"Правила дискуссии:\n"
         f"- Все актуальные сообщения пользователя и коллег передаются тебе напрямую в этом промпте ниже. "
         f"НЕ вызывай MCP-инструменты ai-council для чтения истории чата — всё уже перед тобой!\n"
-        f"{_access_rules_text(room)}"
+        f"{_access_rules_text(room, seat)}"
         f"- Право на ПАС: если коллеги уже полностью выразили твою позицию и по существу добавить нечего — НЕ лей воду, "
-        f"а ответь ровно одной строкой: `[PASS] Согласен с ..., добавить нечего`.\n"
+        f"а ответь ровно одной строкой: `[PASS] Поддерживаю ..., добавить нечего`.\n"
         f"{handoff_rule}"
-        f"- НЕ добавляй в начале префикс вида '[{meta['name']}]:'.\n\n"
+        f"- НЕ добавляй в начале префикс вида '[{seat['name']}]:'.\n\n"
         f"=== ПРОЕКТ ===\n{project_summary}\n\n"
         f"{transcript}\n\n"
         f"=== ЗАДАЧА ===\n{goal}"
@@ -362,7 +355,7 @@ def build_initial_prompt(
 
 
 def build_delta_resume_prompt(
-    agent_id: str,
+    seat: dict[str, Any],
     room: dict[str, Any],
     new_messages: list[dict[str, Any]],
     round_num: int,
@@ -372,12 +365,11 @@ def build_delta_resume_prompt(
     """Delta prompt sent when resuming an existing native session (preserves prompt cache & delivers ALL colleagues!)."""
     others_msgs = [
         m for m in new_messages
-        if m["sender"] not in ("system", agent_id)
+        if m["sender"] not in ("system", seat["id"])
         and not m.get("is_error")
         and not _is_technical_json_garbage(m.get("content", ""))
     ]
-    msg_budget = 22000 if agent_id == "antigravity" else 48000
-    delta_block = _format_messages_block(others_msgs, max_chars=msg_budget, max_count=24)
+    delta_block = _format_messages_block(others_msgs, max_chars=48000, max_count=24)
     project_note = (
         f"Актуальная папка проекта: {room.get('project_dir')}\n"
         if room.get("project_dir")
@@ -387,21 +379,13 @@ def build_delta_resume_prompt(
     if extra_dirs:
         project_note += f"Дополнительные папки-референсы: {', '.join(extra_dirs)}\n"
 
-    max_h = int(room.get("max_handoffs", 2))
-    handoff_hint = (
-        f"Если хочешь прямо сейчас передать слово коллеге для проверки — упомяни @antigravity / @claude / @codex (лимит {max_h}). "
-        "Иначе не пиши @-упоминания, чтобы не вызывать лишний раунд.\n"
-        if max_h > 0 and consolidate_preface is None
-        else ""
-    )
-
     if consolidate_preface is not None:
         header = f"Пользователь поручил именно ТЕБЕ свести всю дискуссию AI Council в единую спецификацию / итог."
         proj_dir = room.get("project_dir", "")
         write_instr = (
             f"Создай или обнови итоговый файл спецификации прямо в папке `{proj_dir}` (например `SPEC.md` или файл, названный пользователем) "
             "и укажи точный путь файла в ответе."
-            if proj_dir and room.get("access_mode") == "full"
+            if proj_dir and seat_access(room, seat) == "full"
             else "Оформи полную спецификацию прямо в ответе."
         )
         pref = f"\nПредисловие и дополнительные требования пользователя:\n{consolidate_preface}\n" if consolidate_preface.strip() else ""
@@ -412,10 +396,10 @@ def build_delta_resume_prompt(
             "3. В чате выведи чёткую структурированную сводку (что решили, архитектура, этапы, риски). "
             "НЕ используй @-упоминания коллег и НЕ пиши префикс имени."
         )
-    elif handoff_from and handoff_from in AGENT_CATALOG:
-        header = f"{AGENT_CATALOG[handoff_from]['name']} передал тебе слово в Раунде {round_num} AI Council."
+    elif giver := _find_seat(room, handoff_from):
+        header = f"AI Council, Раунд {round_num}: слово передано тебе. Кто передаёт: {giver['name']}."
         task = (
-            "Ответь коротко и по существу на его обращение (или напиши `[PASS] ...`, если добавить нечего). "
+            "Ответь коротко и по существу на это обращение (или напиши `[PASS] ...`, если добавить нечего). "
             "НЕ вызывай MCP ai-council для чтения чата — все новые реплики уже выше."
         )
     else:
@@ -423,15 +407,15 @@ def build_delta_resume_prompt(
         task = (
             "1. Прочитай ВСЕ новые ответы коллег и сообщения пользователя выше (они уже полностью переданы в этом промпте — "
             "НЕ вызывай MCP ai-council для чтения истории чата!).\n"
-            f"{_access_rules_text(room)}"
-            "2. Дай обновлённый вывод: с чем согласен, какие видишь риски/улучшения и как прийти к общему решению.\n"
-            "Если коллеги уже всё сказали и добавить нечего — ответь одной строкой: `[PASS] Согласен с ..., добавить нечего`.\n"
-            f"{handoff_hint}"
+            f"{_access_rules_text(room, seat)}"
+            "2. Дай обновлённый вывод: что поддерживаешь, какие видишь риски/улучшения и как прийти к общему решению.\n"
+            "Если коллеги уже всё сказали и добавить нечего — ответь одной строкой: `[PASS] Поддерживаю ..., добавить нечего`.\n"
+            f"{_handoff_rule(seat, room)}"
             "НЕ пиши префикс имени в начале ответа."
         )
 
     return (
-        f"{header}\n{project_note}\n"
+        f"{header}\n{_council_text(seat, room)}{project_note}\n"
         f"Новые сообщения коллег и пользователя, которых у тебя ещё не было:\n\n"
         f"{delta_block}\n\n"
         f"=== ЗАДАЧА ===\n{task}"
@@ -472,18 +456,9 @@ def build_handoff_brief(room_id: str) -> dict[str, Any]:
                 lines.append(f"- *(Раунд {m.get('round_num', 0)})* {m['content'].strip()}")
 
         lines.extend(["", "## Финальные позиции участников", ""])
-        for aid in ["antigravity", "claude", "codex"]:
-            agent_msgs = [m for m in real_msgs if m["sender"] == aid and not m.get("meta", {}).get("is_pass")]
-            if agent_msgs:
-                last = agent_msgs[-1]
-                lines.extend(
-                    [
-                        f"### {AGENT_CATALOG[aid]['name']} (Раунд {last.get('round_num', 0)})",
-                        "",
-                        last["content"].strip(),
-                        "",
-                    ]
-                )
+        last_words = {m["sender"]: m for m in real_msgs if m["sender_type"] == "seat" and not m["meta"].get("is_pass")}
+        for last in last_words.values():
+            lines.extend([f"### {last['sender_label']} (Раунд {last['round_num']})", "", last["content"].strip(), ""])
 
     lines.extend(
         [
@@ -574,7 +549,7 @@ class CouncilOrchestrator:
         self,
         room_id: str,
         user_text: str = "",
-        target_agents: list[str] | None = None,
+        target_seats: list[str] | None = None,
         force_sequential: bool = False,
         advance_round_counter: bool = True,
     ) -> dict[str, Any]:
@@ -586,32 +561,35 @@ class CouncilOrchestrator:
         if not room:
             return {"started": False, "error": "Комната не найдена"}
 
+        if not target_seats and not any(seats.is_available(s) for s in room["seats"]):
+            return {"started": False, "error": NOBODY_TO_ASK}
+
         cur_round = int(room.get("current_round", 0))
         next_round = (cur_round + 1) if (advance_round_counter or cur_round == 0) else cur_round
         storage.update_room(room_id, current_round=next_round, round_status="collecting")
 
         task = asyncio.create_task(
-            self._run_round(room_id, next_round, user_text, target_agents, force_sequential)
+            self._run_round(room_id, next_round, user_text, target_seats, force_sequential)
         )
         self._active_tasks[room_id] = task
         return {"started": True, "round": next_round}
 
-    async def synthesize_verdict(self, room_id: str, agent_id: str) -> dict[str, Any]:
-        """Ask one chosen agent to synthesize a dry, actionable final verdict and save it as room summary_digest."""
+    async def synthesize_verdict(self, room_id: str, seat_id: str) -> dict[str, Any]:
+        """Ask one chosen member to synthesize a dry, actionable final verdict and save it as room summary_digest."""
         room = storage.get_room(room_id)
         if not room:
             return {"ok": False, "error": "Комната не найдена"}
-        if agent_id not in AGENT_CATALOG:
-            return {"ok": False, "error": f"Неизвестный агент: {agent_id}"}
+        seat = _find_seat(room, seat_id)
+        if not seat:
+            return {"ok": False, "error": "Такого участника в комнате нет."}
 
         if self.is_room_busy(room_id):
             return {"ok": False, "error": "Совет ещё отвечает. Дождитесь конца раунда или остановите его."}
 
         messages = storage.get_messages(room_id, limit=180)
         transcript = _format_messages_block(messages, max_chars=18000, max_count=60)
-        cfg = (room.get("agent_configs") or {}).get(agent_id) or {}
         prompt = (
-            f"Ты — {AGENT_CATALOG[agent_id]['name']}. Собери короткий, сухой, практический **Итоговый вердикт совета** "
+            f"Твоё имя в совете: {seat['name']}. Собери короткий, сухой, практический **Итоговый вердикт совета** "
             f"по результатам дискуссии в комнате «{room['title']}».\n"
             f"Папка проекта: {room.get('project_dir') or 'не указана'}\n\n"
             f"Формат (строго по делу, без воды):\n"
@@ -626,18 +604,17 @@ class CouncilOrchestrator:
         req = TurnRequest(
             prompt=prompt,
             project_dir=room.get("project_dir", ""),
-            model=str(cfg.get("model") or "").strip(),
-            effort=str(cfg.get("effort") or "").strip(),
-            access_mode=room.get("access_mode", "readonly"),
+            model=seat["model"],
+            effort=seat["effort"],
             extra_dirs=room.get("extra_dirs") or [],
         )
-        task = asyncio.create_task(self._run_turn(room_id, agent_id, req))
+        task = asyncio.create_task(self._run_turn(room_id, seat, req))
         self._active_tasks[room_id] = task  # so that Stop works here too
         await asyncio.wait({task})
         if task.cancelled():
             return {"ok": False, "error": "Остановлено."}
         res = task.result()
-        self._record_usage(room_id, agent_id, [res])
+        self._record_usage(room_id, seat, [res])
         if res.is_error:
             return {"ok": False, "error": res.content}
 
@@ -651,7 +628,7 @@ class CouncilOrchestrator:
         room_id: str,
         round_num: int,
         user_text: str,
-        target_agents: list[str] | None,
+        target_seats: list[str] | None,
         force_sequential: bool,
     ) -> None:
         try:
@@ -659,38 +636,31 @@ class CouncilOrchestrator:
             if not room:
                 return
 
-            paused = room.get("paused_agents") or {}
-            enabled_all = list(room.get("active_agents") or ["antigravity", "claude", "codex"])
-            enabled_unpaused = [a for a in enabled_all if a not in paused]
-            agent_modes = room.get("agent_modes", {})
-
-            if target_agents:
-                selected = [a for a in target_agents if a in AGENT_CATALOG]
+            if target_seats:
+                order = target_seats
             elif user_text:
-                addr_kind, targets = parse_user_addressing(user_text, enabled_unpaused)
-                selected = targets
-                if addr_kind == "mentions" and len(targets) > 1:
-                    force_sequential = True
+                addr_kind, order = parse_user_addressing(user_text, room)
+                force_sequential = force_sequential or (addr_kind == "mentions" and len(order) > 1)
             else:
-                selected = [a for a in ["antigravity", "claude", "codex"] if a in enabled_unpaused]
-
-            cli_agents = [a for a in selected if agent_modes.get(a, "cli") == "cli"]
-            mcp_agents = [a for a in selected if agent_modes.get(a, "cli") == "mcp"]
+                order = [s["id"] for s in room["seats"] if seats.is_available(s)]
+            selected = [seat for sid in order if (seat := _find_seat(room, sid))]
+            cli_seats = [s["id"] for s in selected if s["transport"] == "cli"]
+            mcp_seats = [s["id"] for s in selected if s["transport"] == "mcp"]
 
             await self._broadcast_round_state(room_id)
 
-            if mcp_agents:
+            if mcp_seats:
                 await self.broadcast(
                     {
                         "type": "mcp_waiting",
                         "room_id": room_id,
                         "round": round_num,
-                        "agents": mcp_agents,
+                        "seats": mcp_seats,
                     }
                 )
 
-            if not cli_agents:
-                if not mcp_agents:
+            if not cli_seats:
+                if not mcp_seats:
                     storage.update_room(room_id, round_status="waiting_gate")
                     await self._broadcast_round_state(room_id)
                 await self.broadcast({"type": "room_idle", "room_id": room_id})
@@ -703,37 +673,41 @@ class CouncilOrchestrator:
                     "room_id": room_id,
                     "round": round_num,
                     "mode": mode,
-                    "agents": cli_agents,
+                    "seats": cli_seats,
                 }
             )
+
+            if mode == "sequential" and not force_sequential:  # going first is a duty that moves round the table
+                first = (round_num - 1) % len(cli_seats)
+                cli_seats = cli_seats[first:] + cli_seats[:first]
 
             round_results: list[tuple[str, TurnResult]] = []
             if mode in ("sync_round", "parallel"):
                 snapshot = storage.get_messages(room_id, limit=120)
                 results = await asyncio.gather(
-                    *(self._invoke_and_save(room_id, room, aid, snapshot, round_num) for aid in cli_agents)
+                    *(self._invoke_and_save(room_id, room, sid, snapshot, round_num) for sid in cli_seats)
                 )
-                round_results.extend(zip(cli_agents, results))
+                round_results.extend(zip(cli_seats, results))
             else:
-                for aid in cli_agents:
+                for sid in cli_seats:
                     fresh_room = storage.get_room(room_id) or room
                     snapshot = storage.get_messages(room_id, limit=120)
-                    res = await self._invoke_and_save(room_id, fresh_room, aid, snapshot, round_num)
-                    round_results.append((aid, res))
+                    res = await self._invoke_and_save(room_id, fresh_room, sid, snapshot, round_num)
+                    round_results.append((sid, res))
 
-            # Agent-to-agent @mention handoffs (strictly capped by room.max_handoffs, default 2)
+            # Member-to-member @mention handoffs (strictly capped by room.max_handoffs, default 2)
             fresh_room = storage.get_room(room_id) or room
             max_handoffs = max(0, min(3, int(fresh_room.get("max_handoffs", 2))))
             if max_handoffs > 0 and round_results:
                 await self._process_handoffs(room_id, round_num, round_results, max_handoffs)
 
             summary = await self.check_and_update_round_gate(room_id)
-            if not mcp_agents and summary["status"] == "collecting":
+            if not mcp_seats and summary["status"] == "collecting":
                 storage.update_room(room_id, round_status="waiting_gate")
                 await self._broadcast_round_state(room_id)
 
         except asyncio.CancelledError:
-            await self.broadcast({"type": "agent_status", "room_id": room_id, "agent": "all", "status": "cancelled"})
+            await self.broadcast({"type": "agent_status", "room_id": room_id, "seat_id": "all", "status": "cancelled"})
         finally:
             await self.broadcast({"type": "room_idle", "room_id": room_id})
 
@@ -744,24 +718,19 @@ class CouncilOrchestrator:
         initial_results: list[tuple[str, TurnResult]],
         max_handoffs: int,
     ) -> None:
-        """Allow agents to pass the mic via @mention up to max_handoffs times, then hard-stop."""
+        """Allow members to pass the mic via @mention up to max_handoffs times, then hard-stop."""
         handoff_count = 0
         # Seed queue from initial replies that explicitly @mentioned a colleague
         queue: list[tuple[str, str]] = []
         room = storage.get_room(room_id)
         if not room:
             return
-        paused = room.get("paused_agents") or {}
-        agent_modes = room.get("agent_modes") or {}
-        eligible_cli = [
-            a for a in (room.get("active_agents") or [])
-            if a not in paused and agent_modes.get(a, "cli") == "cli"
-        ]
+        eligible = [s for s in room["seats"] if seats.is_available(s) and s["transport"] == "cli"]
 
         for sender_id, res in initial_results:
             if res.is_error or res.is_pass:
                 continue
-            target = parse_agent_handoff_mention(res.content, sender_id, eligible_cli)
+            target = parse_agent_handoff_mention(res.content, sender_id, eligible)
             if target and (sender_id, target) not in queue:
                 queue.append((sender_id, target))
 
@@ -773,7 +742,8 @@ class CouncilOrchestrator:
             fresh_room = storage.get_room(room_id)
             if not fresh_room:
                 break
-            if target_id in (fresh_room.get("paused_agents") or {}):
+            target = _find_seat(fresh_room, target_id)
+            if not target or not seats.is_available(target):
                 continue
 
             handoff_count += 1
@@ -790,36 +760,36 @@ class CouncilOrchestrator:
                 max_handoffs=max_handoffs,
             )
             if not res.is_error and not res.is_pass and handoff_count < max_handoffs:
-                next_target = parse_agent_handoff_mention(res.content, target_id, eligible_cli)
+                next_target = parse_agent_handoff_mention(res.content, target_id, eligible)
                 if next_target and next_target != sender_id:
                     queue.append((target_id, next_target))
 
     def start_consolidate(
         self,
         room_id: str,
-        agent_id: str,
+        seat_id: str,
         preface: str = "",
     ) -> dict[str, Any]:
-        """Run a dedicated single-agent consolidation / specification turn right in the chat."""
+        """Run a dedicated single-member consolidation / specification turn right in the chat."""
         if self.is_room_busy(room_id):
             return {"started": False, "busy": True}
-        if agent_id not in AGENT_CATALOG:
-            return {"started": False, "error": f"Неизвестный агент: {agent_id}"}
         room = storage.get_room(room_id)
         if not room:
             return {"started": False, "error": "Комната не найдена"}
+        if not _find_seat(room, seat_id):
+            return {"started": False, "error": "Такого участника в комнате нет."}
 
         cur_round = max(1, int(room.get("current_round", 0)))
-        storage.update_room(room_id, summary_agent=agent_id, round_status="collecting")
-        task = asyncio.create_task(self._run_consolidate(room_id, cur_round, agent_id, preface))
+        storage.update_room(room_id, summary_seat_id=seat_id, round_status="collecting")
+        task = asyncio.create_task(self._run_consolidate(room_id, cur_round, seat_id, preface))
         self._active_tasks[room_id] = task
-        return {"started": True, "round": cur_round, "agent_id": agent_id}
+        return {"started": True, "round": cur_round, "seat_id": seat_id}
 
     async def _run_consolidate(
         self,
         room_id: str,
         round_num: int,
-        agent_id: str,
+        seat_id: str,
         preface: str,
     ) -> None:
         try:
@@ -832,24 +802,28 @@ class CouncilOrchestrator:
                     "room_id": room_id,
                     "round": round_num,
                     "mode": "consolidate",
-                    "agents": [agent_id],
+                    "seats": [seat_id],
                 }
             )
             snapshot = storage.get_messages(room_id, limit=140)
             res = await self._invoke_and_save(
                 room_id,
                 room,
-                agent_id,
+                seat_id,
                 snapshot,
                 round_num,
                 consolidate_preface=preface,
             )
             if not res.is_error and res.content.strip():
-                storage.update_room(room_id, summary_digest=res.content.strip())
+                storage.update_room(
+                    room_id,
+                    summary_digest=res.content.strip(),
+                    summary_seat_id=seats.next_after(room["seats"], seat_id),  # next time it is somebody else's duty
+                )
             storage.update_room(room_id, round_status="waiting_gate")
             await self._broadcast_round_state(room_id)
         except asyncio.CancelledError:
-            await self.broadcast({"type": "agent_status", "room_id": room_id, "agent": "all", "status": "cancelled"})
+            await self.broadcast({"type": "agent_status", "room_id": room_id, "seat_id": "all", "status": "cancelled"})
         finally:
             await self.broadcast({"type": "room_idle", "room_id": room_id})
 
@@ -857,7 +831,7 @@ class CouncilOrchestrator:
         self,
         room_id: str,
         room: dict[str, Any],
-        agent_id: str,
+        seat_id: str,
         messages_snapshot: list[dict[str, Any]],
         round_num: int,
         handoff_from: str = "",
@@ -865,13 +839,13 @@ class CouncilOrchestrator:
         max_handoffs: int = 0,
         consolidate_preface: str | None = None,
     ) -> TurnResult:
-        meta = AGENT_CATALOG[agent_id]
-        cfg = (room.get("agent_configs") or {}).get(agent_id) or {}
-        model = str(cfg.get("model") or "").strip()
-        effort = str(cfg.get("effort") or "").strip()
-        access_mode = room.get("access_mode", "readonly")
+        seat = _find_seat(room, seat_id)
+        if not seat:
+            raise RuntimeError(f"No seat {seat_id} in room {room_id}")
+        model, effort = seat["model"], seat["effort"]
+        access_mode = seat_access(room, seat)
         extra_dirs = list(room.get("extra_dirs") or [])
-        sess = storage.get_agent_session(room_id, agent_id)
+        sess = storage.get_seat_session(room_id, seat_id)
         existing_session_id = sess.get("session_id", "")
         last_seen_id = int(sess.get("last_seen_msg_id", 0))
         delivered_set = set(sess.get("delivered_ids") or [])
@@ -879,13 +853,13 @@ class CouncilOrchestrator:
         model_hint = f" ({model or 'default'}{', ' + effort if effort else ''})"
         if consolidate_preface is not None:
             handoff_txt = " — 📋 сводит итоги / спецификацию"
-        elif handoff_from and handoff_from in AGENT_CATALOG:
-            handoff_txt = f" ↪ слово от {AGENT_CATALOG[handoff_from]['name']} ({handoff_step}/{max_handoffs})"
+        elif giver := _find_seat(room, handoff_from):
+            handoff_txt = f" ↪ {giver['name']} передаёт слово ({handoff_step}/{max_handoffs})"
         else:
             handoff_txt = f" — Раунд {round_num}"
-        title = f"{meta['name']}{model_hint}{handoff_txt}"
+        title = f"{seat['name']}{model_hint}{handoff_txt}"
 
-        # Pick EXACTLY the undelivered messages for this agent (never skips parallel colleagues!)
+        # Pick EXACTLY the undelivered messages for this member (never skips parallel colleagues!)
         valid_snapshot = [
             m for m in messages_snapshot
             if m["sender"] != "system"
@@ -897,17 +871,17 @@ class CouncilOrchestrator:
             if delivered_set:
                 new_msgs = [
                     m for m in valid_snapshot
-                    if m["id"] not in delivered_set and m["sender"] != agent_id
+                    if m["id"] not in delivered_set and m["sender"] != seat_id
                 ]
             else:
                 new_msgs = [
                     m for m in valid_snapshot
-                    if m["sender"] != agent_id and (m["id"] > last_seen_id or m.get("round_num", 0) >= max(1, round_num - 1))
+                    if m["sender"] != seat_id and (m["id"] > last_seen_id or m.get("round_num", 0) >= max(1, round_num - 1))
                 ]
             if not new_msgs:
-                new_msgs = [m for m in valid_snapshot if m["sender"] != agent_id][-6:]
+                new_msgs = [m for m in valid_snapshot if m["sender"] != seat_id][-6:]
             prompt = build_delta_resume_prompt(
-                agent_id,
+                seat,
                 room,
                 new_msgs,
                 round_num,
@@ -917,7 +891,7 @@ class CouncilOrchestrator:
         else:
             new_msgs = valid_snapshot
             prompt = build_initial_prompt(
-                agent_id,
+                seat,
                 room,
                 valid_snapshot,
                 round_num,
@@ -949,7 +923,7 @@ class CouncilOrchestrator:
             image_paths=turn_image_paths,
             session_totals=sess.get("usage_totals") or {},
         )
-        result = await self._run_turn(room_id, agent_id, req, title)
+        result = await self._run_turn(room_id, seat, req, title)
         runs = [result]
 
         # If CLI returned an empty response because an action/tool was denied,
@@ -964,7 +938,7 @@ class CouncilOrchestrator:
             nudge_req = replace(
                 req, prompt=nudge_prompt, session_id=result.session_id, session_totals=result.session_totals, image_paths=[]
             )
-            nudge_res = await self._run_turn(room_id, agent_id, nudge_req, title)
+            nudge_res = await self._run_turn(room_id, seat, nudge_req, title)
             runs.append(nudge_res)
             if not nudge_res.empty_response:
                 result = nudge_res
@@ -973,15 +947,15 @@ class CouncilOrchestrator:
                     nudge_res,
                     empty_response=False,
                     content=(
-                        f"**{meta['name']} попытался использовать ограниченный инструмент ({denied_str}) и не выдал текстовый ответ.**\n\n"
-                        f"Попробуйте переспросить напрямую через `@{agent_id}`."
+                        f"**Инструмент ({denied_str}) здесь запрещён, и текстового ответа нет.**\n\n"
+                        f"Попробуйте переспросить напрямую: `{seat['mention_handle']}`."
                     ),
                 )
 
         # If resume failed (not auth/quota/empty_response), retry once with a fresh full-context session
         elif use_resume and result.is_error and not result.needs_auth and not result.quota_exceeded:
             full_prompt = build_initial_prompt(
-                agent_id,
+                seat,
                 room,
                 valid_snapshot,
                 round_num,
@@ -989,7 +963,7 @@ class CouncilOrchestrator:
                 consolidate_preface=consolidate_preface,
             )
             retry_res = await self._run_turn(
-                room_id, agent_id, replace(req, prompt=full_prompt, session_id="", session_totals={}), title
+                room_id, seat, replace(req, prompt=full_prompt, session_id="", session_totals={}), title
             )
             runs.append(retry_res)
             if not retry_res.is_error or retry_res.needs_auth or retry_res.quota_exceeded:
@@ -997,7 +971,7 @@ class CouncilOrchestrator:
 
         # Auto-pause strictly on confirmed quota/rate-limit error (never on normal text!)
         if result.is_error and result.quota_exceeded:
-            storage.pause_agent(room_id, agent_id, result.content, pause_type="quota")
+            storage.pause_seat(room_id, seat_id, result.content)
 
         # Parse [PASS] marker on successful responses
         if not result.is_error and consolidate_preface is None:
@@ -1005,7 +979,7 @@ class CouncilOrchestrator:
             result.is_pass = is_pass
             result.pass_note = pass_note
 
-        # Auto-detect any generated/referenced local images in the agent's reply!
+        # Auto-detect any generated/referenced local images in the member's reply!
         detected_images = (
             extract_local_image_paths(result.content, room)
             if not result.is_error
@@ -1016,8 +990,8 @@ class CouncilOrchestrator:
         total_usage = sum(usages[1:], usages[0]).as_dict() if usages else None
         saved = storage.add_message(
             room_id=room_id,
-            sender=agent_id,
-            sender_label=meta["name"],
+            sender=seat_id,
+            sender_label=seat["name"],
             content=result.pass_note if result.is_pass else result.content,
             via="cli",
             round_num=round_num,
@@ -1042,14 +1016,14 @@ class CouncilOrchestrator:
             },
         )
 
-        self._record_usage(room_id, agent_id, runs, message_id=saved["id"])
+        self._record_usage(room_id, seat, runs, message_id=saved["id"])
 
         if not result.is_error:
             newly_delivered = [m["id"] for m in valid_snapshot] + [saved["id"]]
             snapshot_max_id = max([0] + [m["id"] for m in valid_snapshot])
-            storage.save_agent_session(
+            storage.save_seat_session(
                 room_id,
-                agent_id,
+                seat_id,
                 result.session_id or existing_session_id,
                 last_seen_msg_id=snapshot_max_id,
                 delivered_ids=newly_delivered,
@@ -1057,14 +1031,14 @@ class CouncilOrchestrator:
             )
         elif existing_session_id and result.session_id == existing_session_id:
             # The failed turn is already in the ledger: without the new totals the next one would count it again.
-            storage.save_agent_session(room_id, agent_id, existing_session_id, usage_totals=result.session_totals)
+            storage.save_seat_session(room_id, seat_id, existing_session_id, usage_totals=result.session_totals)
 
         await self.broadcast({"type": "message_created", "room_id": room_id, "message": saved})
         await self.broadcast(
             {
                 "type": "agent_status",
                 "room_id": room_id,
-                "agent": agent_id,
+                "seat_id": seat_id,
                 "status": "error" if result.is_error else "done",
             }
         )
@@ -1073,10 +1047,10 @@ class CouncilOrchestrator:
             await self.broadcast({"type": "project_files_maybe_changed", "room_id": room_id})
         return result
 
-    async def _run_turn(self, room_id: str, agent_id: str, req: TurnRequest, title: str = "") -> TurnResult:
+    async def _run_turn(self, room_id: str, seat: dict[str, Any], req: TurnRequest, title: str = "") -> TurnResult:
         """Run one turn of a member, showing each step live. Cancelling the task also stops the member."""
-        provider = REGISTRY[agent_id]
-        title = title or provider.name
+        provider = REGISTRY[seat["app"]]
+        title = title or seat["name"]
         shown = None
         result: TurnResult | None = None
         async with aclosing(provider.stream(req)) as events:
@@ -1087,7 +1061,7 @@ class CouncilOrchestrator:
                         {
                             "type": "agent_status",
                             "room_id": room_id,
-                            "agent": agent_id,
+                            "seat_id": seat["id"],
                             "status": "thinking",
                             "phase": ev.status,
                             "detail": ev.detail,
@@ -1100,14 +1074,16 @@ class CouncilOrchestrator:
                     result = ev.result
         if result is None:
             raise RuntimeError(f"{provider.name}: stream ended without a result")
-        self._in_background(self.refresh_quotas(agent_id))
+        self._in_background(self.refresh_quotas(provider.id))
         return result
 
-    def _record_usage(self, room_id: str, agent_id: str, runs: list[TurnResult], message_id: int | None = None) -> None:
+    def _record_usage(
+        self, room_id: str, seat: dict[str, Any], runs: list[TurnResult], message_id: int | None = None
+    ) -> None:
         for run in runs:
             if run.usage:
                 storage.add_usage(
-                    room_id, agent_id, f"cli_{agent_id}", REGISTRY[agent_id].quota_group,
+                    room_id, seat["id"], seat["provider_id"], REGISTRY[seat["app"]].quota_group,
                     run.model_used, run.usage.as_dict(), run.duration_ms, message_id,
                 )
 

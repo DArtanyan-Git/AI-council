@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Council — Общий чат Antigravity, Claude и Codex</title>
+  <title>AI Council — совет равных участников</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -29,9 +29,11 @@
       <div class="sidebar-section agents-section">
         <div class="section-header">
           <span>Участники · Модель · Уровень</span>
-          <span class="hint-pill">CLI / MCP</span>
+          <span class="hint-pill" id="seatCount"></span>
         </div>
         <div class="agents-list" id="agentsList"></div>
+        <p class="same-model-note" id="sameModelNote" role="status"></p>
+        <button class="btn btn-secondary btn-sm btn-full" id="btnAddSeat">+ Добавить участника</button>
       </div>
 
       <div class="sidebar-footer">
@@ -53,7 +55,7 @@
             title="Нажмите, чтобы переименовать чат"
           />
           <div class="project-bar">
-            <button class="btn-project-pick" id="btnPickProject" title="Выбрать папку проекта для всех агентов">
+            <button class="btn-project-pick" id="btnPickProject" title="Выбрать папку проекта для всего совета">
               <span>📂</span>
               <span id="projectDirLabel">Выбрать папку проекта</span>
             </button>
@@ -63,17 +65,17 @@
         </div>
 
         <div class="topbar-right">
-          <button class="btn btn-access-full" id="btnToggleAccess" title="Переключить права агентов: Полный доступ (создание/правка файлов, чтение всего ПК, все инструменты) или Только чтение">
+          <button class="btn btn-access-full" id="btnToggleAccess" title="Переключить право записи: Полный доступ (создание/правка файлов, чтение всего ПК, все инструменты) или Только чтение">
             🔓 Полный доступ
           </button>
           <div class="segmented" title="Режим общения в чате">
             <button class="seg-btn active" data-input-mode="council" id="modeCouncil" title="Совет: Enter складывает реплики в буфер, @имя отвечает сразу, кнопка Раунд запускает всех вслепую">🎯 Совет</button>
-            <button class="seg-btn" data-input-mode="live" id="modeLive" title="Живой чат: Enter сразу отправляет и будит агентов">⚡ Живой чат</button>
+            <button class="seg-btn" data-input-mode="live" id="modeLive" title="Живой чат: Enter сразу отправляет и запускает ответы">⚡ Живой чат</button>
           </div>
           <button class="btn btn-success-soft" id="btnOpenHandoff" title="Открыть / скопировать итоговый документ COUNCIL_DECISION.md">
             ✅ Экспорт
           </button>
-          <button class="btn btn-danger hidden" id="btnCancelRound" title="Остановить текущих агентов">
+          <button class="btn btn-danger hidden" id="btnCancelRound" title="Остановить ответы">
             ⏹ Стоп
           </button>
           <button class="btn btn-ghost" id="btnClearRoom" title="Очистить чат и сбросить сессии">🗑</button>
@@ -88,9 +90,9 @@
           <div class="round-participants" id="roundParticipants"></div>
         </div>
         <div class="round-bar-right">
-          <button class="btn-handoff-cap" id="btnCycleHandoffs" title="Лимит автоматических передач слова между агентами по @имя (0 = выкл)">↪ Передачи: 2</button>
+          <button class="btn-handoff-cap" id="btnCycleHandoffs" title="Лимит автоматических передач слова между участниками по @имя (0 = выкл)">↪ Передачи: 2</button>
           <span class="round-hint" id="roundHint">Задайте первый вопрос — начнётся Раунд 1</span>
-          <button class="btn btn-next-round hidden" id="btnNextRoundGate" title="Дать сигнал всем агентам прочитать ответы коллег (и ваш комментарий, если написан) и перейти к следующему раунду">
+          <button class="btn btn-next-round hidden" id="btnNextRoundGate" title="Дать сигнал всему совету прочитать ответы коллег (и ваш комментарий, если написан) и перейти к следующему раунду">
             ▶ Запустить раунд
           </button>
         </div>
@@ -120,17 +122,11 @@
           <div class="mention-chips">
             <span class="chip-label">Вызвать:</span>
             <button class="chip chip-all" data-mention="@all ">@all</button>
-            <button class="chip" data-mention="@antigravity ">@antigravity</button>
-            <button class="chip" data-mention="@claude ">@claude</button>
-            <button class="chip" data-mention="@codex ">@codex</button>
+            <span id="mentionChips"></span>
           </div>
 
-          <div class="consolidate-control" title="Выбранный агент сведёт всю дискуссию в единую спецификацию/решение (с учётом текста в поле ввода как предисловия) и создаст файл в проекте">
-            <select id="consolidateAgentSelect" class="consolidate-select">
-              <option value="antigravity">🔵 Antigravity</option>
-              <option value="claude">🟠 Claude</option>
-              <option value="codex">🟢 Codex</option>
-            </select>
+          <div class="consolidate-control" title="Выбранный участник сведёт всю дискуссию в единую спецификацию/решение (с учётом текста в поле ввода как предисловия) и создаст файл в проекте">
+            <select id="consolidateSeatSelect" class="consolidate-select" aria-label="Кто сводит итог"></select>
             <button class="btn btn-consolidate btn-sm" id="btnConsolidateSpec">📋 Свести итог</button>
           </div>
 
@@ -159,10 +155,10 @@
           <textarea
             id="messageInput"
             rows="1"
-            placeholder="Напишите сообщение... (@claude — сразу, @all или Ctrl+Enter — запустить раунд всех)"
+            placeholder="Напишите сообщение... (@имя — сразу, @all или Ctrl+Enter — запустить раунд всех)"
           ></textarea>
 
-          <button class="btn btn-secondary btn-note-only" id="btnLaunchRoundNow" title="Запустить раунд для всех активных агентов (Ctrl+Enter)">
+          <button class="btn btn-secondary btn-note-only" id="btnLaunchRoundNow" title="Запустить раунд для всего совета (Ctrl+Enter)">
             ▶ Раунд
           </button>
 
@@ -205,7 +201,7 @@
       <div class="explorer-content" id="explorerContent">
         <div class="empty-explorer">
           <div class="empty-icon">📂</div>
-          <p>Выберите папку проекта — все три агента смогут одновременно читать её файлы своими родными инструментами.</p>
+          <p>Выберите папку проекта — участники смогут одновременно читать её файлы своими родными инструментами.</p>
           <button class="btn btn-secondary" id="btnPickProjectEmpty">Выбрать папку</button>
         </div>
       </div>
@@ -219,7 +215,7 @@
         <div>
           <h2>🔌 Подключение Antigravity, Claude Desktop и Codex</h2>
           <p class="modal-subtitle">
-            Каждый агент работает в своей родной среде (свои инструменты, память о вас и кэш сессии).
+            Каждый участник работает в своей родной среде (свои инструменты, память о вас и кэш сессии).
             Выберите <strong>CLI</strong> (автозапуск раундов) или <strong>MCP</strong> (подключение открытого десктопного приложения).
           </p>
         </div>
@@ -247,11 +243,7 @@
       <div class="modal-body">
         <div class="verdict-synth-bar">
           <span class="verdict-label">🧠 Собрать сухой ИИ-вердикт (и сжать длинный контекст):</span>
-          <div class="verdict-btns">
-            <button class="btn btn-secondary btn-sm" data-synth-verdict="antigravity">🔵 Antigravity</button>
-            <button class="btn btn-secondary btn-sm" data-synth-verdict="claude">🟠 Claude</button>
-            <button class="btn btn-secondary btn-sm" data-synth-verdict="codex">🟢 Codex</button>
-          </div>
+          <div class="verdict-btns" id="verdictSeats"></div>
         </div>
         <textarea id="handoffTextarea" class="handoff-textarea" rows="16"></textarea>
         <div class="handoff-actions">

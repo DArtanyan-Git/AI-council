@@ -31,9 +31,10 @@
 
 ## Ветка v2-dev
 
-Здесь идёт разработка AI Council 2.0 по [SPEC.md](SPEC.md); состояние этапа — в [docs/P0_VERIFICATION.md](docs/P0_VERIFICATION.md).
+Здесь идёт разработка AI Council 2.0 по [SPEC.md](SPEC.md); состояние этапов — в [docs/P0_VERIFICATION.md](docs/P0_VERIFICATION.md) и [docs/P1_VERIFICATION.md](docs/P1_VERIFICATION.md).
 
 - Данные хранятся в системном каталоге (`%APPDATA%\AI Council` в Windows). При первом запуске база v1 копируется туда, папка `data/` не меняется.
-- Комнаты открываются в режиме «Только чтение»; полный доступ включается вручную.
+- В комнате от 2 до 5 участников с любыми именами, в том числе несколько на одном CLI. Обращение повторяет имя: `@Нокс`.
+- Комнаты открываются в режиме «Только чтение»; запись включается вручную и только для одного выбранного участника.
 - Вернуться на v1: `git switch legacy-v1`.
 - Тесты: `python -m venv .venv`, `.venv\Scripts\python -m pip install -e . pytest httpx`, `.venv\Scripts\python -m pytest`.

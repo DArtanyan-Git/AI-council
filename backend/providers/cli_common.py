@@ -155,6 +155,7 @@ class CliParser:
 
 class CliProvider(BaseProvider):
     login_args: list[str]
+    default_model = ""  # used when no model is chosen; empty while unknown
 
     def __init__(self) -> None:
         self.models = self.static_models

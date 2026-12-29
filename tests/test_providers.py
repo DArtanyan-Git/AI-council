@@ -224,6 +224,8 @@ def council(isolated_dirs):
         sent.append(payload)
 
     room = storage.create_room(title="t")
+    with storage.get_conn() as c:  # readable ids: here every member sits on its own CLI
+        c.execute("UPDATE room_seats SET id = substr(provider_id, 5) WHERE room_id = ?", (room["id"],))
     storage.add_message(room["id"], "user", "Вы", "Вопрос", round_num=1)
     return room["id"], broadcast, sent
 
@@ -231,6 +233,11 @@ def council(isolated_dirs):
 def ledger() -> list[dict]:
     with storage.get_conn() as c:
         return [dict(r) for r in c.execute("SELECT * FROM usage_ledger ORDER BY id")]
+
+
+def only(room_id: str, seat_id: str) -> None:
+    for seat in storage.get_room(room_id)["seats"]:
+        storage.update_seat(room_id, seat["id"], enabled=seat["id"] == seat_id)
 
 
 async def play_round(orchestrator, room_id: str) -> None:
@@ -262,7 +269,7 @@ def test_round_of_three(council, fake_cli):
 
 def test_second_round_books_only_its_share(council, fake_cli):
     room_id, broadcast, _ = council
-    storage.update_room(room_id, active_agents=["codex"])
+    only(room_id, "codex")
     orchestrator = agents.CouncilOrchestrator(broadcast)
 
     async def two_rounds():
@@ -280,7 +287,7 @@ def test_second_round_books_only_its_share(council, fake_cli):
 
 def test_stop_kills_the_cli_and_its_commands(council, fake_cli, monkeypatch, tmp_path):
     room_id, broadcast, _ = council
-    storage.update_room(room_id, active_agents=["codex"])
+    only(room_id, "codex")
     ticks = tmp_path / "ticks"
     fake_cli("codex", lines=CODEX[:1], sleep=60, child=str(ticks))
     procs = []

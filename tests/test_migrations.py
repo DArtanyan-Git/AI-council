@@ -63,7 +63,8 @@ def test_nothing_is_lost_and_v1_is_untouched(legacy):
 
 def test_v2_shape(legacy):
     migrations.migrate_legacy()
-    assert query("SELECT id FROM providers ORDER BY id") == [("cli_antigravity",), ("cli_claude",), ("cli_codex",)]
+    assert query("SELECT id FROM providers ORDER BY id") == [
+        (f"{kind}_{app}",) for kind in ("cli", "mcp") for app in ("antigravity", "claude", "codex")]
     assert query("SELECT model, effort FROM room_seats WHERE room_id='r1' AND id='claude'") == [("opus", "high")]
     assert query("SELECT provider_session_id FROM seat_sessions") == [("s-1",)]
     assert query("SELECT DISTINCT access_mode FROM rooms") == [("readonly",)]
@@ -83,11 +84,12 @@ def test_app_runs_on_migrated_db_and_restart_keeps_user_choices(legacy):
     storage.init_db()
     assert len(storage.list_rooms()) == 2
     assert storage.create_room("Новая")["access_mode"] == "readonly"  # v1 column default was 'full'
-    storage.update_room("r1", access_mode="full", agent_configs={"claude": {"model": "sonnet", "effort": "low"}})
+    storage.update_room("r1", access_mode="full")
+    storage.update_seat("r1", "claude", name="Эхо", model="sonnet", effort="low", is_executor=True)
     message = storage.add_message("r1", "user", "Вы", "проверка индекса")
     storage.init_db()  # restart
     assert storage.get_room("r1")["access_mode"] == "full"
-    assert query("SELECT model FROM room_seats WHERE room_id='r1' AND id='claude'") == [("sonnet",)]
+    assert query("SELECT name, model, is_executor FROM room_seats WHERE room_id='r1' AND id='claude'") == [("Эхо", "sonnet", 1)]
     assert query("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'индекса'") == [(message["id"],)]
     storage.clear_room_messages("r1")
     assert query("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'индекса'") == []
@@ -134,3 +136,42 @@ def test_fresh_install_and_newer_schema(isolated_dirs):
         c.execute("INSERT INTO schema_migrations VALUES (99, ?)", (NOW,))
     with pytest.raises(migrations.MigrationError):
         storage.init_db()
+
+
+def test_v1_agents_become_seats_once(isolated_dirs, monkeypatch):
+    """A room used before seats existed keeps its models, pauses, MCP mode and sessions; later choices are not overwritten."""
+    monkeypatch.setattr(migrations, "MIGRATIONS", {n: m for n, m in migrations.MIGRATIONS.items() if n < 4})
+    with closing(sqlite3.connect(config.db_path())) as c:
+        storage.create_base_schema(c)
+        migrations.apply_migrations(c)
+        c.execute(
+            "INSERT INTO rooms (id, title, active_agents, agent_modes, agent_configs, paused_agents, summary_agent, created_at, updated_at)"
+            " VALUES ('r', 'r', ?, ?, ?, ?, 'codex', ?, ?)",
+            (json.dumps(["claude", "codex"]), json.dumps({"antigravity": "cli", "claude": "mcp", "codex": "cli"}),
+             json.dumps({"claude": {"model": "opus", "effort": ""}}), json.dumps({"codex": {"reason": "лимит до 18:00"}}), NOW, NOW),
+        )
+        c.execute("INSERT INTO agent_sessions VALUES ('r', 'codex', 's-9', 7, ?, '[5, 7]', ?)", (NOW, '{"input": 10}'))
+        c.execute("INSERT INTO messages (room_id, sender, sender_label, content, meta_json, created_at)"
+                  " VALUES ('r', 'codex', 'Codex', 'ок', '{\"is_pass\": true}', ?)", (NOW,))
+        c.commit()
+    monkeypatch.undo()
+    monkeypatch.setenv("AI_COUNCIL_DATA_DIR", str(isolated_dirs))
+
+    storage.init_db()
+    room = storage.get_room("r")
+    assert [(s["name"], s["mention_handle"], s["provider_id"], s["model"], s["effort"], s["enabled"], s["paused_reason"])
+            for s in room["seats"]] == [
+        ("Antigravity", "@Antigravity", "cli_antigravity", "", "high", False, ""),
+        ("Claude", "@Claude", "mcp_claude", "opus", "", True, ""),
+        ("Codex", "@Codex", "cli_codex", "", "medium", True, "лимит до 18:00"),
+    ]
+    assert room["summary_seat_id"] == "codex" and not any(s["is_executor"] for s in room["seats"])
+    session = storage.get_seat_session("r", "codex")
+    assert (session["session_id"], session["last_seen_msg_id"], session["delivered_ids"], session["usage_totals"]) == (
+        "s-9", 7, [5, 7], {"input": 10})
+    assert query("SELECT sender_type, seat_id, is_pass FROM messages") == [("seat", "codex", 1)]
+
+    storage.remove_seat("r", "antigravity")
+    storage.resume_seat("r", "codex")
+    storage.init_db()  # restart
+    assert [(s["id"], s["paused_reason"]) for s in storage.get_room("r")["seats"]] == [("claude", ""), ("codex", "")]

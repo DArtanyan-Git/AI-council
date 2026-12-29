@@ -1,25 +1,25 @@
 /* AI Council Frontend — Council/Live Modes, Smart @Addressing, PASS Badges, Quota Auto-Pause, Agent Handoffs, AI Verdict & Voice Input */
 
-const AGENTS_META = {
-  antigravity: { id: "antigravity", name: "Antigravity", short: "AG", color: "#60a5fa" },
-  claude: { id: "claude", name: "Claude", short: "CL", color: "#f59e0b" },
-  codex: { id: "codex", name: "Codex", short: "CX", color: "#10b981" },
-  user: { id: "user", name: "Вы", short: "Я", color: "#818cf8" },
-  system: { id: "system", name: "AI Council", short: "⚡", color: "#94a3b8" },
+const AUTHORS = {
+  user: { name: "Вы", short: "Я", color: "#818cf8" },
+  system: { name: "AI Council", short: "⚡", color: "#94a3b8" },
 };
+const MAX_SEATS = 5;
+const MIN_SEATS = 2;
 
 const state = {
   rooms: [],
   recentProjects: [],
   activeRoomId: "",
   room: null,
-  roundSummary: { round: 0, status: "idle", active_agents: [], paused_agents: {}, responded: [], pending: [], all_responded: false },
+  roundSummary: { round: 0, status: "idle", active: [], responded: [], pending: [], all_responded: false },
   sessions: {},
   messages: [],
   busy: false,
   projectTree: null,
   agentStatus: { cli: {}, quotas: {}, quota_groups: {}, mcp_presence: {}, mcp_setup: { apps: {} } },
-  thinkingAgents: {},
+  thinkingSeats: {},
+  renaming: false,
   pendingAttachments: [],
   lightboxPath: "",
   previewFilePath: "",
@@ -51,6 +51,37 @@ async function api(method, path, body = null) {
     throw new Error(data.detail || data.error || `HTTP ${res.status}`);
   }
   return data;
+}
+
+const allSeats = () => state.room?.seats || [];
+const seatById = (id) => allSeats().find((s) => s.id === id);
+const seatNames = (ids) => (ids || []).map((id) => seatById(id)?.name).filter(Boolean).join(", ");
+const appName = (app) => state.agentStatus.cli?.[app]?.name || app;
+
+/** Name, letters and colour of whoever wrote the message. A member who has left keeps the name, in grey. */
+function authorOf(msg) {
+  if (AUTHORS[msg.sender]) return AUTHORS[msg.sender];
+  const seat = seatById(msg.sender);
+  const name = seat?.name || msg.sender_label;
+  return { name, short: name.slice(0, 2), color: seat?.color || "#94a3b8" };
+}
+
+/** Change a member. On a refusal the panel is redrawn, so it never shows what was not saved. */
+async function patchSeat(seatId, changes, done = "") {
+  try {
+    await api("PATCH", `/api/rooms/${state.activeRoomId}/seats/${seatId}`, changes);
+    if (done) showToast(done);
+    return true;
+  } catch (err) {
+    showToast(err.message, 5000);
+    renderAgentsSidebar();
+    return false;
+  }
+}
+
+async function resumeSeat(seatId) {
+  await api("POST", `/api/rooms/${state.activeRoomId}/seats/${seatId}/resume`);
+  showToast(`▶ ${seatById(seatId)?.name}: снова в совете`);
 }
 
 let toastTimer = null;
@@ -217,30 +248,29 @@ function connectWs() {
       renderAgentsSidebar();
       updateComposerLabels();
     } else if (data.type === "agent_status" && data.room_id === state.activeRoomId) {
-      const before = Object.keys(state.thinkingAgents).join();
+      const before = Object.keys(state.thinkingSeats).join();
       if (data.status === "thinking") {
-        state.thinkingAgents[data.agent] = data.label || `${data.agent} думает...`;
-      } else if (data.agent === "all") {
-        state.thinkingAgents = {};
+        state.thinkingSeats[data.seat_id] = data.label;
+      } else if (data.seat_id === "all") {
+        state.thinkingSeats = {};
       } else {
-        delete state.thinkingAgents[data.agent];
+        delete state.thinkingSeats[data.seat_id];
       }
       updateThinkingUI();
       // Steps arrive several times a second: a full redraw would close a list the user has just opened.
-      if (Object.keys(state.thinkingAgents).join() !== before) {
+      if (Object.keys(state.thinkingSeats).join() !== before) {
         renderRoundBar();
         renderAgentsSidebar();
       }
     } else if (data.type === "room_idle" && data.room_id === state.activeRoomId) {
       state.busy = false;
-      state.thinkingAgents = {};
+      state.thinkingSeats = {};
       updateBusyUI();
       updateThinkingUI();
       renderRoundBar();
       renderAgentsSidebar();
     } else if (data.type === "mcp_waiting" && data.room_id === state.activeRoomId) {
-      const names = (data.agents || []).map((a) => AGENTS_META[a]?.name || a).join(", ");
-      showToast(`📡 Раунд ${data.round || ""}: ждём ответы по MCP от ${names}`);
+      showToast(`📡 Раунд ${data.round || ""}: ждём ответы по MCP: ${seatNames(data.seats)}`);
     } else if (data.type === "quotas") {
       state.agentStatus.quotas = data.quotas || {};
       renderAgentsSidebar();
@@ -252,6 +282,8 @@ function connectWs() {
         const oldDir = state.room?.project_dir;
         state.room = data.room;
         if (data.round_summary) state.roundSummary = data.round_summary;
+        if (data.sessions) state.sessions = data.sessions;
+        applySeatNames();
         renderRoomHeader();
         renderRoundBar();
         renderAgentsSidebar();
@@ -311,6 +343,8 @@ async function refreshAgentsStatus() {
 async function refreshAgentsLive() {
   try {
     state.agentStatus = await api("POST", "/api/agents/refresh");
+    // The default model of a CLI is known only now, and "same model" depends on it
+    if (state.room) state.room = (await api("GET", `/api/rooms/${state.room.id}`)).room;
     renderAgentsSidebar();
   } catch (err) {
     showToast(`Не удалось обновить модели и лимиты: ${err.message}`);
@@ -322,10 +356,10 @@ async function openRoom(roomId) {
   const data = await api("GET", `/api/rooms/${roomId}`);
   state.room = data.room;
   state.messages = data.messages || [];
-  state.roundSummary = data.round_summary || { round: 0, status: "idle", active_agents: [], paused_agents: {}, responded: [], pending: [] };
+  state.roundSummary = data.round_summary;
   state.sessions = data.sessions || {};
   state.busy = Boolean(data.busy);
-  state.thinkingAgents = {};
+  state.thinkingSeats = {};
   renderRoomsList();
   renderRoomHeader();
   renderRoundBar();
@@ -384,7 +418,7 @@ function renderRoomHeader() {
   $("roomTitleInput").value = state.room.title || "Общий совет";
   const dir = state.room.project_dir || "";
   $("projectDirLabel").textContent = dir ? dir.split(/[\\/]/).filter(Boolean).pop() || dir : "Выбрать папку проекта";
-  $("btnPickProject").title = dir || "Выбрать папку проекта для всех агентов";
+  $("btnPickProject").title = dir || "Выбрать папку проекта для всего совета";
 
   const imode = state.room.input_mode || "council";
   $("modeCouncil").classList.toggle("active", imode === "council");
@@ -394,20 +428,38 @@ function renderRoomHeader() {
   $("btnCycleHandoffs").textContent = maxH > 0 ? `↪ Передачи: ${maxH}` : "↪ Передачи: выкл";
 
   const isFull = state.room.access_mode === "full";
+  const writer = allSeats().find((s) => s.is_executor);
   const accessBtn = $("btnToggleAccess");
-  accessBtn.textContent = isFull ? "🔓 Полный доступ" : "🔒 Только чтение";
+  accessBtn.textContent = !isFull ? "🔒 Только чтение" : writer ? `🔓 Пишет: ${writer.name}` : "🔓 Выберите, кто пишет";
   accessBtn.classList.toggle("btn-access-full", isFull);
   accessBtn.classList.toggle("btn-access-readonly", !isFull);
 
-  $("consolidateAgentSelect").value = state.room.summary_agent || "antigravity";
+  renderSeatPickers();
   renderExtraDirs();
+}
+
+/** Everything that offers a choice of members: mentions, summing up, the verdict. */
+function renderSeatPickers() {
+  $("mentionChips").innerHTML = allSeats()
+    .filter((s) => s.enabled)
+    .map((s) => `<button class="chip" data-mention="${escapeHtml(s.mention_handle)} ">${escapeHtml(s.mention_handle)}</button>`)
+    .join("");
+  $("consolidateSeatSelect").innerHTML = allSeats()
+    .map((s) => `<option value="${s.id}" ${s.id === state.room.summary_seat_id ? "selected" : ""}>${escapeHtml(s.name)}</option>`)
+    .join("");
+  // Not while a verdict is being written: its button shows the progress
+  if (!document.querySelector("[data-synth-verdict]:disabled")) {
+    $("verdictSeats").innerHTML = allSeats()
+      .map((s) => `<button class="btn btn-secondary btn-sm" data-synth-verdict="${s.id}"><span class="agent-dot" style="background:${escapeHtml(s.color)}"></span> ${escapeHtml(s.name)}</button>`)
+      .join("");
+  }
 }
 
 function renderExtraDirs() {
   const list = $("extraDirsList");
   const dirs = state.room?.extra_dirs || [];
   if (!dirs.length) {
-    list.innerHTML = `<div style="font-size:11px;color:var(--text-2)">Нет (агенты всё равно могут читать любые пути на ПК по запросу)</div>`;
+    list.innerHTML = `<div style="font-size:11px;color:var(--text-2)">Нет (участники всё равно могут читать любые пути на ПК по запросу)</div>`;
     return;
   }
   list.innerHTML = "";
@@ -429,22 +481,16 @@ function renderRoundBar() {
   const bar = $("roundBar");
   const curRound = Number(state.roundSummary.round || state.room.current_round || 0);
   const status = state.roundSummary.status || state.room.round_status || "idle";
-  const activeAll = state.room.active_agents || [];
-  const paused = state.room.paused_agents || {};
   const responded = new Set(state.roundSummary.responded || []);
-  const modes = state.room.agent_modes || {};
 
   $("roundBadge").textContent = curRound > 0 ? `Раунд ${curRound}` : "Старт";
 
   const pWrap = $("roundParticipants");
   pWrap.innerHTML = "";
-  for (const aid of activeAll) {
-    const meta = AGENTS_META[aid];
-    if (!meta) continue;
-    const isPaused = Boolean(paused[aid]);
-    const isThinking = Boolean(state.thinkingAgents[aid]);
-    const isDone = curRound > 0 && responded.has(aid);
-    const isMcp = (modes[aid] || "cli") === "mcp";
+  for (const seat of allSeats().filter((s) => s.enabled)) {
+    const isPaused = Boolean(seat.paused_reason);
+    const isThinking = Boolean(state.thinkingSeats[seat.id]);
+    const isDone = curRound > 0 && responded.has(seat.id);
     let icon = "○";
     let cls = "";
     if (isPaused) {
@@ -456,13 +502,13 @@ function renderRoundBar() {
     } else if (isDone) {
       icon = "✅";
       cls = "done";
-    } else if (curRound > 0 && isMcp) {
+    } else if (curRound > 0 && seat.transport === "mcp") {
       icon = "📡";
     }
     const chip = document.createElement("span");
     chip.className = `round-chip ${cls}`;
-    chip.title = isPaused ? `На паузе: ${paused[aid].reason || "лимит"}` : "";
-    chip.innerHTML = `<span class="agent-dot" style="background:${meta.color}"></span>${meta.name} ${icon}`;
+    chip.title = isPaused ? `На паузе: ${seat.paused_reason}` : "";
+    chip.innerHTML = `<span class="agent-dot" style="background:${escapeHtml(seat.color)}"></span>${escapeHtml(seat.name)} ${icon}`;
     pWrap.appendChild(chip);
   }
 
@@ -476,7 +522,7 @@ function renderRoundBar() {
     nextBtn.classList.remove("hidden");
   } else if (state.busy) {
     bar.classList.remove("gate-ready");
-    hint.textContent = `Идёт Раунд ${curRound} — агенты формулируют ответы...`;
+    hint.textContent = `Идёт Раунд ${curRound} — совет формулирует ответы...`;
     nextBtn.classList.add("hidden");
   } else if (state.roundSummary.all_responded || status === "waiting_gate") {
     bar.classList.add("gate-ready");
@@ -485,7 +531,7 @@ function renderRoundBar() {
     nextBtn.classList.remove("hidden");
   } else {
     bar.classList.remove("gate-ready");
-    const pendingNames = (state.roundSummary.pending || []).map((a) => AGENTS_META[a]?.name || a).join(", ");
+    const pendingNames = seatNames(state.roundSummary.pending);
     hint.textContent = pendingNames ? `Ждём в Раунде ${curRound}: ${pendingNames}` : `Раунд ${curRound}`;
     nextBtn.textContent = `▶ Раунд ${curRound + 1}`;
     nextBtn.classList.remove("hidden");
@@ -493,13 +539,14 @@ function renderRoundBar() {
 }
 
 function detectClientAddressing(text) {
-  const low = (text || "").toLowerCase();
-  if (/@all|@все|@совет/.test(low)) return { kind: "all", label: "всем" };
-  const found = [];
-  if (/@antigravity|@agy|@антигравити/.test(low)) found.push("Antigravity");
-  if (/@claude|@клод/.test(low)) found.push("Claude");
-  if (/@codex|@chatgpt|@кодекс|@гпт/.test(low)) found.push("Codex");
-  if (found.length) return { kind: "mentions", label: found.join(" + ") };
+  // The same rule as on the server: a whole handle, not a part of a word or of an address
+  const handles = allSeats().map((s) => s.mention_handle.slice(1)).sort((a, b) => b.length - a.length);
+  const options = ["all", "все", "совет", ...handles].map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const found = [...(text || "").normalize("NFC").matchAll(new RegExp(`(?:^|[^\\p{L}\\p{N}_.])@(${options.join("|")})(?![\\p{L}\\p{N}_])`, "giu"))]
+    .map((m) => m[1].toLowerCase());
+  if (found.some((h) => ["all", "все", "совет"].includes(h))) return { kind: "all", label: "всем" };
+  const called = allSeats().filter((s) => found.includes(s.mention_handle.slice(1).toLowerCase()));
+  if (called.length) return { kind: "mentions", label: called.map((s) => s.name).join(" + ") };
   return { kind: "none", label: "" };
 }
 
@@ -523,8 +570,8 @@ function updateComposerLabels() {
 
   $("messageInput").placeholder =
     imode === "live"
-      ? "Режим Живой чат: Enter сразу запускает ответ агентов (@имя — точечно, Shift+Enter — перенос)"
-      : "Режим Совет: Enter тихо добавит в буфер · @claude — сразу ответит · @all или Ctrl+Enter — Раунд всех";
+      ? "Режим Живой чат: Enter сразу запускает ответы (@имя — точечно, Shift+Enter — перенос)"
+      : "Режим Совет: Enter тихо добавит в буфер · @имя — сразу ответит · @all или Ctrl+Enter — Раунд всех";
 }
 
 const fmtTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
@@ -563,207 +610,163 @@ function toolsBadge(tools) {
   return `<span class="msg-badge" title="${escapeHtml(title)}">🔧 ${tools.length}</span>`;
 }
 
+/** What the member is doing now, in a few words. */
+function seatStatus(seat) {
+  if (seat.paused_reason) return { text: "⏸ На паузе (лимит)", cls: "paused", title: seat.paused_reason };
+  if (state.thinkingSeats[seat.id]) return { text: "● Думает...", cls: "thinking", title: "" };
+  if (seat.transport === "mcp") {
+    if (state.agentStatus.mcp_presence?.[seat.app]?.connected) return { text: "🟢 MCP активен", cls: "ok", title: "" };
+    return { text: state.agentStatus.mcp_setup?.apps?.[seat.app]?.installed ? "MCP готов" : "Настрой MCP", cls: "", title: "" };
+  }
+  if (state.sessions?.[seat.id]?.session_id) return { text: "⚡ Сессия в кэше", cls: "ok", title: "Сессия сохранена в кэше" };
+  return state.agentStatus.cli?.[seat.app]?.cli_available ? { text: "CLI готов", cls: "ok", title: "" } : { text: "CLI не найден", cls: "", title: "" };
+}
+
+const optionsHtml = (items, current) =>
+  items.map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === current ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
+
+function seatCardHtml(seat) {
+  const cli = state.agentStatus.cli || {};
+  const name = escapeHtml(seat.name);
+  const models = [...(cli[seat.app]?.models || [{ value: "", label: "По умолчанию" }])];
+  if (seat.model && !models.some((o) => o.value === seat.model)) models.push({ value: seat.model, label: seat.model });
+  models.push({ value: "__custom__", label: "✏️ Своя модель..." });
+  const efforts = cli[seat.app]?.efforts || [{ value: "", label: "По умолчанию" }];
+  const apps = Object.keys(cli).length ? Object.keys(cli) : [seat.app];
+  const providers = [
+    ...apps.map((app) => ({ value: `cli_${app}`, label: `${appName(app)}: CLI` })),
+    ...apps.map((app) => ({ value: `mcp_${app}`, label: `${appName(app)}: приложение (MCP)` })),
+  ];
+  const status = seatStatus(seat);
+  const hasSession = Boolean(state.sessions?.[seat.id]?.session_id);
+  const canWrite = seat.transport === "cli";
+  const action = seat.paused_reason
+    ? `<button class="agent-mini-action" data-act="resume" title="Снять с паузы и вернуть в совет">▶ Вернуть</button>`
+    : canWrite
+      ? `<button class="agent-mini-action" data-act="login" title="Открыть окно входа в ${escapeHtml(appName(seat.app))}">🔑</button>`
+      : `<button class="agent-mini-action" data-act="ping" title="Скопировать приглашение для приложения">📋</button>`;
+  return `
+    <div class="agent-card-top">
+      <div class="agent-identity">
+        <input type="checkbox" ${seat.enabled ? "checked" : ""} data-act="toggle" aria-label="${name}: участвует в раундах" title="Участвует в раундах" />
+        <span class="agent-dot" style="background:${escapeHtml(seat.color)}"></span>
+        <button class="agent-name" data-act="rename" title="Переименовать">${name}</button>
+      </div>
+      <div class="agent-bottom-actions">
+        ${canWrite ? `<button class="agent-mini-action ${seat.is_executor ? "writer" : ""}" data-act="writer" aria-pressed="${seat.is_executor}" title="Право записи в папку проекта. Есть только у одного участника и действует, когда запись включена сверху">✍️${seat.is_executor ? " Пишет" : ""}</button>` : ""}
+        <button class="agent-mini-action" data-act="remove" ${allSeats().length <= MIN_SEATS ? "disabled" : ""} aria-label="${name}: убрать из совета" title="Убрать из совета">✕</button>
+      </div>
+    </div>
+    <select class="agent-select agent-provider" data-act="provider" title="Через что отвечает участник">${optionsHtml(providers, seat.provider_id)}</select>
+    <div class="agent-config-row">
+      <select class="agent-select" data-act="model" title="Модель">${optionsHtml(models, seat.model)}</select>
+      <select class="agent-select" data-act="effort" title="Уровень рассуждения (effort)">${optionsHtml(efforts, seat.effort)}</select>
+    </div>
+    ${canWrite ? quotaHtml(seat.app) : ""}
+    <div class="agent-card-bottom">
+      <span class="agent-status-pill ${status.cls}" title="${escapeHtml(status.title)}">${status.text}</span>
+      <div class="agent-bottom-actions">
+        ${hasSession ? `<button class="agent-mini-action" data-act="reset" title="Сбросить сохранённую сессию">↺</button>` : ""}
+        ${action}
+      </div>
+    </div>`;
+}
+
 function renderAgentsSidebar() {
+  if (!state.room || state.renaming) return; // a redraw would take the half-typed name away
   const container = $("agentsList");
-  if (!state.room) return;
-  const activeAgents = new Set(state.room.active_agents || []);
-  const pausedAgents = state.room.paused_agents || {};
-  const modes = state.room.agent_modes || {};
-  const configs = state.room.agent_configs || {};
-  const cliInfo = state.agentStatus.cli || {};
-  const presence = state.agentStatus.mcp_presence || {};
-  const setupApps = state.agentStatus.mcp_setup?.apps || {};
-
   container.innerHTML = "";
-  for (const aid of ["antigravity", "claude", "codex"]) {
-    const meta = AGENTS_META[aid];
-    const enabled = activeAgents.has(aid);
-    const pauseInfo = pausedAgents[aid] || null;
-    const mode = modes[aid] || "cli";
-    const cfg = configs[aid] || { model: "", effort: "" };
-    const cliMeta = cliInfo[aid] || {};
-    const cliOk = Boolean(cliMeta.cli_available);
-    const mcpAlive = Boolean(presence[aid]?.connected);
-    const mcpInstalled = Boolean(setupApps[aid]?.installed);
-    const isThinking = Boolean(state.thinkingAgents[aid]);
-    const hasSession = Boolean(state.sessions?.[aid]?.session_id);
-
-    const modelOptions = [...(cliMeta.models || [{ value: "", label: "По умолчанию" }])];
-    if (cfg.model && !modelOptions.some((o) => o.value === cfg.model)) {
-      modelOptions.push({ value: cfg.model, label: cfg.model });
-    }
-    modelOptions.push({ value: "__custom__", label: "✏️ Своя модель..." });
-
-    const effortOptions = cliMeta.efforts || [
-      { value: "", label: "По умолчанию" },
-      { value: "low", label: "Low" },
-      { value: "medium", label: "Medium" },
-      { value: "high", label: "High" },
-      { value: "xhigh", label: "xHigh" },
-    ];
-
-    let statusText = "";
-    let statusClass = "";
-    if (pauseInfo) {
-      statusText = "⏸ На паузе (лимит)";
-      statusClass = "paused";
-    } else if (isThinking) {
-      statusText = "● Думает...";
-      statusClass = "thinking";
-    } else if (mode === "mcp") {
-      statusText = mcpAlive ? "🟢 MCP активен" : mcpInstalled ? "MCP готов" : "Настрой MCP";
-      statusClass = mcpAlive ? "ok" : "";
-    } else if (hasSession) {
-      statusText = "⚡ Сессия в кэше";
-      statusClass = "ok";
-    } else {
-      statusText = cliOk ? "CLI готов" : "CLI не найден";
-      statusClass = cliOk ? "ok" : "";
-    }
-
+  for (const seat of allSeats()) {
     const card = document.createElement("div");
-    card.className = `agent-card ${enabled ? "" : "disabled"} ${pauseInfo ? "paused" : ""}`;
-    card.innerHTML = `
-      <div class="agent-card-top">
-        <label class="agent-identity">
-          <input type="checkbox" ${enabled ? "checked" : ""} data-toggle-agent="${aid}" />
-          <span class="agent-dot" style="background:${meta.color}"></span>
-          <span class="agent-name">${meta.name}</span>
-        </label>
-        <div class="mode-mini">
-          <button class="${mode === "cli" ? "active" : ""}" data-agent-mode="${aid}:cli" title="Автовызов локального CLI с кэшем сессии">CLI</button>
-          <button class="${mode === "mcp" ? "active" : ""}" data-agent-mode="${aid}:mcp" title="Ответ из открытого десктопного приложения по MCP">MCP</button>
-        </div>
-      </div>
-
-      <div class="agent-config-row">
-        <select class="agent-select" data-model-select="${aid}" title="Модель для ${meta.name} в этом чате">
-          ${modelOptions
-            .map(
-              (o) =>
-                `<option value="${escapeHtml(o.value)}" ${cfg.model === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`
-            )
-            .join("")}
-        </select>
-        <select class="agent-select" data-effort-select="${aid}" title="Уровень рассуждения (effort) для ${meta.name}">
-          ${effortOptions
-            .map(
-              (o) =>
-                `<option value="${escapeHtml(o.value)}" ${cfg.effort === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`
-            )
-            .join("")}
-        </select>
-      </div>
-      ${mode === "cli" ? quotaHtml(aid) : ""}
-
-      <div class="agent-card-bottom">
-        <span class="agent-status-pill ${statusClass}" title="${escapeHtml(pauseInfo ? pauseInfo.reason || "Авто-пауза из-за лимита" : hasSession ? "Сессия сохранена в кэше" : "")}">${statusText}</span>
-        <div class="agent-bottom-actions">
-          ${pauseInfo ? `<button class="agent-mini-action" data-resume-agent="${aid}" title="Снять с паузы и вернуть в совет">▶ Вернуть</button>` : ""}
-          ${hasSession ? `<button class="agent-mini-action" data-reset-session="${aid}" title="Сбросить сохранённую сессию">↺</button>` : ""}
-          ${
-            !pauseInfo
-              ? mode === "cli"
-                ? `<button class="agent-mini-action" data-login-agent="${aid}" title="Открыть окно авторизации CLI">🔑</button>`
-                : `<button class="agent-mini-action" data-ping-mcp="${aid}" title="Скопировать приглашение для десктопного приложения">📋</button>`
-              : ""
-          }
-        </div>
-      </div>
-    `;
+    card.className = `agent-card ${seat.enabled ? "" : "disabled"} ${seat.paused_reason ? "paused" : ""}`;
+    card.dataset.seat = seat.id;
+    card.innerHTML = seatCardHtml(seat);
     container.appendChild(card);
   }
+  $("seatCount").textContent = `${allSeats().length} из ${MAX_SEATS}`;
+  $("btnAddSeat").disabled = allSeats().length >= MAX_SEATS;
+  $("sameModelNote").textContent = (state.room.same_model_groups || [])
+    .map((ids) => `${ids.length === 2 ? "У двух участников" : "У нескольких участников"} одна модель, их ошибки могут совпадать: ${seatNames(ids)}.`)
+    .join(" ");
+}
 
-  // Bind controls
-  container.querySelectorAll("[data-toggle-agent]").forEach((cb) => {
-    cb.addEventListener("change", async (e) => {
-      const aid = e.target.getAttribute("data-toggle-agent");
-      const next = new Set(state.room.active_agents || []);
-      if (e.target.checked) next.add(aid);
-      else next.delete(aid);
-      await api("PATCH", `/api/rooms/${state.activeRoomId}`, { active_agents: Array.from(next) });
-    });
+function startRename(seat, button) {
+  const input = document.createElement("input");
+  input.className = "agent-name-input";
+  input.value = seat.name;
+  input.maxLength = 18;
+  input.setAttribute("aria-label", "Имя участника");
+  button.replaceWith(input);
+  state.renaming = true;
+  input.focus();
+  input.select();
+  const finish = async (save) => {
+    if (!state.renaming) return;
+    state.renaming = false;
+    if (save && input.value.trim() !== seat.name) await patchSeat(seat.id, { name: input.value });
+    renderAgentsSidebar();
+  };
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
   });
+  input.addEventListener("blur", () => finish(true));
+}
 
-  container.querySelectorAll("[data-agent-mode]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const [aid, mode] = btn.getAttribute("data-agent-mode").split(":");
-      const nextModes = { ...(state.room.agent_modes || {}), [aid]: mode };
-      await api("PATCH", `/api/rooms/${state.activeRoomId}`, { agent_modes: nextModes });
-    });
-  });
-
-  container.querySelectorAll("[data-model-select]").forEach((sel) => {
-    sel.addEventListener("change", async (e) => {
-      const aid = e.target.getAttribute("data-model-select");
-      let val = e.target.value;
-      if (val === "__custom__") {
-        const entered = prompt(`Введите точное название модели для ${AGENTS_META[aid].name}:`, state.room.agent_configs?.[aid]?.model || "");
-        if (entered === null) {
-          renderAgentsSidebar();
-          return;
-        }
-        val = entered.trim();
-      }
-      const nextConfigs = {
-        ...(state.room.agent_configs || {}),
-        [aid]: { ...(state.room.agent_configs?.[aid] || {}), model: val },
-      };
-      await api("PATCH", `/api/rooms/${state.activeRoomId}`, { agent_configs: nextConfigs });
-      if (state.room.paused_agents?.[aid]) {
-        await api("POST", `/api/rooms/${state.activeRoomId}/agents/${aid}/resume`);
-      }
-      showToast(`${AGENTS_META[aid].name}: модель → ${val || "по умолчанию"}`);
-    });
-  });
-
-  container.querySelectorAll("[data-effort-select]").forEach((sel) => {
-    sel.addEventListener("change", async (e) => {
-      const aid = e.target.getAttribute("data-effort-select");
-      const val = e.target.value;
-      const nextConfigs = {
-        ...(state.room.agent_configs || {}),
-        [aid]: { ...(state.room.agent_configs?.[aid] || {}), effort: val },
-      };
-      await api("PATCH", `/api/rooms/${state.activeRoomId}`, { agent_configs: nextConfigs });
-      showToast(`${AGENTS_META[aid].name}: уровень рассуждения → ${val || "по умолчанию"}`);
-    });
-  });
-
-  container.querySelectorAll("[data-resume-agent]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const aid = btn.getAttribute("data-resume-agent");
-      await api("POST", `/api/rooms/${state.activeRoomId}/agents/${aid}/resume`);
-      showToast(`▶ ${AGENTS_META[aid].name} возвращён в совет`);
-    });
-  });
-
-  container.querySelectorAll("[data-reset-session]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const aid = btn.getAttribute("data-reset-session");
-      await api("POST", `/api/rooms/${state.activeRoomId}/sessions/${aid}/reset`);
-      showToast(`Сессия ${AGENTS_META[aid].name} в этом чате сброшена`);
-    });
-  });
-
-  container.querySelectorAll("[data-login-agent]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const aid = btn.getAttribute("data-login-agent");
-      const res = await api("POST", `/api/agents/${aid}/login`);
+/** One handler for the whole list: the cards are redrawn all the time. */
+async function onSeatAction(e) {
+  const el = e.target.closest("[data-act]");
+  const seat = seatById(e.target.closest("[data-seat]")?.dataset.seat);
+  if (!el || !seat || (e.type === "click") !== (el.tagName === "BUTTON")) return;
+  const act = el.dataset.act;
+  try {
+    if (act === "toggle") await patchSeat(seat.id, { enabled: el.checked });
+    else if (act === "rename") startRename(seat, el);
+    else if (act === "writer") {
+      const on = !seat.is_executor;
+      await patchSeat(seat.id, { is_executor: on }, on ? `✍️ Право записи: ${seat.name}${state.room.access_mode === "full" ? "" : ". Сейчас включено только чтение"}` : "Право записи снято");
+    } else if (act === "remove") {
+      if (!confirm(`${seat.name}: убрать из совета? Сообщения останутся в комнате.`)) return;
+      await api("DELETE", `/api/rooms/${state.activeRoomId}/seats/${seat.id}`);
+    } else if (act === "provider") await patchSeat(seat.id, { provider_id: el.value });
+    else if (act === "effort") await patchSeat(seat.id, { effort: el.value });
+    else if (act === "model") {
+      const value = el.value === "__custom__" ? prompt(`${seat.name}: точное название модели`, seat.model) : el.value;
+      if (value === null) renderAgentsSidebar();
+      else await patchSeat(seat.id, { model: value.trim() });
+    } else if (act === "resume") await resumeSeat(seat.id);
+    else if (act === "reset") {
+      await api("POST", `/api/rooms/${state.activeRoomId}/seats/${seat.id}/reset-session`);
+      showToast(`${seat.name}: сессия в этом чате сброшена`);
+    } else if (act === "login") {
+      const res = await api("POST", `/api/agents/${seat.app}/login`);
       showToast(res.message || res.error || "Открыто окно входа");
-    });
-  });
+    } else if (act === "ping") {
+      const text = state.agentStatus.mcp_setup?.apps?.[seat.app]?.ping_prompt;
+      if (!text) return;
+      await navigator.clipboard.writeText(text);
+      showToast(`📋 Приглашение для ${appName(seat.app)} скопировано`);
+    }
+  } catch (err) {
+    showToast(err.message, 5000);
+  }
+}
 
-  container.querySelectorAll("[data-ping-mcp]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const aid = btn.getAttribute("data-ping-mcp");
-      const promptTxt = state.agentStatus.mcp_setup?.apps?.[aid]?.ping_prompt;
-      if (promptTxt) {
-        await navigator.clipboard.writeText(promptTxt);
-        showToast(`📋 Инструкция для ${AGENTS_META[aid].name} скопирована!`);
-      }
-    });
-  });
+/** A renamed member is renamed in the whole conversation at once. */
+function applySeatNames() {
+  let changed = false;
+  for (const msg of state.messages) {
+    const name = seatById(msg.sender)?.name;
+    if (name && name !== msg.sender_label) {
+      msg.sender_label = name;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const top = $("chatFeed").scrollTop;
+  renderMessages();
+  $("chatFeed").scrollTop = top;
 }
 
 function renderMessages() {
@@ -787,7 +790,9 @@ function appendMessageElement(msg) {
     feed.appendChild(div);
   }
 
-  const meta = AGENTS_META[msg.sender] || AGENTS_META.system;
+  const meta = authorOf(msg);
+  const seat = seatById(msg.sender);
+  const isMember = !AUTHORS[msg.sender];
   const timeStr = msg.created_at
     ? new Date(msg.created_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
     : "";
@@ -795,12 +800,13 @@ function appendMessageElement(msg) {
   // Compact badge card for [PASS] responses
   if (msg.meta?.is_pass) {
     const card = document.createElement("article");
-    card.className = `msg-card sender-${msg.sender} is-pass`;
+    card.className = "msg-card is-pass";
+    card.style.borderLeft = `3px solid ${meta.color}`;
     card.innerHTML = `
       <div class="pass-row">
         <div class="pass-main">
-          <span class="msg-avatar" style="background:${meta.color}">${meta.short}</span>
-          <strong>${escapeHtml(msg.sender_label || meta.name)}</strong>
+          <span class="msg-avatar" style="background:${escapeHtml(meta.color)}">${escapeHtml(meta.short)}</span>
+          <strong>${escapeHtml(meta.name)}</strong>
           ${rnum > 0 ? `<span class="msg-badge">Р${rnum}</span>` : ""}
           <span class="msg-badge pass-tag">ПАС</span>
           <span>${escapeHtml(msg.meta.pass_note || msg.content || "Добавить нечего")}</span>
@@ -814,22 +820,22 @@ function appendMessageElement(msg) {
   }
 
   const card = document.createElement("article");
-  card.className = `msg-card sender-${msg.sender} ${msg.is_error ? "is-error" : ""}`;
+  card.className = `msg-card ${isMember ? "" : `sender-${msg.sender}`} ${msg.is_error ? "is-error" : ""}`;
+  if (isMember) card.style.borderLeft = `3px solid ${meta.color}`;
 
   const dur = msg.meta?.duration_ms ? `${(msg.meta.duration_ms / 1000).toFixed(1)}с` : "";
-  const isAgent = msg.sender !== "user" && msg.sender !== "system";
-  const viaBadge = isAgent
+  const viaBadge = isMember
     ? `<span class="msg-badge ${msg.via === "mcp" ? "mcp" : ""}">${msg.via === "mcp" ? "MCP Desktop" : "CLI"}</span>`
     : "";
   const modelTag =
-    isAgent && msg.meta?.model && msg.meta.model !== "default"
+    isMember && msg.meta?.model && msg.meta.model !== "default"
       ? `<span class="msg-badge">${escapeHtml(msg.meta.model)}${msg.meta.effort && msg.meta.effort !== "default" ? " · " + escapeHtml(msg.meta.effort) : ""}</span>`
-      : isAgent && msg.meta?.effort && msg.meta.effort !== "default"
+      : isMember && msg.meta?.effort && msg.meta.effort !== "default"
         ? `<span class="msg-badge">${escapeHtml(msg.meta.effort)}</span>`
         : "";
-  const cacheBadge = isAgent && msg.meta?.resumed ? `<span class="msg-badge cached" title="Продолжение родной сессии с сохранением кэша">⚡ кэш</span>` : "";
+  const cacheBadge = isMember && msg.meta?.resumed ? `<span class="msg-badge cached" title="Продолжение родной сессии с сохранением кэша">⚡ кэш</span>` : "";
   const handoffBadge = msg.meta?.handoff_from
-    ? `<span class="msg-badge handoff">↪ от ${escapeHtml(AGENTS_META[msg.meta.handoff_from]?.name || msg.meta.handoff_from)} (${msg.meta.handoff_step}/${msg.meta.max_handoffs})</span>`
+    ? `<span class="msg-badge handoff">↪ слово передаёт ${escapeHtml(seatById(msg.meta.handoff_from)?.name || "коллега")} (${msg.meta.handoff_step}/${msg.meta.max_handoffs})</span>`
     : "";
   const specBadge = msg.meta?.is_spec ? `<span class="msg-badge spec-tag">📋 Спецификация / Итог</span>` : "";
   const roundBadge = rnum > 0 ? `<span class="msg-badge">Р${rnum}</span>` : "";
@@ -848,18 +854,18 @@ function appendMessageElement(msg) {
     : "";
 
   let extraActions = "";
-  if (msg.meta?.needs_auth && AGENTS_META[msg.sender]) {
+  if (msg.meta?.needs_auth && seat) {
     extraActions = `
       <div class="msg-actions">
-        <button class="btn btn-primary btn-sm" data-inline-login="${msg.sender}">🔑 Войти в ${meta.name} CLI</button>
-        <button class="btn btn-secondary btn-sm" data-inline-switch-mcp="${msg.sender}">🔌 Переключить на MCP</button>
+        <button class="btn btn-primary btn-sm" data-inline-login="${seat.app}">🔑 Войти в ${escapeHtml(appName(seat.app))} CLI</button>
+        <button class="btn btn-secondary btn-sm" data-inline-switch-mcp="${seat.id}">🔌 Переключить на MCP</button>
       </div>
     `;
-  } else if (msg.meta?.quota_exceeded && AGENTS_META[msg.sender]) {
+  } else if (msg.meta?.quota_exceeded && seat) {
     extraActions = `
       <div class="msg-actions">
-        <span class="status-tag warn">⏸ ${meta.name} автоматически поставлен на паузу из-за лимита</span>
-        <button class="btn btn-secondary btn-sm" data-inline-resume="${msg.sender}">▶ Вернуть в совет</button>
+        <span class="status-tag warn">⏸ ${escapeHtml(meta.name)}: пауза из-за лимита</span>
+        <button class="btn btn-secondary btn-sm" data-inline-resume="${seat.id}">▶ Вернуть в совет</button>
       </div>
     `;
   }
@@ -867,8 +873,8 @@ function appendMessageElement(msg) {
   card.innerHTML = `
     <div class="msg-header">
       <div class="msg-author">
-        <span class="msg-avatar" style="background:${meta.color}">${meta.short}</span>
-        <span class="msg-sender-name">${escapeHtml(msg.sender_label || meta.name)}</span>
+        <span class="msg-avatar" style="background:${escapeHtml(meta.color)}">${escapeHtml(meta.short)}</span>
+        <span class="msg-sender-name">${escapeHtml(meta.name)}</span>
         ${roundBadge}
         ${specBadge}
         ${handoffBadge}
@@ -911,20 +917,13 @@ function appendMessageElement(msg) {
 
   card.querySelectorAll("[data-inline-switch-mcp]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const aid = btn.getAttribute("data-inline-switch-mcp");
-      const nextModes = { ...(state.room.agent_modes || {}), [aid]: "mcp" };
-      await api("PATCH", `/api/rooms/${state.activeRoomId}`, { agent_modes: nextModes });
-      showToast(`${AGENTS_META[aid].name} переключён в режим MCP Desktop`);
-      openMcpModal();
+      const target = seatById(btn.getAttribute("data-inline-switch-mcp"));
+      if (target && (await patchSeat(target.id, { provider_id: `mcp_${target.app}` }, `${target.name}: отвечает из приложения по MCP`))) openMcpModal();
     });
   });
 
   card.querySelectorAll("[data-inline-resume]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const aid = btn.getAttribute("data-inline-resume");
-      await api("POST", `/api/rooms/${state.activeRoomId}/agents/${aid}/resume`);
-      showToast(`▶ ${AGENTS_META[aid].name} возвращён в совет`);
-    });
+    btn.addEventListener("click", () => resumeSeat(btn.getAttribute("data-inline-resume")));
   });
 
   feed.appendChild(card);
@@ -998,7 +997,7 @@ async function uploadImageFiles(fileList) {
 }
 
 function updateThinkingUI() {
-  const entries = Object.values(state.thinkingAgents);
+  const entries = Object.values(state.thinkingSeats);
   if (entries.length > 0) {
     $("thinkingText").textContent = entries.join("  ·  ");
     $("thinkingBar").classList.remove("hidden");
@@ -1041,7 +1040,7 @@ function renderProjectExplorer() {
     content.innerHTML = `
       <div class="empty-explorer">
         <div class="empty-icon">📂</div>
-        <p>Выберите папку проекта — все три агента смогут одновременно читать её файлы своими родными инструментами.</p>
+        <p>Выберите папку проекта — участники смогут одновременно читать её файлы своими родными инструментами.</p>
         <button class="btn btn-secondary" id="btnPickProjectEmptyInner">Выбрать папку</button>
       </div>
     `;
@@ -1247,6 +1246,8 @@ async function sendSmartMessage() {
       showToast("💬 Добавлено в буфер — нажмите «▶ Раунд» или Ctrl+Enter, когда будете готовы", 2400);
     }
   } catch (err) {
+    input.value = text;
+    updateComposerLabels();
     showToast(`Ошибка: ${err.message}`);
   }
 }
@@ -1273,6 +1274,8 @@ async function launchFullRound() {
       attachments,
     });
   } catch (err) {
+    input.value = text;
+    updateComposerLabels();
     showToast(`Ошибка запуска раунда: ${err.message}`);
   }
 }
@@ -1283,7 +1286,7 @@ async function runConsolidateSpec() {
     showToast("Дождитесь завершения текущего раунда или нажмите «Стоп»");
     return;
   }
-  const agentId = $("consolidateAgentSelect").value || "antigravity";
+  const seatId = $("consolidateSeatSelect").value;
   const input = $("messageInput");
   const preface = input.value.trim();
   const attachments = [...state.pendingAttachments];
@@ -1296,11 +1299,11 @@ async function runConsolidateSpec() {
 
   try {
     await api("POST", `/api/rooms/${state.activeRoomId}/consolidate`, {
-      agent_id: agentId,
+      seat_id: seatId,
       preface,
       attachments,
     });
-    showToast(`📋 ${AGENTS_META[agentId]?.name} сводит итоги и готовит спецификацию...`);
+    showToast(`📋 ${seatById(seatId)?.name} сводит итоги и готовит спецификацию...`);
   } catch (err) {
     showToast(`Ошибка: ${err.message}`);
   }
@@ -1318,20 +1321,19 @@ async function openHandoffModal() {
   }
 }
 
-async function synthesizeVerdictWith(agentId, btn) {
+async function synthesizeVerdictWith(seatId, btn) {
   if (!state.activeRoomId) return;
-  const orig = btn.textContent;
   btn.disabled = true;
   btn.textContent = "⏳ Синтезирую...";
   try {
-    const res = await api("POST", `/api/rooms/${state.activeRoomId}/verdict`, { agent_id: agentId });
+    const res = await api("POST", `/api/rooms/${state.activeRoomId}/verdict`, { seat_id: seatId });
     $("handoffTextarea").value = res.brief || res.verdict || "";
-    showToast(`🧠 Вердикт собран (${AGENTS_META[agentId]?.name}) и сохранён как сжатый контекст комнаты!`);
+    showToast(`🧠 Вердикт собран (${seatById(seatId)?.name}) и сохранён как сжатый контекст комнаты!`);
   } catch (err) {
     showToast(`Ошибка синтеза: ${err.message}`, 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = orig;
+    renderSeatPickers();
   }
 }
 
@@ -1614,16 +1616,31 @@ function bindEvents() {
     if (!state.room) return;
     const next = state.room.access_mode === "full" ? "readonly" : "full";
     await api("PATCH", `/api/rooms/${state.activeRoomId}`, { access_mode: next });
+    const writer = allSeats().find((s) => s.is_executor);
     showToast(
-      next === "full"
-        ? "🔓 Полный доступ: агенты могут создавать/редактировать файлы, читать весь ПК и запускать все инструменты"
-        : "🔒 Только чтение: агенты не могут изменять файлы"
+      next === "readonly"
+        ? "🔒 Только чтение: никто не может изменять файлы"
+        : writer
+          ? `🔓 ${writer.name} может изменять файлы и запускать все инструменты. Остальные только читают`
+          : "🔓 Запись включена. Выберите, кто пишет: кнопка ✍️ у участника",
+      5000
     );
   });
 
-  $("consolidateAgentSelect").addEventListener("change", (e) => {
+  $("agentsList").addEventListener("click", onSeatAction);
+  $("agentsList").addEventListener("change", onSeatAction);
+  $("btnAddSeat").addEventListener("click", async () => {
+    try {
+      const { seat } = await api("POST", `/api/rooms/${state.activeRoomId}/seats`, {});
+      showToast(`${seat.name}: новый участник совета. Имя и модель можно сменить`);
+    } catch (err) {
+      showToast(err.message, 5000);
+    }
+  });
+
+  $("consolidateSeatSelect").addEventListener("change", (e) => {
     if (!state.activeRoomId) return;
-    api("PATCH", `/api/rooms/${state.activeRoomId}`, { summary_agent: e.target.value });
+    api("PATCH", `/api/rooms/${state.activeRoomId}`, { summary_seat_id: e.target.value });
   });
   $("btnConsolidateSpec").addEventListener("click", runConsolidateSpec);
 
@@ -1692,7 +1709,7 @@ function bindEvents() {
     const cur = state.room.max_handoffs ?? 2;
     const next = cur >= 2 ? 0 : cur + 1;
     await api("PATCH", `/api/rooms/${state.activeRoomId}`, { max_handoffs: next });
-    showToast(next > 0 ? `↪ Передачи слова между агентами: до ${next} подряд` : "↪ Автопередачи слова между агентами отключены");
+    showToast(next > 0 ? `↪ Передачи слова между участниками: до ${next} подряд` : "↪ Автопередачи слова между участниками отключены");
   });
 
   $("btnNextRoundGate").addEventListener("click", launchFullRound);
@@ -1707,7 +1724,7 @@ function bindEvents() {
 
   $("btnClearRoom").addEventListener("click", async () => {
     if (!state.activeRoomId) return;
-    if (!confirm("Очистить все сообщения и сбросить сохранённые сессии агентов в этом чате?")) return;
+    if (!confirm("Очистить все сообщения и сбросить сохранённые сессии участников в этом чате?")) return;
     await api("POST", `/api/rooms/${state.activeRoomId}/clear`);
   });
 
@@ -1743,14 +1760,13 @@ function bindEvents() {
   });
   $("btnSend").addEventListener("click", sendSmartMessage);
 
-  document.querySelectorAll("[data-mention]").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const m = chip.getAttribute("data-mention");
-      input.value = (input.value ? input.value.trimEnd() + " " : "") + m;
-      input.focus();
-      autoResizeInput();
-      updateComposerLabels();
-    });
+  document.querySelector(".mention-chips").addEventListener("click", (e) => {
+    const m = e.target.closest("[data-mention]")?.getAttribute("data-mention");
+    if (!m) return;
+    input.value = (input.value ? input.value.trimEnd() + " " : "") + m;
+    input.focus();
+    autoResizeInput();
+    updateComposerLabels();
   });
 
   // Voice
@@ -1788,8 +1804,9 @@ function bindEvents() {
   $("handoffModal").addEventListener("click", (e) => {
     if (e.target.id === "handoffModal") $("handoffModal").classList.add("hidden");
   });
-  document.querySelectorAll("[data-synth-verdict]").forEach((btn) => {
-    btn.addEventListener("click", () => synthesizeVerdictWith(btn.getAttribute("data-synth-verdict"), btn));
+  $("verdictSeats").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-synth-verdict]");
+    if (btn) synthesizeVerdictWith(btn.getAttribute("data-synth-verdict"), btn);
   });
   $("btnCopyHandoff").addEventListener("click", async () => {
     await navigator.clipboard.writeText($("handoffTextarea").value);

@@ -1,4 +1,4 @@
-"""SQLite storage layer for AI Council rooms, synchronized rounds, per-agent models, messages, and native sessions."""
+"""SQLite storage layer for AI Council rooms, synchronized rounds, members, messages, and native sessions."""
 
 from __future__ import annotations
 
@@ -10,21 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import config, migrations
+from . import config, migrations, seats
 
 APP_ROOT = config.APP_ROOT
-
-DEFAULT_AGENTS = ["antigravity", "claude", "codex"]
-DEFAULT_AGENT_MODES = {
-    "antigravity": "cli",
-    "claude": "cli",
-    "codex": "cli",
-}
-DEFAULT_AGENT_CONFIGS = {
-    "antigravity": {"model": "", "effort": "high"},
-    "claude": {"model": "", "effort": "high"},
-    "codex": {"model": "", "effort": "medium"},
-}
 
 
 def utc_now() -> str:
@@ -124,45 +112,41 @@ def init_db() -> None:
         count = conn.execute("SELECT COUNT(*) FROM rooms").fetchone()[0]
         if count == 0:
             now = utc_now()
-            room_id = uuid.uuid4().hex[:10]
+            room_id = _insert_room(conn, "Общий совет", "", "sync_round")
             conn.execute(
                 """
-                INSERT INTO rooms (
-                    id, title, project_dir, pinned_files, discussion_mode,
-                    active_agents, agent_modes, agent_configs, access_mode,
-                    current_round, round_status, created_at, updated_at
-                )
-                VALUES (?, ?, '', '[]', 'sync_round', ?, ?, ?, 'readonly', 0, 'idle', ?, ?)
-                """,
-                (
-                    room_id,
-                    "Общий совет",
-                    json.dumps(DEFAULT_AGENTS),
-                    json.dumps(DEFAULT_AGENT_MODES),
-                    json.dumps(DEFAULT_AGENT_CONFIGS),
-                    now,
-                    now,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO messages (room_id, sender, sender_label, via, content, round_num, is_error, meta_json, created_at)
-                VALUES (?, 'system', 'AI Council', 'system', ?, 0, 0, '{}', ?)
+                INSERT INTO messages (room_id, sender, sender_type, sender_label, via, content, created_at)
+                VALUES (?, 'system', 'system', 'AI Council', 'system', ?, ?)
                 """,
                 (
                     room_id,
                     (
-                        "Добро пожаловать в **AI Council** — общий зал переговоров для **Antigravity**, **Claude** и **Codex**.\n\n"
+                        "Добро пожаловать в **AI Council** — совет из двух–пяти равных участников на ваших CLI.\n\n"
                         "### Как устроена дискуссия по раундам:\n"
-                        "1. Выберите **папку проекта** сверху и при желании настройте **модель и уровень рассуждения** для каждого агента в левой панели.\n"
-                        "2. Задайте первый вопрос (текстом или голосом **🎙️**) — начнётся **Раунд 1**. Каждый агент отвечает независимо, используя свои родные инструменты, память и кэш своей сессии.\n"
-                        "3. Когда все ответят, агенты **ждут вашего сигнала**. Прочитайте все три ответа и нажмите **«▶ Следующий раунд»** (со своим комментарием или без него) — каждый прочитает ответы двух коллег + ваш комментарий и даст обновлённый вывод.\n"
+                        "1. Выберите **папку проекта** сверху и соберите совет в левой панели: имена, CLI, модель и уровень рассуждения каждого.\n"
+                        "2. Задайте первый вопрос (текстом или голосом **🎙️**) — начнётся **Раунд 1**. Каждый отвечает независимо, используя свои родные инструменты, память и кэш своей сессии.\n"
+                        "3. Когда все ответят, совет **ждёт вашего сигнала**. Прочитайте ответы и нажмите **«▶ Следующий раунд»** (со своим комментарием или без него) — каждый прочитает ответы коллег и ваш комментарий и даст обновлённый вывод.\n"
                         "4. Повторяйте раунды до консенсуса, а затем нажмите **«✅ Итог в работу»**, чтобы передать финальное решение выбранному приложению."
                     ),
                     now,
                 ),
             )
-        migrations.sync_seats_from_legacy(conn)
+
+
+def _insert_room(conn: sqlite3.Connection, title: str, project_dir: str, discussion_mode: str) -> str:
+    """A room starts with three members, one on each CLI."""
+    now = utc_now()
+    room_id = uuid.uuid4().hex[:10]
+    conn.execute(
+        """
+        INSERT INTO rooms (id, title, project_dir, discussion_mode, access_mode, summary_agent, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'readonly', '', ?, ?)
+        """,
+        (room_id, title, project_dir, discussion_mode, now, now),
+    )
+    for app in seats.REGISTRY:
+        seats.add(conn, room_id, f"cli_{app}")
+    return room_id
 
 
 @contextmanager
@@ -177,41 +161,23 @@ def get_conn():
         conn.close()
 
 
-def _merge_agent_configs(raw: str | None) -> dict[str, dict[str, str]]:
-    try:
-        parsed = json.loads(raw or "{}")
-    except Exception:
-        parsed = {}
-    merged: dict[str, dict[str, str]] = {}
-    for aid, defaults in DEFAULT_AGENT_CONFIGS.items():
-        cur = parsed.get(aid) if isinstance(parsed, dict) else {}
-        if not isinstance(cur, dict):
-            cur = {}
-        merged[aid] = {
-            "model": str(cur.get("model", defaults["model"])),
-            "effort": str(cur.get("effort", defaults["effort"])),
-        }
-    return merged
-
-
-def _row_to_room(row: sqlite3.Row) -> dict[str, Any]:
+def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, Any]:
     keys = row.keys()
+    ids = [s["id"] for s in members]
     return {
         "id": row["id"],
         "title": row["title"],
         "project_dir": row["project_dir"],
         "pinned_files": json.loads(row["pinned_files"] or "[]"),
         "discussion_mode": row["discussion_mode"],
-        "active_agents": json.loads(row["active_agents"] or "[]"),
-        "agent_modes": json.loads(row["agent_modes"] or "{}"),
-        "agent_configs": _merge_agent_configs(row["agent_configs"] if "agent_configs" in keys else None),
-        "paused_agents": json.loads(row["paused_agents"] or "{}") if "paused_agents" in keys else {},
+        "seats": members,
+        "same_model_groups": seats.same_model_groups(members),
         "input_mode": str(row["input_mode"]) if "input_mode" in keys and row["input_mode"] else "council",
         "max_handoffs": int(row["max_handoffs"]) if "max_handoffs" in keys and row["max_handoffs"] is not None else 2,
         "summary_digest": str(row["summary_digest"] or "") if "summary_digest" in keys else "",
         "access_mode": "full" if "access_mode" in keys and row["access_mode"] == "full" else "readonly",
         "extra_dirs": json.loads(row["extra_dirs"] or "[]") if "extra_dirs" in keys else [],
-        "summary_agent": str(row["summary_agent"] or "antigravity") if "summary_agent" in keys else "antigravity",
+        "summary_seat_id": row["summary_agent"] if row["summary_agent"] in ids else seats.next_after(members, ""),
         "current_round": int(row["current_round"]) if "current_round" in keys else 0,
         "round_status": str(row["round_status"]) if "round_status" in keys else "idle",
         "created_at": row["created_at"],
@@ -227,6 +193,7 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
         "sender_label": row["sender_label"],
         "via": row["via"],
         "content": row["content"],
+        "sender_type": row["sender_type"],
         "round_num": row["round_num"],
         "is_error": bool(row["is_error"]),
         "meta": json.loads(row["meta_json"] or "{}"),
@@ -243,9 +210,10 @@ def list_rooms() -> list[dict[str, Any]]:
             ORDER BY r.updated_at DESC
             """
         ).fetchall()
+        members = seats.load(conn)
         result = []
         for row in rows:
-            item = _row_to_room(row)
+            item = _row_to_room(row, members[row["id"]])
             item["message_count"] = row["message_count"]
             result.append(item)
         return result
@@ -254,7 +222,7 @@ def list_rooms() -> list[dict[str, Any]]:
 def get_room(room_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
-        return _row_to_room(row) if row else None
+        return _row_to_room(row, seats.load(conn, room_id)[room_id]) if row else None
 
 
 def get_active_room_id() -> str:
@@ -279,30 +247,8 @@ def create_room(
     project_dir: str = "",
     discussion_mode: str = "sync_round",
 ) -> dict[str, Any]:
-    now = utc_now()
-    room_id = uuid.uuid4().hex[:10]
     with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO rooms (
-                id, title, project_dir, pinned_files, discussion_mode,
-                active_agents, agent_modes, agent_configs, access_mode,
-                current_round, round_status, created_at, updated_at
-            )
-            VALUES (?, ?, ?, '[]', ?, ?, ?, ?, 'readonly', 0, 'idle', ?, ?)
-            """,
-            (
-                room_id,
-                title.strip() or "Новая дискуссия",
-                project_dir.strip(),
-                discussion_mode,
-                json.dumps(DEFAULT_AGENTS),
-                json.dumps(DEFAULT_AGENT_MODES),
-                json.dumps(DEFAULT_AGENT_CONFIGS),
-                now,
-                now,
-            ),
-        )
+        room_id = _insert_room(conn, title.strip() or "Новая дискуссия", project_dir.strip(), discussion_mode)
     if project_dir.strip():
         add_recent_project(project_dir.strip())
     set_active_room_id(room_id)
@@ -315,9 +261,9 @@ def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
         return None
     updates: list[str] = []
     params: list[Any] = []
-    allowed_scalar = {"title", "project_dir", "discussion_mode", "round_status", "input_mode", "summary_digest", "access_mode", "summary_agent"}
+    allowed_scalar = {"title", "project_dir", "discussion_mode", "round_status", "input_mode", "summary_digest", "access_mode"}
     allowed_int = {"current_round", "max_handoffs"}
-    allowed_json = {"pinned_files", "active_agents", "agent_modes", "agent_configs", "paused_agents", "extra_dirs"}
+    allowed_json = {"pinned_files", "extra_dirs"}
 
     for key, val in fields.items():
         if key in allowed_scalar and val is not None:
@@ -329,6 +275,10 @@ def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
         elif key in allowed_json and val is not None:
             updates.append(f"{key} = ?")
             params.append(json.dumps(val, ensure_ascii=False))
+
+        elif key == "summary_seat_id" and val is not None:
+            updates.append("summary_agent = ?")  # the v1 name of the column
+            params.append(str(val))
 
     if not updates:
         return room
@@ -369,16 +319,25 @@ def add_message(
     is_error: bool = False,
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """`sender` is "user", "system" or a seat id. A seat signs with the name it has now, not at the start of the turn."""
     now = utc_now()
+    seat_id = None if sender in ("user", "system") else sender
     with get_conn() as conn:
+        if seat_id:
+            row = conn.execute("SELECT name FROM room_seats WHERE room_id = ? AND id = ?", (room_id, seat_id)).fetchone()
+            sender_label = row["name"] if row else sender_label
         cur = conn.execute(
             """
-            INSERT INTO messages (room_id, sender, sender_label, via, content, round_num, is_error, meta_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (room_id, sender, sender_type, seat_id, is_pass, sender_label, via, content, round_num,
+                                  is_error, meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 room_id,
                 sender,
+                "seat" if seat_id else sender,
+                seat_id,
+                int(bool((meta or {}).get("is_pass"))),
                 sender_label,
                 via,
                 content,
@@ -427,146 +386,128 @@ def get_messages(
 
 
 def get_round_summary(room_id: str, round_num: int | None = None) -> dict[str, Any]:
+    """Which seats are expected in the round and which have answered."""
     room = get_room(room_id)
     if not room:
-        return {"round": 0, "status": "idle", "responded": [], "pending": [], "all_responded": False}
+        return {"round": 0, "status": "idle", "active": [], "responded": [], "pending": [], "all_responded": False}
 
     target_round = room["current_round"] if round_num is None else round_num
-    paused = room.get("paused_agents") or {}
-    active = [a for a in (room.get("active_agents") or []) if a not in paused]
-    if target_round <= 0:
-        return {
-            "round": 0,
-            "status": "idle",
-            "active_agents": active,
-            "paused_agents": paused,
-            "responded": [],
-            "pending": active,
-            "all_responded": False,
-        }
-
-    with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT DISTINCT sender FROM messages
-            WHERE room_id = ? AND round_num = ? AND is_error = 0
-              AND sender IN ('antigravity', 'claude', 'codex')
-            """,
-            (room_id, target_round),
-        ).fetchall()
-    responded = [r["sender"] for r in rows]
-    pending = [a for a in active if a not in responded]
-    all_done = bool(active) and len(pending) == 0
+    active = [s["id"] for s in room["seats"] if seats.is_available(s)]
+    responded: list[str] = []
+    if target_round > 0:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT seat_id FROM messages WHERE room_id = ? AND round_num = ? AND is_error = 0 AND seat_id IS NOT NULL",
+                (room_id, target_round),
+            ).fetchall()
+        responded = [r["seat_id"] for r in rows]
+    pending = [sid for sid in active if sid not in responded]
     return {
-        "round": target_round,
-        "status": room.get("round_status", "idle"),
-        "active_agents": active,
-        "paused_agents": paused,
+        "round": max(0, target_round),
+        "status": room["round_status"] if target_round > 0 else "idle",
+        "active": active,
         "responded": responded,
         "pending": pending,
-        "all_responded": all_done,
+        "all_responded": target_round > 0 and bool(active) and not pending,
     }
 
 
-def pause_agent(room_id: str, agent_id: str, reason: str, pause_type: str = "quota") -> dict[str, Any] | None:
+def get_seat(room_id: str, seat_id: str) -> dict[str, Any] | None:
     room = get_room(room_id)
-    if not room:
-        return None
-    paused = dict(room.get("paused_agents") or {})
-    paused[agent_id] = {
-        "reason": reason[:240],
-        "type": pause_type,
-        "paused_at": utc_now(),
-    }
-    return update_room(room_id, paused_agents=paused)
+    return next((s for s in room["seats"] if s["id"] == seat_id), None) if room else None
 
 
-def resume_agent(room_id: str, agent_id: str) -> dict[str, Any] | None:
-    room = get_room(room_id)
-    if not room:
-        return None
-    paused = dict(room.get("paused_agents") or {})
-    if agent_id in paused:
-        paused.pop(agent_id, None)
-        return update_room(room_id, paused_agents=paused)
-    return room
+def add_seat(room_id: str, provider_id: str = "", name: str = "") -> dict[str, Any]:
+    with get_conn() as conn:
+        seat_id = seats.add(conn, room_id, provider_id, name)
+    return get_seat(room_id, seat_id)  # type: ignore[return-value]
+
+
+def update_seat(room_id: str, seat_id: str, **changes: Any) -> None:
+    with get_conn() as conn:
+        seats.update(conn, room_id, seat_id, changes)
+
+
+def remove_seat(room_id: str, seat_id: str) -> None:
+    with get_conn() as conn:
+        seats.remove(conn, room_id, seat_id)
+
+
+def pause_seat(room_id: str, seat_id: str, reason: str) -> None:
+    with get_conn() as conn:
+        seats.set_pause(conn, room_id, seat_id, reason or "Лимит")
+
+
+def resume_seat(room_id: str, seat_id: str) -> None:
+    with get_conn() as conn:
+        seats.set_pause(conn, room_id, seat_id, "")
 
 
 def clear_room_messages(room_id: str) -> None:
     with get_conn() as conn:
+        conn.execute("UPDATE room_seats SET paused_reason = '' WHERE room_id = ?", (room_id,))
+        conn.execute("DELETE FROM seat_message_deliveries WHERE room_id = ?", (room_id,))
         conn.execute("DELETE FROM messages WHERE room_id = ?", (room_id,))
-        conn.execute("DELETE FROM agent_sessions WHERE room_id = ?", (room_id,))
+        conn.execute("DELETE FROM seat_sessions WHERE room_id = ?", (room_id,))
         conn.execute(
             "UPDATE rooms SET current_round = 0, round_status = 'idle', updated_at = ? WHERE id = ?",
             (utc_now(), room_id),
         )
 
 
-def get_agent_session(room_id: str, agent_id: str) -> dict[str, Any]:
+def get_seat_session(room_id: str, seat_id: str) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT session_id, last_seen_msg_id, delivered_ids, usage_totals_json, updated_at FROM agent_sessions WHERE room_id = ? AND agent_id = ?",
-            (room_id, agent_id),
+            "SELECT * FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id)
         ).fetchone()
-        if not row:
-            return {"session_id": "", "last_seen_msg_id": 0, "delivered_ids": [], "usage_totals": {}, "updated_at": ""}
-        try:
-            d_ids = [int(x) for x in json.loads(row["delivered_ids"] or "[]")]
-        except Exception:
-            d_ids = []
-        return {
-            "session_id": row["session_id"] or "",
-            "last_seen_msg_id": int(row["last_seen_msg_id"] or 0),
-            "delivered_ids": d_ids,
-            "usage_totals": json.loads(row["usage_totals_json"] or "{}"),
-            "updated_at": row["updated_at"] or "",
-        }
+    if not row:
+        return {"session_id": "", "last_seen_msg_id": 0, "delivered_ids": [], "usage_totals": {}, "updated_at": ""}
+    return {
+        "session_id": row["provider_session_id"],
+        "last_seen_msg_id": row["last_seen_msg_id"],
+        "delivered_ids": json.loads(row["delivered_ids"] or "[]"),
+        "usage_totals": json.loads(row["usage_totals_json"] or "{}"),
+        "updated_at": row["updated_at"],
+    }
 
 
 def get_room_sessions(room_id: str) -> dict[str, dict[str, Any]]:
-    return {aid: get_agent_session(room_id, aid) for aid in DEFAULT_AGENTS}
+    room = get_room(room_id)
+    return {s["id"]: get_seat_session(room_id, s["id"]) for s in (room["seats"] if room else [])}
 
 
-def save_agent_session(
+def save_seat_session(
     room_id: str,
-    agent_id: str,
+    seat_id: str,
     session_id: str,
     last_seen_msg_id: int = 0,
     delivered_ids: list[int] | None = None,
     usage_totals: dict[str, Any] | None = None,
 ) -> None:
-    existing = get_agent_session(room_id, agent_id)
-    merged_set = set(existing.get("delivered_ids") or [])
-    if delivered_ids:
-        merged_set.update(int(x) for x in delivered_ids)
-    merged_list = sorted(merged_set)[-500:]
-    eff_session_id = session_id or existing.get("session_id") or ""
-    eff_totals = existing["usage_totals"] if usage_totals is None else usage_totals
-    eff_last_seen = max(int(existing.get("last_seen_msg_id") or 0), int(last_seen_msg_id))
-
+    existing = get_seat_session(room_id, seat_id)
+    delivered = sorted({*existing["delivered_ids"], *(delivered_ids or [])})[-500:]
+    totals = existing["usage_totals"] if usage_totals is None else usage_totals
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO agent_sessions (room_id, agent_id, session_id, last_seen_msg_id, delivered_ids,
-                                        usage_totals_json, updated_at)
+            INSERT INTO seat_sessions (room_id, seat_id, provider_session_id, last_seen_msg_id, delivered_ids,
+                                       usage_totals_json, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(room_id, agent_id) DO UPDATE SET
-                session_id = excluded.session_id,
+            ON CONFLICT(room_id, seat_id) DO UPDATE SET
+                provider_session_id = excluded.provider_session_id,
                 last_seen_msg_id = excluded.last_seen_msg_id,
                 delivered_ids = excluded.delivered_ids,
                 usage_totals_json = excluded.usage_totals_json,
                 updated_at = excluded.updated_at
             """,
-            (room_id, agent_id, eff_session_id, eff_last_seen, json.dumps(merged_list), json.dumps(eff_totals), utc_now()),
+            (room_id, seat_id, session_id or existing["session_id"], max(existing["last_seen_msg_id"], last_seen_msg_id),
+             json.dumps(delivered), json.dumps(totals), utc_now()),
         )
 
 
-def reset_agent_session(room_id: str, agent_id: str) -> None:
+def reset_seat_session(room_id: str, seat_id: str) -> None:
     with get_conn() as conn:
-        conn.execute(
-            "DELETE FROM agent_sessions WHERE room_id = ? AND agent_id = ?",
-            (room_id, agent_id),
-        )
+        conn.execute("DELETE FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id))
 
 
 def add_usage(

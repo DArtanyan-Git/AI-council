@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, config, mcp_installer, project_context, storage
+from . import agents, config, mcp_installer, project_context, seats, storage
 from .config import DEFAULT_PORT
 from .security import paths as safe_paths
 from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
@@ -67,6 +67,11 @@ ws_manager = ConnectionManager()
 orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
 
 
+@app.exception_handler(seats.SeatError)
+async def _seat_error(_: Request, exc: seats.SeatError) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
 # ---------- Pydantic Models ----------
 
 class CreateRoomReq(BaseModel):
@@ -83,29 +88,40 @@ class UpdateRoomReq(BaseModel):
     discussion_mode: str | None = None
     input_mode: str | None = None
     access_mode: Literal["readonly", "full"] | None = None
-    summary_agent: str | None = None
+    summary_seat_id: str | None = None
     max_handoffs: int | None = None
-    active_agents: list[str] | None = None
-    agent_modes: dict[str, str] | None = None
-    agent_configs: dict[str, dict[str, str]] | None = None
-    paused_agents: dict[str, Any] | None = None
+
+
+class AddSeatReq(BaseModel):
+    provider_id: str = ""
+    name: str = ""
+
+
+class UpdateSeatReq(BaseModel):
+    """Only the sent fields change."""
+    name: str = ""
+    provider_id: str = ""
+    model: str = ""
+    effort: str = ""
+    is_executor: bool = False
+    enabled: bool = True
 
 
 class SendMessageReq(BaseModel):
     content: str = ""
     mode: str = "smart"  # "smart" | "note" | "round"
-    target_agents: list[str] | None = None
+    target_seats: list[str] | None = None
     attachments: list[dict[str, str]] = []
 
 
 class NextRoundReq(BaseModel):
     comment: str = ""
-    target_agents: list[str] | None = None
+    target_seats: list[str] | None = None
     attachments: list[dict[str, str]] = []
 
 
 class ConsolidateReq(BaseModel):
-    agent_id: str = "antigravity"
+    seat_id: str
     preface: str = ""
     attachments: list[dict[str, str]] = []
 
@@ -116,7 +132,7 @@ class UploadImageReq(BaseModel):
 
 
 class SynthesizeVerdictReq(BaseModel):
-    agent_id: str = "antigravity"
+    seat_id: str
 
 
 class PickFolderReq(BaseModel):
@@ -234,12 +250,8 @@ async def api_update_room(room_id: str, req: UpdateRoomReq) -> dict[str, Any]:
         discussion_mode=req.discussion_mode,
         input_mode=req.input_mode,
         access_mode=req.access_mode,
-        summary_agent=req.summary_agent,
+        summary_seat_id=req.summary_seat_id,
         max_handoffs=req.max_handoffs,
-        active_agents=req.active_agents,
-        agent_modes=req.agent_modes,
-        agent_configs=req.agent_configs,
-        paused_agents=req.paused_agents,
     )
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
@@ -267,7 +279,7 @@ async def api_delete_room(room_id: str) -> dict[str, Any]:
 async def api_clear_room(room_id: str) -> dict[str, Any]:
     await orchestrator.cancel_room(room_id)
     storage.clear_room_messages(room_id)
-    storage.update_room(room_id, summary_digest="", paused_agents={})
+    storage.update_room(room_id, summary_digest="")
     await ws_manager.broadcast(
         {
             "type": "room_cleared",
@@ -280,34 +292,71 @@ async def api_clear_room(room_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-@app.post("/api/rooms/{room_id}/sessions/{agent_id}/reset")
-async def api_reset_session(room_id: str, agent_id: str) -> dict[str, Any]:
-    storage.reset_agent_session(room_id, agent_id)
-    await ws_manager.broadcast(
-        {
-            "type": "round_state",
-            "room_id": room_id,
-            "room": storage.get_room(room_id),
-            "round_summary": storage.get_round_summary(room_id),
-            "sessions": storage.get_room_sessions(room_id),
-        }
-    )
-    return {"ok": True}
+# ---------- Members ----------
+
+def _require_seat(room_id: str, seat_id: str) -> dict[str, Any]:
+    seat = storage.get_seat(room_id, seat_id)
+    if not seat:
+        raise HTTPException(status_code=404, detail="Такого участника в комнате нет.")
+    return seat
 
 
-@app.post("/api/rooms/{room_id}/agents/{agent_id}/resume")
-async def api_resume_agent(room_id: str, agent_id: str) -> dict[str, Any]:
-    room = storage.resume_agent(room_id, agent_id)
-    if not room:
-        raise HTTPException(status_code=404, detail="Комната не найдена")
+async def _seats_changed(room_id: str) -> dict[str, Any]:
+    room = storage.get_room(room_id)
     await ws_manager.broadcast(
         {
             "type": "room_updated",
             "room": room,
             "round_summary": storage.get_round_summary(room_id),
+            "sessions": storage.get_room_sessions(room_id),
         }
     )
     return {"ok": True, "room": room}
+
+
+def _not_during_a_turn(room_id: str) -> None:
+    if orchestrator.is_room_busy(room_id):
+        raise HTTPException(status_code=409, detail="Совет ещё отвечает. Дождитесь конца раунда или остановите его.")
+
+
+@app.post("/api/rooms/{room_id}/seats")
+async def api_add_seat(room_id: str, req: AddSeatReq) -> dict[str, Any]:
+    if not storage.get_room(room_id):
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    seat = storage.add_seat(room_id, req.provider_id, req.name)
+    return {**await _seats_changed(room_id), "seat": seat}
+
+
+@app.patch("/api/rooms/{room_id}/seats/{seat_id}")
+async def api_update_seat(room_id: str, seat_id: str, req: UpdateSeatReq) -> dict[str, Any]:
+    seat = _require_seat(room_id, seat_id)
+    changes = req.model_dump(exclude_unset=True)
+    if changes.get("provider_id", seat["provider_id"]) != seat["provider_id"]:
+        _not_during_a_turn(room_id)  # the running turn would save its session into another product
+    storage.update_seat(room_id, seat_id, **changes)
+    return await _seats_changed(room_id)
+
+
+@app.delete("/api/rooms/{room_id}/seats/{seat_id}")
+async def api_remove_seat(room_id: str, seat_id: str) -> dict[str, Any]:
+    _require_seat(room_id, seat_id)
+    _not_during_a_turn(room_id)
+    storage.remove_seat(room_id, seat_id)
+    return await _seats_changed(room_id)
+
+
+@app.post("/api/rooms/{room_id}/seats/{seat_id}/reset-session")
+async def api_reset_session(room_id: str, seat_id: str) -> dict[str, Any]:
+    _require_seat(room_id, seat_id)
+    storage.reset_seat_session(room_id, seat_id)
+    return await _seats_changed(room_id)
+
+
+@app.post("/api/rooms/{room_id}/seats/{seat_id}/resume")
+async def api_resume_seat(room_id: str, seat_id: str) -> dict[str, Any]:
+    _require_seat(room_id, seat_id)
+    storage.resume_seat(room_id, seat_id)
+    return await _seats_changed(room_id)
 
 
 @app.post("/api/rooms/{room_id}/messages")
@@ -324,9 +373,7 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
         text = "(Прикреплено изображение)"
 
     storage.set_active_room_id(room_id)
-    paused = room.get("paused_agents") or {}
-    active_unpaused = [a for a in (room.get("active_agents") or []) if a not in paused]
-    addr_kind, targets = agents.parse_user_addressing(text, active_unpaused)
+    addr_kind, targets = agents.parse_user_addressing(text, room)
 
     # Determine whether this message triggers agents right away or goes silently to the buffer
     input_mode = room.get("input_mode", "council")
@@ -354,6 +401,10 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
             # Council buffer mode: plain text buffers quietly until user hits Round / @all / @agent
             should_trigger = False
 
+    targets = req.target_seats or targets
+    if should_trigger and not targets:
+        raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
+
     cur_round = int(room.get("current_round", 0))
     msg_round = (cur_round + 1) if (should_trigger and (advance_counter or cur_round == 0)) else cur_round
 
@@ -373,7 +424,7 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
         round_res = orchestrator.start_next_round(
             room_id,
             user_text=text,
-            target_agents=req.target_agents or targets,
+            target_seats=targets,
             force_sequential=force_seq,
             advance_round_counter=advance_counter,
         )
@@ -383,12 +434,14 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
 
 @app.post("/api/rooms/{room_id}/next-round")
 async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
-    """Explicit user gate: advance to Round N+1 (with optional user comment/images) for all active non-paused agents."""
+    """Explicit user gate: advance to Round N+1 (with optional user comment/images) for all enabled non-paused members."""
     room = storage.get_room(room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
     if orchestrator.is_room_busy(room_id):
         return {"ok": False, "busy": True}
+    if not req.target_seats and not any(seats.is_available(s) for s in room["seats"]):
+        raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
 
     next_round_num = int(room.get("current_round", 0)) + 1
     comment = req.comment.strip()
@@ -409,7 +462,7 @@ async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
     res = orchestrator.start_next_round(
         room_id,
         user_text=comment,
-        target_agents=req.target_agents,
+        target_seats=req.target_seats,
         advance_round_counter=True,
     )
     return {"ok": bool(res.get("started")), "message": saved_msg, **res}
@@ -417,20 +470,19 @@ async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
 
 @app.post("/api/rooms/{room_id}/consolidate")
 async def api_consolidate_spec(room_id: str, req: ConsolidateReq) -> dict[str, Any]:
-    """Ask a chosen agent (Antigravity by default) to summarize & write the unified specification with user preface."""
+    """Ask a chosen member to summarize & write the unified specification with user preface."""
     room = storage.get_room(room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
     if orchestrator.is_room_busy(room_id):
         return {"ok": False, "busy": True}
 
-    agent_id = req.agent_id if req.agent_id in agents.AGENT_CATALOG else "antigravity"
-    agent_name = agents.AGENT_CATALOG[agent_id]["name"]
+    seat = _require_seat(room_id, req.seat_id)
     preface = req.preface.strip()
     attachments = _room_attachments(room_id, req.attachments)
     cur_round = max(1, int(room.get("current_round", 0)))
 
-    user_content = f"📋 **Свести итоги / спецификацию → {agent_name}**"
+    user_content = f"📋 **Свести итоги / спецификацию → {seat['name']}**"
     if preface:
         user_content += f"\n\n{preface}"
 
@@ -441,11 +493,11 @@ async def api_consolidate_spec(room_id: str, req: ConsolidateReq) -> dict[str, A
         content=user_content,
         via="ui",
         round_num=cur_round,
-        meta={"images": attachments, "consolidate_target": agent_id},
+        meta={"images": attachments, "consolidate_target": seat["id"]},
     )
     await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
 
-    res = orchestrator.start_consolidate(room_id, agent_id=agent_id, preface=preface)
+    res = orchestrator.start_consolidate(room_id, seat_id=seat["id"], preface=preface)
     return {"ok": bool(res.get("started")), "message": saved_msg, **res}
 
 
@@ -538,7 +590,7 @@ async def api_get_handoff(room_id: str) -> dict[str, Any]:
 
 @app.post("/api/rooms/{room_id}/verdict")
 async def api_synthesize_verdict(room_id: str, req: SynthesizeVerdictReq) -> dict[str, Any]:
-    res = await orchestrator.synthesize_verdict(room_id, req.agent_id)
+    res = await orchestrator.synthesize_verdict(room_id, req.seat_id)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Ошибка синтеза вердикта"))
     return res
@@ -678,12 +730,28 @@ async def _touch_presence(agent_header: str | None) -> None:
         )
 
 
-def _compute_mcp_round_context(room: dict[str, Any], agent_id: str) -> dict[str, Any]:
+def _seat_of_app(room: dict[str, Any], app_id: str) -> dict[str, Any]:
+    """The bridge only names its app. The MCP member of that app answers; without one, the only member on its CLI."""
+    same_app = [s for s in room["seats"] if s["app"] == app_id]
+    seat = next((s for s in same_app if s["transport"] == "mcp"), same_app[0] if len(same_app) == 1 else None)
+    if not seat:
+        name = agents.AGENT_CATALOG[app_id]["name"]
+        raise HTTPException(
+            status_code=409,
+            detail=f"В комнате «{room['title']}» никто не отвечает из приложения {name}. "
+            f"Выберите у одного из участников подключение «{name}: приложение (MCP)».",
+        )
+    return seat
+
+
+def _compute_mcp_round_context(room: dict[str, Any], app_id: str) -> dict[str, Any]:
+    seat = _seat_of_app(room, app_id)
+    seat_id, names = seat["id"], {s["id"]: s["name"] for s in room["seats"]}
     summary = storage.get_round_summary(room["id"])
     cur_round = summary["round"]
     status = summary["status"]
-    already_replied = agent_id in summary["responded"]
-    is_active = agent_id in summary["active_agents"]
+    already_replied = seat_id in summary["responded"]
+    is_active = seat_id in summary["active"]
     your_turn = bool(cur_round > 0 and status == "collecting" and is_active and not already_replied)
 
     msgs = storage.get_messages(room["id"], limit=120)
@@ -700,8 +768,8 @@ def _compute_mcp_round_context(room: dict[str, Any], agent_id: str) -> dict[str,
             "is_pass": bool(m.get("meta", {}).get("is_pass")),
         }
         for m in real_msgs
-        if m["sender"] in ("antigravity", "claude", "codex")
-        and m["sender"] != agent_id
+        if m["sender_type"] == "seat"
+        and m["sender"] != seat_id
         and (m["round_num"] == prev_round or (cur_round == 1 and m["round_num"] == 1))
     ]
     user_messages = [
@@ -729,14 +797,14 @@ def _compute_mcp_round_context(room: dict[str, Any], agent_id: str) -> dict[str,
         "room_title": room["title"],
         "project_dir": room["project_dir"],
         "pinned_files": room["pinned_files"],
-        "agent_id": agent_id,
-        "recommended_model_config": (room.get("agent_configs") or {}).get(agent_id, {}),
+        "your_name": seat["name"],
+        "recommended_model_config": {"model": seat["model"], "effort": seat["effort"]},
         "current_round": cur_round,
         "round_status": status,
         "gate_status": gate_status,
         "your_turn": your_turn,
-        "responded_in_current_round": summary["responded"],
-        "pending_in_current_round": summary["pending"],
+        "responded_in_current_round": [names[s] for s in summary["responded"] if s in names],
+        "pending_in_current_round": [names[s] for s in summary["pending"]],
         "user_messages": user_messages,
         "other_agents_previous_round_replies": other_replies,
     }
@@ -818,6 +886,7 @@ async def api_mcp_post(
         agent_id = "antigravity"
     await _touch_presence(agent_id)
     room = _resolve_mcp_room(req.room_id)
+    seat = _seat_of_app(room, agent_id)
     content = req.content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="Пустой текст ответа")
@@ -829,11 +898,10 @@ async def api_mcp_post(
 
     is_pass, pass_note = agents.parse_pass_response(content)
     detected_images = agents.extract_local_image_paths(content, room)
-    label = agents.AGENT_CATALOG[agent_id]["name"]
     msg = storage.add_message(
         room_id=room["id"],
-        sender=agent_id,
-        sender_label=label,
+        sender=seat["id"],
+        sender_label=seat["name"],
         content=pass_note if is_pass else content,
         via="mcp",
         round_num=cur_round,

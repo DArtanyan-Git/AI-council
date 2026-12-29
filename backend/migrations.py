@@ -1,7 +1,7 @@
 """Versioned, additive SQLite migrations and the one-time v1 -> v2 data move (SPEC §12).
 
-P0 only ADDS tables and columns: the v1 columns stay the source of truth until P1 switches the
-orchestrator to room_seats, so the current code keeps working on a migrated database.
+Migrations only ADD tables and columns. Since migration 4 the members of a room live in room_seats and
+seat_sessions; the v1 columns and agent_sessions stay as they were and are no longer read.
 
     python -m backend.migrations --dry-run    # rehearse on a temporary copy, print a report
     python -m backend.migrations              # perform the move (no-op if already done)
@@ -36,9 +36,9 @@ STANDARD_PROVIDERS = [
 
 # Agents of v1, in table order. Seats are equal: no roles and no personal instructions (SPEC §4.2).
 LEGACY_SEATS = [
-    ("antigravity", "Antigravity", "#60a5fa"),
-    ("claude", "Claude", "#f59e0b"),
-    ("codex", "Codex", "#10b981"),
+    ("antigravity", "Antigravity", "#60a5fa", "high"),
+    ("claude", "Claude", "#f59e0b", "high"),
+    ("codex", "Codex", "#10b981", "medium"),
 ]
 
 SCHEMA_V2 = """
@@ -130,6 +130,12 @@ MESSAGE_COLUMNS = {
     "phase": "TEXT NOT NULL DEFAULT ''",
     "is_pass": "INTEGER NOT NULL DEFAULT 0",
 }
+MESSAGE_AUTHORS = """
+UPDATE messages SET
+    sender_type = CASE sender WHEN 'user' THEN 'user' WHEN 'system' THEN 'system' ELSE 'seat' END,
+    seat_id = CASE WHEN sender IN ('user', 'system') THEN NULL ELSE sender END,
+    is_pass = COALESCE(json_extract(meta_json, '$.is_pass'), 0)
+"""
 
 
 def _now() -> str:
@@ -161,38 +167,6 @@ def _json(raw: Any, fallback: Any) -> Any:
         return fallback
 
 
-def sync_seats_from_legacy(conn: sqlite3.Connection) -> None:
-    """Mirror v1 per-agent room settings into room_seats. Runs on each start until P1 makes seats primary."""
-    conn.row_factory = sqlite3.Row
-    for room in conn.execute("SELECT * FROM rooms").fetchall():
-        configs = _json(room["agent_configs"], {})
-        active = _json(room["active_agents"], [])
-        paused = _json(room["paused_agents"], {})
-        for order, (aid, name, color) in enumerate(LEGACY_SEATS):
-            cfg = configs.get(aid) if isinstance(configs.get(aid), dict) else {}
-            pause = paused.get(aid) if isinstance(paused.get(aid), dict) else {}
-            conn.execute(
-                """
-                INSERT INTO room_seats (id, room_id, seat_order, name, mention_handle, avatar_id, color,
-                                        provider_id, model, effort, enabled, paused_reason)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(room_id, id) DO UPDATE SET model=excluded.model, effort=excluded.effort,
-                    enabled=excluded.enabled, paused_reason=excluded.paused_reason
-                """,
-                (aid, room["id"], order, name, f"@{aid}", aid, color, f"cli_{aid}",
-                 str(cfg.get("model") or ""), str(cfg.get("effort") or ""), int(aid in active),
-                 str(pause.get("reason") or "")),
-            )
-    conn.execute(
-        """
-        INSERT INTO seat_sessions (room_id, seat_id, provider_session_id, updated_at)
-        SELECT room_id, agent_id, session_id, updated_at FROM agent_sessions WHERE true
-        ON CONFLICT(room_id, seat_id) DO UPDATE SET
-            provider_session_id=excluded.provider_session_id, updated_at=excluded.updated_at
-        """
-    )
-
-
 def _migration_2(conn: sqlite3.Connection) -> None:
     now = _now()
     _add_columns(conn, "rooms", ROOM_COLUMNS)
@@ -206,14 +180,7 @@ def _migration_2(conn: sqlite3.Connection) -> None:
         "INSERT OR IGNORE INTO providers (id, name, kind, quota_group, created_at) VALUES (?,?,?,?,?)",
         [(pid, name, pid, quota, now) for pid, name, quota in STANDARD_PROVIDERS],
     )
-    conn.execute(
-        """
-        UPDATE messages SET
-            sender_type = CASE sender WHEN 'user' THEN 'user' WHEN 'system' THEN 'system' ELSE 'seat' END,
-            seat_id = CASE WHEN sender IN ('user', 'system') THEN NULL ELSE sender END,
-            is_pass = COALESCE(json_extract(meta_json, '$.is_pass'), 0)
-        """
-    )
+    conn.execute(MESSAGE_AUTHORS)
     # SPEC §12.2: nobody keeps write access silently. The user has to grant it again.
     conn.execute("UPDATE rooms SET access_mode = 'readonly'")
     conn.row_factory = sqlite3.Row
@@ -232,7 +199,53 @@ def _migration_3(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "agent_sessions", {"usage_totals_json": "TEXT NOT NULL DEFAULT '{}'"})
 
 
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {2: _migration_2, 3: _migration_3}
+def _migration_4(conn: sqlite3.Connection) -> None:
+    """Members become real: the three agents of v1 turn into seats that can be renamed, added and removed."""
+    now = _now()
+    _add_columns(conn, "seat_sessions", {
+        "last_seen_msg_id": "INTEGER NOT NULL DEFAULT 0",
+        "delivered_ids": "TEXT NOT NULL DEFAULT '[]'",
+        "usage_totals_json": "TEXT NOT NULL DEFAULT '{}'",
+    })
+    conn.executemany(
+        "INSERT OR IGNORE INTO providers (id, name, kind, created_at) VALUES (?,?,'mcp',?)",
+        [(f"mcp_{aid}", f"{name} (MCP)", now) for aid, name, *_ in LEGACY_SEATS],
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("DELETE FROM room_seats")  # until now only a mirror of the v1 columns, rebuilt on every start
+    for room in conn.execute("SELECT * FROM rooms").fetchall():
+        configs, modes = _json(room["agent_configs"], {}), _json(room["agent_modes"], {})
+        active, paused = _json(room["active_agents"], []), _json(room["paused_agents"], {})
+        for order, (aid, name, color, effort) in enumerate(LEGACY_SEATS):
+            cfg = configs.get(aid) if isinstance(configs.get(aid), dict) else {}
+            pause = paused.get(aid) if isinstance(paused.get(aid), dict) else {}
+            # The seat keeps the agent id: messages, sessions and the ledger already point at it.
+            conn.execute(
+                """
+                INSERT INTO room_seats (id, room_id, seat_order, name, mention_handle, avatar_id, color,
+                                        provider_id, model, effort, enabled, paused_reason)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (aid, room["id"], order, name, f"@{name}", ("ywon", "ignis", "sunny")[order], color,
+                 f"{'mcp' if modes.get(aid) == 'mcp' else 'cli'}_{aid}",
+                 str(cfg.get("model") or ""), str(cfg.get("effort", effort) or ""), int(aid in active),
+                 str(pause.get("reason") or "Лимит") if aid in paused else ""),
+            )
+    # Two members must never write to one folder at the same time.
+    conn.execute("CREATE UNIQUE INDEX idx_one_executor ON room_seats(room_id) WHERE is_executor = 1")
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO seat_sessions (room_id, seat_id, provider_session_id, last_seen_msg_id, delivered_ids,
+                                              usage_totals_json, updated_at)
+        SELECT room_id, agent_id, session_id, last_seen_msg_id, delivered_ids, usage_totals_json, updated_at
+        FROM agent_sessions
+        """
+    )
+    # Messages written since migration 2 did not fill these columns yet.
+    conn.execute(MESSAGE_AUTHORS + " WHERE sender_type = ''")
+
+
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {2: _migration_2, 3: _migration_3, 4: _migration_4}
 LATEST = max(MIGRATIONS)
 
 
@@ -333,7 +346,6 @@ def migrate_legacy(target_dir: Path | None = None, legacy_dir: Path | None = Non
 
         with closing(sqlite3.connect(str(tmp), timeout=15)) as conn:
             apply_migrations(conn)
-            sync_seats_from_legacy(conn)
             _rebase_upload_paths(conn, old_uploads.resolve(), new_uploads.resolve())
             conn.commit()
             integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]

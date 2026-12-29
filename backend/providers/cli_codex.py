@@ -99,10 +99,6 @@ class CodexCli(CliProvider):
         {"value": "xhigh", "label": "Extra High (xhigh)"},
     ]
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.default_model = ""  # filled by list_models(): exec itself never names the model
-
     def find(self) -> str:
         local, programs = os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")
         # The folder name is a build hash, so the newest build is found by date, not by name.
@@ -190,6 +186,7 @@ class CodexCli(CliProvider):
         if not found:
             return self.static_models
         standard = next((str(m["model"]) for m in found if m.get("isDefault")), "")
+        # exec itself never names the model
         self.default_model = str((answers.get("config/read", {}).get("config") or {}).get("model") or standard)
         return [
             {"value": "", "label": f"По умолчанию ({self.default_model or 'config.toml'})"},

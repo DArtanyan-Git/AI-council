@@ -10,9 +10,6 @@
   --text-2: #8a97b2;
   --accent: #6366f1;
   --accent-hover: #4f46e5;
-  --agy: #60a5fa;
-  --claude: #f59e0b;
-  --codex: #10b981;
   --danger: #ef4444;
   --radius: 12px;
   --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", Roboto, sans-serif;
@@ -371,7 +368,8 @@ html, body {
   display: flex;
   align-items: center;
   gap: 7px;
-  cursor: pointer;
+  flex: 1;
+  min-width: 0;
 }
 
 .agent-dot {
@@ -381,9 +379,34 @@ html, body {
   flex-shrink: 0;
 }
 
-.agent-name {
+.agent-name,
+.agent-name-input {
+  font-family: inherit;
   font-weight: 600;
   font-size: 13px;
+  color: var(--text-0);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 1px 4px;
+  min-width: 0;
+}
+
+.agent-name {
+  cursor: text;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-name:hover,
+.agent-name-input {
+  border-color: var(--border);
+}
+
+.agent-name-input {
+  width: 100%;
+  background: var(--bg-0);
 }
 
 .agent-config-row {
@@ -438,28 +461,33 @@ html, body {
   gap: 4px;
 }
 
-.mode-mini {
-  display: inline-flex;
-  background: var(--bg-0);
-  border-radius: 6px;
-  padding: 2px;
-  border: 1px solid var(--border-soft);
+.agent-provider {
+  margin-top: 7px;
 }
 
-.mode-mini button {
-  background: transparent;
-  border: none;
-  color: var(--text-2);
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.mode-mini button.active {
-  background: var(--bg-3);
+.agent-mini-action.writer {
+  border-color: var(--accent);
   color: var(--text-0);
+}
+
+.agent-mini-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+#mentionChips {
+  display: contents;
+}
+
+.same-model-note {
+  margin: 8px 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fcd34d;
+}
+
+.same-model-note:empty {
+  margin: 0 0 8px;
 }
 
 .agent-status-pill {
@@ -1101,18 +1129,6 @@ html, body {
 .msg-card.sender-user {
   background: linear-gradient(135deg, rgba(99, 102, 241, 0.16), rgba(56, 189, 248, 0.08));
   border-color: rgba(99, 102, 241, 0.35);
-}
-
-.msg-card.sender-antigravity {
-  border-left: 3px solid var(--agy);
-}
-
-.msg-card.sender-claude {
-  border-left: 3px solid var(--claude);
-}
-
-.msg-card.sender-codex {
-  border-left: 3px solid var(--codex);
 }
 
 .msg-card.sender-system {
