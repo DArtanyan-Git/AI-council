@@ -53,14 +53,24 @@ def _show_error_box(title: str, msg: str) -> None:
         pass
 
 
-def _server_health(port: int = PORT) -> dict | None:
-    """Health response of whatever AI Council server listens on the port, or None."""
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return data if isinstance(data, dict) and data.get("app") == config.APP_NAME else None
-    except (OSError, ValueError):
-        return None
+def _server_health(port: int = PORT, patience: float = 20) -> dict | None:
+    """Health response of whatever AI Council server listens on the port, or None.
+
+    A server that is still loading may be silent for a second or more. While its process lives, the answer is worth the
+    wait: otherwise a second start would bring up a copy with the same data."""
+    from backend import desktop_processes
+
+    deadline = time.monotonic() + patience
+    while True:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data if isinstance(data, dict) and data.get("app") == config.APP_NAME else None
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() > deadline or config.read_runtime(port).get("pid") not in desktop_processes.processes():
+            return None
+        time.sleep(0.2)
 
 
 def _window_url(port: int) -> str:
@@ -83,7 +93,7 @@ def _open_running(port: int) -> bool:
         headers={"Authorization": f"Bearer {config.read_runtime(port).get('token', '')}"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
             return bool(json.loads(resp.read().decode("utf-8")).get("shell"))
     except (OSError, ValueError):
         return False

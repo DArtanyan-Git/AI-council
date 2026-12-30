@@ -123,6 +123,31 @@ def test_who_has_just_failed_answers_last(monkeypatch):
     assert [s["provider_id"] for s in dialog._order(room, room, "", "codex")] == ["cli_antigravity"], "a named one is not replaced"
 
 
+def test_a_second_start_waits_for_a_busy_server(monkeypatch):
+    """The server loads and keeps silent: the second start must not take that for its absence."""
+    import io
+    import os
+
+    import run_app
+
+    answers = [TimeoutError(), TimeoutError(), io.BytesIO(json.dumps({"app": config.APP_NAME, "version": "2"}).encode())]
+
+    def urlopen(*_, **__):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(run_app.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(desktop_processes, "processes", lambda: {os.getpid(): (1, "python")})
+    config.write_runtime(5999, "token")
+    assert run_app._server_health(5999)["version"] == "2" and not answers
+    answers.append(TimeoutError())
+    monkeypatch.setattr(desktop_processes, "processes", dict)
+    assert run_app._server_health(5999) is None, "its process is gone"
+    config.clear_runtime(5999)
+
+
 # ---------- Tools forgive a small model ----------
 
 @pytest.mark.parametrize("said", ["settings:memory", "memory", "settings/memory".replace("/", ":"), "Настройки → Память", "память"])
