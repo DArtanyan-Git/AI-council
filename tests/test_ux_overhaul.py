@@ -181,3 +181,96 @@ def test_desktop_overlay_status_and_bootstrap_widget_redirect(user):
     r2 = user.get(f"/auth/bootstrap?code={code_ext}&next=https://evil.example/", follow_redirects=False)
     assert r2.status_code == 303
     assert r2.headers["location"] == "/"
+
+
+def test_p0_overlay_manager_no_deadlock_and_crash_recovery():
+    """Verify repeated start() never deadlocks (RLock) and crashed child process is cleaned up."""
+    from unittest.mock import MagicMock
+    from backend.assistant_core.overlay import OverlayManager
+
+    mgr = OverlayManager()
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = None  # simulates running process
+    with patch("subprocess.Popen", return_value=fake_proc):
+        r1 = mgr.start("http://127.0.0.1:4317/auth/bootstrap?code=a&next=/?widget=1", port=4317)
+        assert r1["ok"] is True and r1["running"] is True
+        # Second start while running MUST return immediately without deadlocking!
+        r2 = mgr.start("http://127.0.0.1:4317/auth/bootstrap?code=b&next=/?widget=1", port=4317)
+        assert r2["ok"] is True and r2["already_running"] is True
+
+    # Simulate process crash
+    fake_proc.poll.return_value = 1
+    fake_proc.stderr = MagicMock()
+    fake_proc.stderr.read.return_value = "WebView crashed"
+    st = mgr.status()
+    assert st["running"] is False
+    assert "WebView crashed" in st["error"]
+
+    # Stop cleans up safely
+    assert mgr.stop()["ok"] is True
+
+
+def test_p0_pc_command_parser_rejects_negations_and_explanations():
+    """Verify negations and explanations NEVER trigger real PC actions."""
+    from backend.assistant_core import computer
+
+    with (
+        patch.object(computer, "capture_screenshot", side_effect=AssertionError("must not screenshot")),
+        patch.object(computer, "get_clipboard", side_effect=AssertionError("must not read clipboard")),
+        patch.object(computer, "media_or_volume", side_effect=AssertionError("must not touch volume")),
+        patch.object(computer, "open_url", side_effect=AssertionError("must not open url")),
+    ):
+        assert computer.try_direct_pc_action("Не делай снимок экрана") is None
+        assert computer.try_direct_pc_action("Объясни, как работает буфер обмена") is None
+        assert computer.try_direct_pc_action("Не надо, чтобы было без звука") is None
+        assert computer.try_direct_pc_action("Не открывай YouTube") is None
+        assert computer.try_direct_pc_action("Расскажи про скриншот экрана") is None
+
+
+def test_p0_overlay_autostart_persists_and_remote_cannot_run_pc_actions(user):
+    from backend import server
+    from backend.assistant_core import computer
+
+    storage.init_db()
+    # overlay_autostart=False MUST persist!
+    res = user.put("/api/assistant/permissions", json={"overlay_autostart": False}).json()
+    assert res["permissions"]["overlay_autostart"] is False
+    assert computer.get_permissions()["overlay_autostart"] is False
+
+    # Re-enable open_links_apps, then simulate a remote paired phone session
+    user.put("/api/assistant/permissions", json={"open_links_apps": True, "overlay_autostart": True})
+    with (
+        patch.object(server.auth, "is_remote_host", return_value=True),
+        patch("webbrowser.open", side_effect=AssertionError("remote device must NOT open local browser!")) as mock_open,
+    ):
+        # Remote chat must skip local 0-token PC action (goes to LLM -> 200/400/409 in isolated test env)
+        r = user.post("/api/assistant/chat", json={"message": "Открой YouTube"})
+        assert not mock_open.called
+        assert r.status_code in (200, 400, 409)
+
+
+def test_p1_commitments_reject_negations_and_past_time_today():
+    now_evening = datetime(2026, 5, 10, 18, 15, tzinfo=timezone.utc)
+    assert commitments.detect_commitment("Не напоминай завтра о встрече", now=now_evening) is None
+    assert commitments.detect_commitment("Напомни сегодня в 10:00 позвонить", now=now_evening) is None
+    # Future time today still works!
+    ok = commitments.detect_commitment("Напомни сегодня в 20:30 позвонить", now=now_evening)
+    assert ok is not None and "20:30" in ok["remind_at"]
+
+
+def test_p1_prompt_does_not_duplicate_current_message():
+    storage.init_db()
+    aroom = storage.ensure_assistant_room()
+    msg = storage.add_message(aroom["id"], "user", "Вы", "Уникальный проверочный запрос 99123", round_num=0)
+    prompt, _ = awareness.build_assistant_prompt(
+        aroom["id"], "Ювон", "Уникальный проверочный запрос 99123", exclude_msg_id=int(msg["id"])
+    )
+    assert prompt.count("Уникальный проверочный запрос 99123") == 1
+
+
+def test_p1_terminal_rejects_missing_project_dir(user):
+    storage.init_db()
+    room = storage.create_room(title="No Folder Work", project_dir="", room_kind="work")
+    res = user.post(f"/api/rooms/{room['id']}/terminal/exec", json={"command": "echo nope"})
+    assert res.status_code == 400
+    assert "папку проекта" in res.json()["detail"].lower()

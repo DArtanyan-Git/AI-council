@@ -40,9 +40,14 @@ def serve() -> None:
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets=sockets)
             if self.started:
+                from backend import assistant_core, storage
+
+                storage.init_db()
                 url = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}"
-                widget_url = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}&next=/?widget=1"
-                print("AIC_READY " + json.dumps({"url": url, "widget_url": widget_url}), flush=True)
+                payload: dict[str, str] = {"url": url}
+                if bool(assistant_core.computer.get_permissions().get("overlay_autostart", True)):
+                    payload["widget_url"] = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}&next=/?widget=1"
+                print("AIC_READY " + json.dumps(payload), flush=True)
 
     instance = Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_config=None, access_log=False))
 

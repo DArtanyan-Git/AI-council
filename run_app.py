@@ -182,6 +182,18 @@ def main() -> None:
     except (OSError, ValueError, KeyError) as exc:
         _show_error_box("AI Council — Ошибка запуска", f"Не удалось войти в локальный сервер {url}: {exc}")
         return
+
+    # Unified 3D Ywon desktop overlay autostart (same setting as cli.py and desktop-tauri)
+    from backend import assistant_core, storage as _storage
+
+    _storage.init_db()
+    if assistant_core.overlay.should_autostart_overlay():
+        try:
+            w_url = _window_url(args.port) + "&next=/?widget=1"
+            assistant_core.overlay.overlay_manager.start(w_url, port=args.port)
+        except Exception:
+            pass
+
     proc = _launch_desktop_window(window_url)
     if proc is not None and server_instance is not None:
         try:
@@ -189,6 +201,7 @@ def main() -> None:
         except KeyboardInterrupt:
             pass
         finally:
+            assistant_core.overlay.overlay_manager.stop()
             server_instance.should_exit = True
             time.sleep(0.3)
             config.clear_runtime(args.port)

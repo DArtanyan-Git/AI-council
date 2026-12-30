@@ -31,6 +31,7 @@ _TRIGGER = re.compile(
 )
 _NEGATIVE = re.compile(
     r"(?:^|[^а-я])(?:вчера|позавчера|прошл[а-я]*|надо было|нужно было|не надо|не нужно|не обязательно|"
+    r"не\s+напомина[йюе]|без\s+напоминан|не\s+ставь\s+напоминан|отмени\s+напоминан|"
     r"(?:оплатил|заплатил|купил|продлил|сдал|съездил|сходил|встретил|созвонил|вернул|отдал|получил|"
     r"забрал|отправил|записал|позвонил|закончил|прошел|был)(?:а|о|и)?(?:сь|ся)?|истекл[аио]?)(?:[^а-я]|$)"
 )
@@ -120,6 +121,10 @@ def detect_commitment(text: str, now: datetime | None = None) -> dict[str, Any] 
     m_hm = re.search(r"(?:^|\s)(?:в|at)\s+(\d{1,2})[:.](\d{2})(?![\d.:])", t)
     if m_hm:
         target = target.replace(hour=min(23, int(m_hm.group(1))), minute=min(59, int(m_hm.group(2))), second=0, microsecond=0)
+
+    # Never silently schedule a reminder in the past (e.g. "Напомни сегодня в 10:00" when it is already 18:15)
+    if target <= now_dt:
+        return None
 
     # Clean title
     title = f"{orig[:span[0]]} {orig[span[1]:]}" if span else orig

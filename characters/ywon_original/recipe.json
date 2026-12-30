@@ -1,0 +1,33 @@
+{
+  "id": "ywon",
+  "status": "pilot, до утверждения владельцем",
+  "base": "docs/specs/characters/pilot/candidates/hunyuan_01.glb",
+  "clean": {"tris": 45000, "tex": 2048},
+  "rig": {
+    "_comment": "Точки [x, z] в долях роста, лицом к -Y; левая сторона персонажа = +X. Правая зеркалится.",
+    "snap_radius": 0.03,
+    "joints": {
+      "hips": [0.0, 0.42],
+      "spine": [0.0, 0.56],
+      "chest": [0.0, 0.63],
+      "upperChest": [0.0, 0.69],
+      "neck": [0.0, 0.76],
+      "head": [0.0, 0.80],
+      "head_top": [0.0, 0.95],
+      "shoulder_L": [0.025, 0.72],
+      "upperArm_L": [0.095, 0.70],
+      "lowerArm_L": [0.148, 0.585],
+      "hand_L": [0.21, 0.488],
+      "handTip_L": [0.24, 0.42]
+    },
+    "tail_top_z": 0.40,
+    "tail_bones": 10,
+    "proxy_voxel": 0.004,
+    "proxy_faces": 80000,
+    "smooth_repeat": 2,
+    "extra_smooth": {"groups": ["leftShoulder", "rightShoulder", "leftUpperArm", "rightUpperArm"], "repeat": 6, "expand": 0.0}
+  },
+  "emblem": {"center": [0.0, 0.46], "plate_radius": 0.055, "color": "#8A78FF", "strength": 1.6,
+             "relief_min": 0.0015, "lip_width": 0.02},
+  "_rig_note": "Подъём руки выше ~70° распределять: плечо (shoulder) ~25%, upperArm ~75% — в клипах и в ik.json."
+}

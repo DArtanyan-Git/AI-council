@@ -669,7 +669,7 @@
               <div class="flex items-center justify-between gap-2">
                 <label class="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" bind:checked={newUnlimited} />
-                  <span>Без лимита итераций</span>
+                  <span>Без лимита (защитный потолок: 50)</span>
                 </label>
                 {#if !newUnlimited}
                   <input type="number" min="1" max="20" class="w-16 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newMaxIter} />
@@ -780,7 +780,7 @@
                 <div class="flex flex-wrap items-center gap-3">
                   <label class="flex items-center gap-1.5 cursor-pointer">
                     <input type="checkbox" bind:checked={editUnlimited} />
-                    <span>Без лимита итераций</span>
+                    <span>Без лимита (защитный потолок: 50)</span>
                   </label>
                   {#if !editUnlimited}
                     <label class="flex items-center gap-1.5">
@@ -1005,8 +1005,8 @@
           style="background:var(--field);border-color:var(--line)"
           onsubmit={(e) => { e.preventDefault(); runTermCommand(); }}
         >
-          <span class="font-mono shrink-0 max-w-[220px] truncate" style="color:var(--main)" title={termCwd || "~"}>
-            {termCwd ? termCwd.split(/[\\/]/).pop() : "~"}&gt;
+          <span class="font-mono shrink-0 max-w-[260px] truncate" style:color={room.project_dir ? "var(--main)" : "var(--risk-text)"} title={room.project_dir || "Папка проекта не выбрана"}>
+            {room.project_dir ? room.project_dir : "Выберите папку проекта"}&gt;
           </span>
           <input
             class="flex-1 min-w-0 bg-transparent outline-none font-mono"

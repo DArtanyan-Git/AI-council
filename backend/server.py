@@ -50,16 +50,21 @@ async def _reminder_loop() -> None:
         try:
             await asyncio.sleep(30)
             for rem in memory.due_reminders():
-                updated = memory.update_reminder_status(rem["id"], "fired") or rem
-                await ws_manager.broadcast({"type": "reminder_due", "reminder": updated})
+                delivered = False
+                if ws_manager.active:
+                    await ws_manager.broadcast({"type": "reminder_due", "reminder": rem})
+                    delivered = True
                 if telegram_bot._running:
                     token = telegram_bot._get_token()
                     for owner in remote.pairing.active_telegram_owners():
                         if token:
                             try:
-                                await telegram_bot._send_text(token, owner["telegram_user_id"], f"⏰ Напоминание: {updated['title']}")
+                                await telegram_bot._send_text(token, owner["telegram_user_id"], f"⏰ Напоминание: {rem['title']}")
+                                delivered = True
                             except Exception:
                                 pass
+                if delivered:
+                    memory.update_reminder_status(rem["id"], "fired")
         except asyncio.CancelledError:
             break
         except Exception:
@@ -1353,9 +1358,12 @@ async def api_terminal_exec(room_id: str, req: TerminalExecReq) -> dict[str, Any
     cmd = (req.command or "").strip()
     if not cmd:
         raise HTTPException(status_code=400, detail="Пустая команда")
-    cwd = room.get("project_dir") or str(Path.home())
-    if not Path(cwd).is_dir():
-        cwd = str(Path.home())
+    cwd = (room.get("project_dir") or "").strip()
+    if not cwd or not Path(cwd).is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail="Сначала выберите существующую папку проекта в шапке режима «Работа» (запуск команд вне папки проекта запрещён).",
+        )
 
     def _run() -> dict[str, Any]:
         shell_cmd = ["powershell.exe", "-NoProfile", "-Command", cmd] if sys.platform == "win32" else ["/bin/sh", "-lc", cmd]
@@ -1673,9 +1681,23 @@ async def api_get_assistant_perms() -> dict[str, Any]:
     return {"permissions": assistant_core.computer.get_permissions()}
 
 
+def _is_local_pc_session(request: Request, authorization: str | None) -> bool:
+    """True only for the local PC browser/overlay session — NEVER for remote paired devices, tunnels, or MCP/bearer."""
+    if authorization:
+        return False
+    if auth.is_remote_host(request.headers.get("host")):
+        return False
+    sess = session_from_headers(request.headers)
+    if sess and auth.device_id_for_session(sess):
+        return False
+    return True
+
+
 @app.put("/api/assistant/permissions", dependencies=[Depends(_only_local_pc)])
 async def api_set_assistant_perms(req: AssistantPermsReq) -> dict[str, Any]:
-    return {"permissions": assistant_core.computer.set_permissions(req.model_dump(exclude_none=True))}
+    perms = assistant_core.computer.set_permissions(req.model_dump(exclude_none=True))
+    await ws_manager.broadcast({"type": "assistant_permissions_updated", "permissions": perms})
+    return {"permissions": perms}
 
 
 @app.get("/api/assistant/overlay/status")
@@ -1686,16 +1708,25 @@ async def api_overlay_status() -> dict[str, Any]:
 @app.post("/api/assistant/overlay/start", dependencies=[Depends(_only_local_pc)])
 async def api_overlay_start(request: Request) -> dict[str, Any]:
     host = request.headers.get("host", f"127.0.0.1:{config.DEFAULT_PORT}")
+    port = int(urlsplit(f"//{host}").port or config.DEFAULT_PORT)
     code = auth.issue_code()
-    main_code = auth.issue_code()
     widget_url = f"http://{host}/auth/bootstrap?code={code}&next=/?widget=1"
-    main_url = f"http://{host}/auth/bootstrap?code={main_code}"
-    return assistant_core.overlay.overlay_manager.start(widget_url, main_url=main_url)
+    return assistant_core.overlay.overlay_manager.start(widget_url, port=port)
 
 
 @app.post("/api/assistant/overlay/stop", dependencies=[Depends(_only_local_pc)])
 async def api_overlay_stop() -> dict[str, Any]:
     return assistant_core.overlay.overlay_manager.stop()
+
+
+@app.post("/api/assistant/overlay/open-main", dependencies=[Depends(_only_local_pc)])
+async def api_overlay_open_main(request: Request) -> dict[str, Any]:
+    """Mint a fresh one-time bootstrap code on demand and open the main AI Council window."""
+    host = request.headers.get("host", f"127.0.0.1:{config.DEFAULT_PORT}")
+    code = auth.issue_code()
+    fresh_url = f"http://{host}/auth/bootstrap?code={code}"
+    webbrowser.open(fresh_url)
+    return {"ok": True}
 
 
 @app.get("/api/assistant/history")
@@ -1711,53 +1742,83 @@ async def api_assistant_history() -> dict[str, Any]:
 
 
 @app.post("/api/assistant/chat")
-async def api_assistant_chat(req: AssistantChatReq) -> dict[str, Any]:
-    """Persistent unified Assistant chat with rolling compression, PC control, reminders, and AI Council self-awareness."""
+async def api_assistant_chat(
+    req: AssistantChatReq,
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Persistent unified Assistant chat with rolling compression, local-only PC control, real target routing, and verified council actions."""
     text = req.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Пустое сообщение")
     if local_cmd := voice.detect_local_command(text):
         return {"reply": "", "command": local_cmd, "zero_tokens": True}
 
+    is_local_pc = _is_local_pc_session(request, authorization)
     asst_room = storage.ensure_assistant_room()
     rid = asst_room["id"]
-    storage.add_message(rid, "user", "Вы", text, via="assistant", round_num=0)
+    user_saved = storage.add_message(rid, "user", "Вы", text, via="assistant", round_num=0)
+    await ws_manager.broadcast({"type": "assistant_message_created", "message": user_saved})
 
     captured = memory.auto_capture_from_message(text, source="assistant")
     if captured["preferences"] or captured["reminders"]:
         await ws_manager.broadcast({"type": "memory_captured", **captured})
 
-    # Fast 0-token embedded PC control ("открой YouTube", "запусти блокнот", "сделай тише", "скриншот", "окна")
-    direct = assistant_core.computer.try_direct_pc_action(text)
-    if direct is not None:
-        reply_text = direct.get("message") or direct.get("error") or "Готово."
-        meta: dict[str, Any] = {}
-        if direct.get("url"):
-            meta["images"] = [{"name": "screenshot.png", "path": direct.get("path", ""), "url": direct["url"]}]
-        saved = storage.add_message(rid, "assistant", "Ювон", reply_text, via="assistant", round_num=0, meta=meta)
-        return {
-            "reply": reply_text,
-            "speech": assistant_core.speech_ru.prepare_speech_ru(reply_text),
-            "seat_id": "assistant",
-            "seat_name": "Ювон",
-            "command": None,
-            "captured": captured,
-            "pc_action": direct,
-            "message": saved,
-            "zero_tokens": True,
-        }
+    # Local-only 0-token embedded PC control (strictly blocked for remote paired phones / tunnels!)
+    if is_local_pc:
+        direct = assistant_core.computer.try_direct_pc_action(text)
+        if direct is not None:
+            reply_text = direct.get("message") or direct.get("error") or "Готово."
+            meta: dict[str, Any] = {}
+            if direct.get("url"):
+                meta["images"] = [{"name": "screenshot.png", "path": direct.get("path", ""), "url": direct["url"]}]
+            saved = storage.add_message(rid, "assistant", "Ювон", reply_text, via="assistant", round_num=0, meta=meta)
+            await ws_manager.broadcast({"type": "assistant_message_created", "message": saved})
+            return {
+                "reply": reply_text,
+                "speech": assistant_core.speech_ru.prepare_speech_ru(reply_text),
+                "seat_id": "assistant",
+                "seat_name": "Ювон",
+                "provider_id": "local_pc",
+                "model": "0-token",
+                "command": None,
+                "captured": captured,
+                "pc_action": direct,
+                "message": saved,
+                "zero_tokens": True,
+            }
 
-    # Resolve seat from active room or assistant room
+    # Resolve seat with REAL target_mode routing (antigravity / codex / claude / ai_council)
     source_room = storage.get_room(req.room_id) if req.room_id else asst_room
     source_room = source_room or asst_room
-    seat = next((s for s in source_room["seats"] if s["id"] == req.seat_id), None) or next(
-        (s for s in source_room["seats"] if seats.is_available(s) and s["transport"] != "mcp"),
-        None,
-    )
+    perms = assistant_core.computer.get_permissions()
+    target_mode = perms.get("target_mode", "ai_council")
+    pool = [s for s in (source_room["seats"] + asst_room["seats"]) if s["transport"] != "mcp"]
+
+    seat: dict[str, Any] | None = None
+    if target_mode in ("antigravity", "codex", "claude"):
+        desired_provider = f"cli_{target_mode}"
+        seat = next((s for s in pool if s["provider_id"] == desired_provider and seats.is_available(s)), None)
+        if not seat:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Выбран исполнитель «{target_mode}», но его CLI сейчас не установлен или не выполнен вход. Проверьте «Настройки → Подключения» или переключите исполнителя на AI Council.",
+            )
+    else:
+        seat = next((s for s in source_room["seats"] if s["id"] == req.seat_id and seats.is_available(s)), None) or next(
+            (s for s in pool if seats.is_available(s)),
+            None,
+        )
     if not seat:
         raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
 
-    prompt, sys_parts = assistant_core.awareness.build_assistant_prompt(rid, seat["name"], text)
+    prompt, sys_parts = assistant_core.awareness.build_assistant_prompt(
+        rid,
+        seat["name"],
+        text,
+        exclude_msg_id=int(user_saved["id"]),
+        active_room=source_room if source_room["id"] != rid else None,
+    )
     turn_req = agents.TurnRequest(
         prompt=prompt,
         project_dir=source_room.get("project_dir", ""),
@@ -1773,36 +1834,50 @@ async def api_assistant_chat(req: AssistantChatReq) -> dict[str, Any]:
 
     clean_reply, actions = assistant_core.awareness.extract_and_strip_actions(res.content)
     executed_actions: list[dict[str, Any]] = []
-    perms = assistant_core.computer.get_permissions()
     for act in actions:
         kind = act.get("action")
         if kind == "open_url" and act.get("url"):
-            executed_actions.append({"action": kind, **assistant_core.computer.open_url(str(act["url"]))})
+            if not is_local_pc:
+                executed_actions.append({"action": kind, "ok": False, "error": "Открытие сайтов на ПК доступно только с локального компьютера."})
+            else:
+                executed_actions.append({"action": kind, **assistant_core.computer.open_url(str(act["url"]))})
         elif kind == "open_settings" and act.get("tab"):
             executed_actions.append({"action": kind, "ok": True, "tab": str(act["tab"])})
         elif kind == "create_council" and perms.get("app_control"):
             new_room = storage.create_room(title=str(act.get("title") or "Новый совет"), room_kind="council")
             q = str(act.get("question") or "").strip()
+            round_ok = True
+            round_err = ""
             if q:
                 storage.add_message(new_room["id"], "user", "Вы", q, via="assistant", round_num=1)
-                orchestrator.start_next_round(new_room["id"], user_text=q, advance_round_counter=True)
+                r_res = orchestrator.start_next_round(new_room["id"], user_text=q, advance_round_counter=True)
+                if not r_res.get("started"):
+                    round_ok = False
+                    round_err = r_res.get("error") or ("Комната занята" if r_res.get("busy") else "Не удалось запустить раунд совета")
             await ws_manager.broadcast({"type": "rooms_updated"})
-            executed_actions.append({"action": kind, "ok": True, "room_id": new_room["id"]})
+            executed_actions.append({"action": kind, "ok": round_ok, "room_id": new_room["id"], **({"error": round_err} if round_err else {})})
         elif kind == "send_to_council" and perms.get("app_control") and act.get("room_id") and act.get("question"):
             trid = str(act["room_id"])
             if storage.get_room(trid):
                 q = str(act["question"]).strip()
                 storage.add_message(trid, "user", "Вы", q, via="assistant", round_num=1)
-                orchestrator.start_next_round(trid, user_text=q, advance_round_counter=True)
-                executed_actions.append({"action": kind, "ok": True, "room_id": trid})
+                r_res = orchestrator.start_next_round(trid, user_text=q, advance_round_counter=True)
+                ok_started = bool(r_res.get("started"))
+                err_msg = "" if ok_started else (r_res.get("error") or ("Комната сейчас занята" if r_res.get("busy") else "Не удалось запустить обсуждение"))
+                executed_actions.append({"action": kind, "ok": ok_started, "room_id": trid, **({"error": err_msg} if err_msg else {})})
+            else:
+                executed_actions.append({"action": kind, "ok": False, "error": f"Комната {trid} не найдена"})
 
     saved = storage.add_message(rid, seat["id"], seat["name"], clean_reply, via="assistant", round_num=0)
+    await ws_manager.broadcast({"type": "assistant_message_created", "message": saved})
     await ws_manager.broadcast({"type": "rooms_updated"})
     return {
         "reply": clean_reply,
         "speech": assistant_core.speech_ru.prepare_speech_ru(clean_reply),
         "seat_id": seat["id"],
         "seat_name": seat["name"],
+        "provider_id": seat["provider_id"],
+        "model": seat["model"],
         "command": None,
         "captured": captured,
         "actions": executed_actions,

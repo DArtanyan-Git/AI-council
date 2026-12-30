@@ -505,13 +505,16 @@ async def run_task_loop(
         review_round = cur_round + 1
         storage.update_room(room_id, current_round=review_round, round_status="collecting")
         storage.add_message(room_id, "user", "Вы", review_prompt, via="task", round_num=review_round, phase="task_review")
-        fresh_room = storage.get_room(room_id) or room
+        fresh_room = dict(storage.get_room(room_id) or room)
+        # Verification phase MUST ALWAYS run read-only, even when review_mode == "self"!
+        fresh_room["access_mode"] = "readonly"
         review_snapshot = storage.get_messages(room_id, limit=120)
         review_results = await asyncio.gather(
             *(orchestrator._invoke_and_save(room_id, fresh_room, r["id"], review_snapshot, review_round, phase="task_review") for r in reviewers)
         )
 
-        # Evaluate reviews: ALL reviewers must approve (agree with no risks, or PASS)
+        # Evaluate reviews: ALL reviewers must EXPLICITLY approve (verdict == "agree" with no risks).
+        # [PASS] is NEVER treated as approval of work quality!
         issues: list[str] = []
         all_approved = True
         for rev_seat, rev_res in zip(reviewers, review_results):
@@ -520,6 +523,8 @@ async def run_task_loop(
                 issues.append(f"{rev_seat['name']}: ошибка проверки — {rev_res.content[:200]}")
                 continue
             if rev_res.is_pass:
+                all_approved = False
+                issues.append(f"{rev_seat['name']}: пропустил проверку ([PASS]) — требуется явное подтверждение качества")
                 continue
             _, st = parse_stance(rev_res.content, is_pass=rev_res.is_pass)
             if st.verdict != "agree" or st.risks:

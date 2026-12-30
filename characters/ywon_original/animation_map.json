@@ -1,0 +1,131 @@
+{
+ "fps": 30,
+ "point_sides": "screen",
+ "states": {
+  "idle_hover": {
+   "clip": "idle_hover",
+   "loop": true,
+   "duration_s": 4.0,
+   "blend_in_s": 0.25,
+   "priority": 0,
+   "face": "neutral"
+  },
+  "listen": {
+   "clip": "listen",
+   "loop": true,
+   "duration_s": 3.0,
+   "blend_in_s": 0.25,
+   "priority": 1,
+   "face": "neutral"
+  },
+  "think": {
+   "clip": "think",
+   "loop": true,
+   "duration_s": 3.0,
+   "blend_in_s": 0.25,
+   "priority": 1,
+   "face": "thinking"
+  },
+  "talk_a": {
+   "clip": "talk_a",
+   "loop": true,
+   "duration_s": 2.0,
+   "blend_in_s": 0.25,
+   "priority": 1,
+   "face": "neutral"
+  },
+  "talk_b": {
+   "clip": "talk_b",
+   "loop": true,
+   "duration_s": 2.0,
+   "blend_in_s": 0.25,
+   "priority": 1,
+   "face": "neutral"
+  },
+  "talk_c": {
+   "clip": "talk_c",
+   "loop": true,
+   "duration_s": 2.0,
+   "blend_in_s": 0.25,
+   "priority": 1,
+   "face": "neutral"
+  },
+  "work": {
+   "clip": "work",
+   "loop": true,
+   "duration_s": 3.0,
+   "blend_in_s": 0.25,
+   "priority": 1,
+   "face": "focused"
+  },
+  "success": {
+   "clip": "success",
+   "loop": false,
+   "duration_s": 1.6,
+   "blend_in_s": 0.15,
+   "priority": 3,
+   "face": "happy"
+  },
+  "error": {
+   "clip": "error",
+   "loop": false,
+   "duration_s": 1.6,
+   "blend_in_s": 0.15,
+   "priority": 3,
+   "face": "error"
+  },
+  "point_left": {
+   "clip": "point_left",
+   "loop": false,
+   "duration_s": 1.5,
+   "blend_in_s": 0.15,
+   "priority": 2,
+   "face": "neutral"
+  },
+  "point_right": {
+   "clip": "point_right",
+   "loop": false,
+   "duration_s": 1.5,
+   "blend_in_s": 0.15,
+   "priority": 2,
+   "face": "neutral"
+  },
+  "point_up": {
+   "clip": "point_up",
+   "loop": false,
+   "duration_s": 1.5,
+   "blend_in_s": 0.15,
+   "priority": 2,
+   "face": "neutral"
+  },
+  "point_down": {
+   "clip": "point_down",
+   "loop": false,
+   "duration_s": 1.5,
+   "blend_in_s": 0.15,
+   "priority": 2,
+   "face": "neutral"
+  },
+  "wave": {
+   "clip": "wave",
+   "loop": true,
+   "duration_s": 2.0,
+   "blend_in_s": 0.25,
+   "priority": 2,
+   "face": "happy"
+  },
+  "sleep": {
+   "clip": "sleep",
+   "loop": true,
+   "duration_s": 4.0,
+   "blend_in_s": 0.25,
+   "priority": 0,
+   "face": "sleepy"
+  }
+ },
+ "additive_layers": {
+  "breath": "engine (sin на chest)",
+  "look_at": "engine (ywon_look_target)",
+  "blink": "face_atlas.json → blink"
+ }
+}

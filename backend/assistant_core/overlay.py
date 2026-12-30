@@ -11,44 +11,91 @@ import argparse
 import ctypes
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import webbrowser
 from typing import Any
+from urllib.parse import urlsplit
+
+from .. import config
 
 # ---------- Parent-side Process Manager ----------
+
+
+def should_autostart_overlay() -> bool:
+    """Single source of truth used by cli.py, run_app.py, and desktop-tauri sidecar."""
+    from . import computer
+
+    if not OverlayManager.is_supported():
+        return False
+    return bool(computer.get_permissions().get("overlay_autostart", True))
 
 
 class OverlayManager:
     def __init__(self) -> None:
         self._proc: subprocess.Popen[str] | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._last_error: str = ""
 
     @staticmethod
     def is_supported() -> bool:
         return bool(importlib.util.find_spec("webview"))
 
+    def _poll_locked(self) -> bool:
+        if self._proc is None:
+            return False
+        rc = self._proc.poll()
+        if rc is None:
+            return True
+        # Process exited (cleanly or crashed) — harvest stderr and clear stale handle
+        err_text = ""
+        if self._proc.stderr is not None:
+            try:
+                err_text = (self._proc.stderr.read() or "").strip()
+            except Exception:
+                pass
+        if rc != 0 and err_text:
+            self._last_error = err_text[-400:]
+        self._proc = None
+        return False
+
     def is_running(self) -> bool:
         with self._lock:
-            return self._proc is not None and self._proc.poll() is None
+            return self._poll_locked()
 
     def status(self) -> dict[str, Any]:
-        return {
-            "supported": self.is_supported(),
-            "running": self.is_running(),
-            "error": self._last_error,
-        }
-
-    def start(self, bootstrap_url: str, main_url: str = "") -> dict[str, Any]:
-        if not self.is_supported():
-            self._last_error = "pywebview не установлен в текущем окружении Python"
-            return {"ok": False, **self.status()}
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                return {"ok": True, "already_running": True, **self.status()}
+            running = self._poll_locked()
+            return {
+                "supported": self.is_supported(),
+                "running": running,
+                "error": self._last_error,
+            }
+
+    def start(self, bootstrap_url: str, port: int = 0) -> dict[str, Any]:
+        if not self.is_supported():
+            with self._lock:
+                self._last_error = "pywebview не установлен в текущем окружении Python"
+            return {"ok": False, **self.status()}
+
+        if not port:
+            try:
+                port = int(urlsplit(bootstrap_url).port or config.DEFAULT_PORT)
+            except Exception:
+                port = config.DEFAULT_PORT
+
+        with self._lock:
+            if self._poll_locked():
+                return {
+                    "ok": True,
+                    "already_running": True,
+                    "supported": True,
+                    "running": True,
+                    "error": self._last_error,
+                }
             self._last_error = ""
             cmd = [
                 sys.executable,
@@ -56,9 +103,9 @@ class OverlayManager:
                 "backend.assistant_core.overlay",
                 "--url",
                 bootstrap_url,
+                "--port",
+                str(port),
             ]
-            if main_url:
-                cmd.extend(["--main-url", main_url])
             kwargs: dict[str, Any] = {
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.DEVNULL,
@@ -72,8 +119,8 @@ class OverlayManager:
             except Exception as exc:
                 self._last_error = str(exc)
                 self._proc = None
-                return {"ok": False, **self.status()}
-        return {"ok": True, **self.status()}
+                return {"ok": False, "supported": True, "running": False, "error": self._last_error}
+            return {"ok": True, "supported": True, "running": True, "error": ""}
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
@@ -109,7 +156,6 @@ def _win32_setup_window(hwnd: int) -> None:
         ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         ex = (ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED) & ~WS_EX_APPWINDOW
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
-        # Keep strictly always on top
         HWND_TOPMOST = -1
         SWP_NOMOVE = 0x0002
         SWP_NOSIZE = 0x0001
@@ -178,20 +224,37 @@ def _screen_size() -> tuple[int, int]:
     return 1920, 1080
 
 
+def _fresh_main_url(port: int) -> str:
+    """Mint a brand-new one-time bootstrap URL using the local master token so it never expires."""
+    base = f"http://127.0.0.1:{port}"
+    token = config.read_runtime(port).get("token", "")
+    if token:
+        try:
+            req = urllib.request.Request(
+                f"{base}/api/auth/bootstrap-code",
+                method="POST",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                code = json.loads(resp.read().decode("utf-8"))["code"]
+                return f"{base}/auth/bootstrap?code={code}"
+        except Exception:
+            pass
+    return f"{base}/"
+
+
 class _OverlayJsApi:
-    def __init__(self, main_url: str) -> None:
+    def __init__(self, port: int) -> None:
         self.win: Any = None
         self.hwnd: int = 0
-        self.main_url = main_url
+        self.port = port
         self._click_through = False
 
     def move_by(self, dx: float, dy: float) -> bool:
         if not self.win:
             return False
         try:
-            nx = int(self.win.x + dx)
-            ny = int(self.win.y + dy)
-            self.win.move(nx, ny)
+            self.win.move(int(self.win.x + dx), int(self.win.y + dy))
             return True
         except Exception:
             return False
@@ -223,12 +286,9 @@ class _OverlayJsApi:
         return True
 
     def open_main(self) -> bool:
-        if self.main_url:
-            import webbrowser
-
-            webbrowser.open(self.main_url)
-            return True
-        return False
+        url = _fresh_main_url(self.port)
+        webbrowser.open(url)
+        return True
 
     def close_overlay(self) -> bool:
         if self.win:
@@ -239,16 +299,16 @@ class _OverlayJsApi:
         return True
 
 
-def _run_overlay_process(url: str, main_url: str) -> int:
+def _run_overlay_process(url: str, port: int) -> int:
     import webview
 
     title = "Ywon Screen Assistant"
     sw, sh = _screen_size()
-    win_w, win_h = 540, 420
-    start_x = max(16, sw - win_w - 20)
-    start_y = max(40, sh - win_h - 64)
+    win_w, win_h = 560, 460
+    start_x = max(16, sw - win_w - 18)
+    start_y = max(40, sh - win_h - 56)
 
-    api = _OverlayJsApi(main_url)
+    api = _OverlayJsApi(port)
     win = webview.create_window(
         title=title,
         url=url,
@@ -269,8 +329,7 @@ def _run_overlay_process(url: str, main_url: str) -> int:
     stop_flag = threading.Event()
 
     def _on_loaded() -> None:
-        # Resolve HWND and apply toolwindow + topmost style
-        for _ in range(20):
+        for _ in range(25):
             hwnd = _win32_find_hwnd_by_title(title)
             if hwnd:
                 api.hwnd = hwnd
@@ -278,7 +337,6 @@ def _run_overlay_process(url: str, main_url: str) -> int:
                 break
             time.sleep(0.1)
 
-        # Global desktop cursor gaze & click-through loop (like ywon-widget main loop)
         def _cursor_loop() -> None:
             while not stop_flag.is_set():
                 info = _win32_cursor_and_rect(api.hwnd)
@@ -290,7 +348,7 @@ def _run_overlay_process(url: str, main_url: str) -> int:
                         )
                     except Exception:
                         pass
-                time.sleep(0.045)
+                time.sleep(0.04)
 
         threading.Thread(target=_cursor_loop, daemon=True).start()
 
@@ -307,9 +365,9 @@ def _run_overlay_process(url: str, main_url: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ywon transparent always-on-top desktop overlay")
     parser.add_argument("--url", required=True)
-    parser.add_argument("--main-url", default="")
+    parser.add_argument("--port", type=int, default=config.DEFAULT_PORT)
     args = parser.parse_args(argv)
-    return _run_overlay_process(args.url, args.main_url)
+    return _run_overlay_process(args.url, args.port)
 
 
 if __name__ == "__main__":

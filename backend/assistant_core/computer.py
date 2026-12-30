@@ -82,7 +82,7 @@ def get_permissions() -> dict[str, Any]:
 
 def set_permissions(updates: dict[str, Any]) -> dict[str, Any]:
     cur = get_permissions()
-    for k in ("open_links_apps", "read_screen", "input_control", "app_control"):
+    for k in ("open_links_apps", "read_screen", "input_control", "app_control", "overlay_autostart"):
         if k in updates and updates[k] is not None:
             cur[k] = bool(updates[k])
     if updates.get("target_mode") in ("ai_council", "antigravity", "codex", "claude"):
@@ -244,56 +244,85 @@ def get_clipboard() -> dict[str, Any]:
     return {"ok": True, "text": txt, "message": f"В буфере обмена:\n\n{txt[:600]}" if txt else "Буфер обмена пуст."}
 
 
+_POLITE_PREFIX = r"^(?:(?:ювон|ywon|слушай|эй|пожалуйста|плиз|можешь|попробуй)[\s,!]+)*"
+_NEGATION_OR_DISCUSS = re.compile(
+    r"(?:^|[^а-яa-z])(?:"
+    r"не\s+(?:делай|надо|нужно|открывай|запускай|включай|выключай|переключай|читай|снимай|фоткай|фотографируй|трогай|хочу|стоит|сме[йя])|"
+    r"без\s+скриншот|запрещаю|нельзя|отмени|"
+    r"объясни|расскажи|как\s+работает|что\s+такое|зачем\s+нуж|почему\s+|"
+    r"explain|how\s+does|don't|do\s+not|never\s+"
+    r")",
+    re.I,
+)
+
+
 def try_direct_pc_action(text: str) -> dict[str, Any] | None:
-    """Fast 0-token router for clear PC commands ('открой YouTube', 'запусти блокнот', 'сделай тише', 'какие окна открыты', 'переключись на...')."""
-    raw = (text or "").strip()
-    low = raw.lower()
+    """Strict 0-token router for EXPLICIT imperative PC commands only.
 
-    # 1. Switch / focus window
-    m_focus = re.match(r"^(?:пожалуйста,?\s*)?(?:переключись\s+на|перейди\s+в|покажи\s+окно|фокус\s+на)\s+(.+?)[.!?]*$", low)
-    if m_focus:
-        return focus_window(m_focus.group(1).strip())
+    Never fires on negations ('не делай снимок экрана', 'не надо без звука') or explanations
+    ('объясни, как работает буфер обмена') — those go safely to conversational LLM reasoning.
+    """
+    raw = re.sub(r"\s+", " ", (text or "").strip())
+    if not raw or len(raw) > 220:
+        return None
+    low = raw.lower().replace("ё", "е")
+    if _NEGATION_OR_DISCUSS.search(low):
+        return None
 
-    # 2. Clipboard read
-    if re.search(r"\b(?:что\s+в\s+буфере|прочитай\s+буфер|буфер\s+обмена)\b", low):
-        return get_clipboard()
+    # Strip optional polite greeting ("Ювон, пожалуйста, ...") so commands must be anchored at the start
+    cmd = re.sub(_POLITE_PREFIX, "", low).strip()
+    if not cmd:
+        return None
 
-    # 3. Open explicit URL or known site (e.g., "открой YouTube" / "открой https://...")
-    m_open = re.match(r"^(?:пожалуйста,?\s*)?(?:открой|открыть|запусти|запустить|включи|open|launch)\s+(.+?)[.!?]*$", low)
-    if m_open:
-        target = m_open.group(1).strip()
-        m_url = re.search(r"https?://\S+", raw)
-        if m_url:
-            return open_url(m_url.group(0))
-        for kw, (label, url) in KNOWN_SITES.items():
-            if kw in target:
-                res = open_url(url)
-                if res.get("ok"):
-                    res["message"] = f"Открыл **{label}** в браузере."
-                return res
-        # Try launching a local app
-        return launch_app(target)
-
-    # 4. Volume / media shortcuts
-    if re.search(r"\b(?:выключи\s+звук|без\s+звука|mute)\b", low):
-        return media_or_volume("mute")
-    if re.search(r"\b(?:сделай\s+тише|убавь\s+звук|тише\s+звук)\b", low):
-        return media_or_volume("volume_down")
-    if re.search(r"\b(?:сделай\s+громче|прибавь\s+звук|громче\s+звук)\b", low):
-        return media_or_volume("volume_up")
-    if re.search(r"\b(?:поставь\s+на\s+паузу|пауза\s+музык|продолжи\s+музык)\b", low):
-        return media_or_volume("play_pause")
-
-    # 5. Open windows list
-    if re.search(r"\b(?:какие\s+окна\s+открыты|список\s+окон|открытые\s+окна)\b", low):
+    # Exact explicit read-only queries (may end with '?')
+    if re.fullmatch(r"(?:какие\s+окна(?:\s+сейчас)?\s+открыты|список\s+окон|покажи\s+открытые\s+окна)[.!?]*", cmd):
         res = list_windows()
         if res.get("ok"):
             lines = "\n".join(f"- {w['title']}" for w in res["windows"][:15])
             res["message"] = f"Сейчас открыты окна:\n{lines}" if lines else "Видимых окон не найдено."
         return res
 
-    # 6. Screenshot
-    if re.search(r"\b(?:сделай\s+скриншот|снимок\s+экрана|сфоткай\s+экран)\b", low):
+    if re.fullmatch(r"(?:что\s+(?:сейчас\s+)?в\s+буфере(?:\s+обмена)?|прочитай\s+буфер(?:\s+обмена)?|покажи\s+буфер(?:\s+обмена)?)[.!?]*", cmd):
+        return get_clipboard()
+
+    # Remaining commands must be imperative (not general questions)
+    if raw.endswith("?"):
+        return None
+
+    # 1. Switch / focus window (anchored imperative)
+    m_focus = re.fullmatch(r"(?:переключись\s+на|перейди\s+в|покажи\s+окно|фокус\s+на)\s+(.+?)[.!]*", cmd)
+    if m_focus:
+        return focus_window(m_focus.group(1).strip())
+
+    # 2. Screenshot (anchored imperative)
+    if re.fullmatch(r"(?:сделай\s+скриншот|сделай\s+снимок\s+экрана|снимок\s+экрана|скриншот(?:\s+экрана)?|сфоткай\s+экран)[.!]*", cmd):
         return capture_screenshot()
+
+    # 3. Volume / media shortcuts (anchored imperative ONLY)
+    if re.fullmatch(r"(?:выключи\s+звук|убери\s+звук|включи\s+без\s+звука|mute)[.!]*", cmd):
+        return media_or_volume("mute")
+    if re.fullmatch(r"(?:сделай\s+тише|убавь\s+звук|тише\s+звук|потише)[.!]*", cmd):
+        return media_or_volume("volume_down")
+    if re.fullmatch(r"(?:сделай\s+громче|прибавь\s+звук|громче\s+звук|погромче)[.!]*", cmd):
+        return media_or_volume("volume_up")
+    if re.fullmatch(r"(?:поставь\s+на\s+паузу|пауза\s+музык[уи]?|продолжи\s+музык[уи]?|пауза|плей)[.!]*", cmd):
+        return media_or_volume("play_pause")
+
+    # 4. Open explicit URL, known site, or local app (anchored imperative, single short target)
+    m_open = re.fullmatch(r"(?:открой|открыть|запусти|запустить|open|launch)\s+(.+?)[.!]*", cmd)
+    if m_open:
+        target = m_open.group(1).strip()
+        if len(target.split()) > 5:
+            return None
+        m_url = re.search(r"https?://\S+", raw)
+        if m_url:
+            return open_url(m_url.group(0))
+        for kw, (label, url) in KNOWN_SITES.items():
+            if target == kw or target.startswith(kw + " ") or target.endswith(" " + kw):
+                res = open_url(url)
+                if res.get("ok"):
+                    res["message"] = f"Открыл **{label}** в браузере."
+                return res
+        return launch_app(target)
 
     return None

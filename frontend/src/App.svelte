@@ -30,6 +30,7 @@
     X,
   } from "@lucide/svelte";
   import { connectWs, del, get, patch, post, put } from "./lib/api";
+  import { assistantStore } from "./lib/assistantStore.svelte";
   import { detectOsLang, STRINGS } from "./lib/i18n";
   import type {
     ApprovalCard,
@@ -116,47 +117,19 @@
   // Free Chat mode (ordinary 1-on-1 chat)
   let freeChatSeatId = $state("");
 
-  // Real 3D / Reactor Ywon Screen Widget state + Desktop Always-on-Top Overlay status
+  // Real 3D / Reactor Ywon Screen Widget state + Desktop Always-on-Top Overlay status (unified via assistantStore)
   let widgetViewMode = $state<WidgetViewMode>(
     (typeof localStorage !== "undefined" && (localStorage.getItem("ywon_widget_mode") as WidgetViewMode)) || "character"
   );
-  let desktopOverlayRunning = $state(false);
-  let desktopOverlaySupported = $state(false);
 
   function setWidgetViewMode(next: WidgetViewMode) {
     widgetViewMode = next;
     try { localStorage.setItem("ywon_widget_mode", next); } catch { /* ignore */ }
   }
 
-  async function refreshOverlayStatus() {
-    try {
-      const st = await get("/api/assistant/overlay/status");
-      desktopOverlayRunning = !!st.running;
-      desktopOverlaySupported = !!st.supported;
-    } catch {
-      /* ignore */
-    }
-  }
-
   async function toggleDesktopOverlay() {
-    try {
-      if (desktopOverlayRunning) {
-        const res = await post("/api/assistant/overlay/stop", {});
-        desktopOverlayRunning = !!res.running;
-        toast("Экранный виджет Ювона на рабочем столе закрыт");
-      } else {
-        const res = await post("/api/assistant/overlay/start", {});
-        desktopOverlayRunning = !!res.running;
-        if (res.ok) {
-          setWidgetViewMode("hidden");
-          toast("3D Ювон закреплён на рабочем столе поверх всех окон");
-        } else {
-          toast(res.error || "Не удалось запустить экранный виджет");
-        }
-      }
-    } catch (err: any) {
-      toast(err?.message || "Ошибка запуска виджета");
-    }
+    const started = await assistantStore.toggleDesktopOverlay(toast);
+    if (started) setWidgetViewMode("hidden");
   }
 
   // Toast
@@ -287,7 +260,9 @@
   }
 
   function handleWsEvent(ev: any) {
-    if (!ev || !activeRoom) return;
+    if (!ev) return;
+    assistantStore.handleWsEvent(ev);
+    if (!activeRoom) return;
     if (ev.type === "rooms_updated") {
       get("/api/rooms").then((r) => (rooms = r.rooms || []));
       return;
@@ -916,9 +891,10 @@
         applyTheme("dark", false);
       }
       await refreshAll();
+      await assistantStore.loadHistory();
+      await assistantStore.refreshOverlayStatus();
+      disconnectWs = connectWs(handleWsEvent, (ok) => (wsConnected = ok));
       if (!isStandaloneWidget) {
-        await refreshOverlayStatus();
-        disconnectWs = connectWs(handleWsEvent, (ok) => (wsConnected = ok));
         post("/api/agents/refresh").then((st) => (agentsStatus = st)).catch(() => {});
       }
     })();
@@ -1091,14 +1067,14 @@
       <div class="p-2 rounded-xl border flex flex-col gap-1.5 text-[11px]" style="background:var(--field);border-color:var(--line)">
         <div class="flex items-center justify-between" style="color:var(--soft)">
           <span>Экранный виджет</span>
-          {#if desktopOverlayRunning}<span style="color:var(--ok)">поверх окон</span>{/if}
+          {#if assistantStore.overlayRunning}<span style="color:var(--ok)">поверх окон</span>{/if}
         </div>
         <div class="grid grid-cols-3 gap-1">
           <button
             type="button"
             class="py-1 rounded-lg"
-            style:background={widgetViewMode === "character" && !desktopOverlayRunning ? "var(--main)" : "var(--card)"}
-            style:color={widgetViewMode === "character" && !desktopOverlayRunning ? "var(--on-main)" : "var(--ink)"}
+            style:background={widgetViewMode === "character" && !assistantStore.overlayRunning ? "var(--main)" : "var(--card)"}
+            style:color={widgetViewMode === "character" && !assistantStore.overlayRunning ? "var(--on-main)" : "var(--ink)"}
             onclick={() => setWidgetViewMode("character")}
           >
             3D Ювон
@@ -1106,8 +1082,8 @@
           <button
             type="button"
             class="py-1 rounded-lg"
-            style:background={widgetViewMode === "reactor" && !desktopOverlayRunning ? "var(--main)" : "var(--card)"}
-            style:color={widgetViewMode === "reactor" && !desktopOverlayRunning ? "var(--on-main)" : "var(--ink)"}
+            style:background={widgetViewMode === "reactor" && !assistantStore.overlayRunning ? "var(--main)" : "var(--card)"}
+            style:color={widgetViewMode === "reactor" && !assistantStore.overlayRunning ? "var(--on-main)" : "var(--ink)"}
             onclick={() => setWidgetViewMode("reactor")}
           >
             Реактор
@@ -1115,22 +1091,22 @@
           <button
             type="button"
             class="py-1 rounded-lg"
-            style:background={widgetViewMode === "hidden" && !desktopOverlayRunning ? "var(--active)" : "var(--card)"}
+            style:background={widgetViewMode === "hidden" && !assistantStore.overlayRunning ? "var(--active)" : "var(--card)"}
             onclick={() => setWidgetViewMode("hidden")}
           >
             Скрыт
           </button>
         </div>
-        {#if desktopOverlaySupported}
+        {#if assistantStore.overlaySupported}
           <button
             type="button"
             class="w-full py-1 px-2 rounded-lg border text-[11px] font-medium"
-            style:background={desktopOverlayRunning ? "color-mix(in srgb, var(--risk) 15%, var(--card))" : "var(--card)"}
-            style:border-color={desktopOverlayRunning ? "var(--risk)" : "var(--main)"}
-            style:color={desktopOverlayRunning ? "var(--risk-text)" : "var(--main)"}
+            style:background={assistantStore.overlayRunning ? "color-mix(in srgb, var(--risk) 15%, var(--card))" : "var(--card)"}
+            style:border-color={assistantStore.overlayRunning ? "var(--risk)" : "var(--main)"}
+            style:color={assistantStore.overlayRunning ? "var(--risk-text)" : "var(--main)"}
             onclick={toggleDesktopOverlay}
           >
-            {desktopOverlayRunning ? "Снять с рабочего стола" : "Закрепить поверх окон Windows"}
+            {assistantStore.overlayRunning ? "Снять с рабочего стола" : "Закрепить поверх окон Windows"}
           </button>
         {/if}
       </div>
@@ -1188,6 +1164,7 @@
       </div>
       <AssistantView
         {activeRoom}
+        {lang}
         {t}
         onSummonCouncil={() => switchSection("council")}
         onOpenSettings={(tb) => (settingsTab = tb)}
@@ -1591,15 +1568,16 @@
     {/if}
 
     <!-- Real Floating 3D Character / Arc Reactor Ywon Screen Widget (hidden when OS desktop overlay is already running!) -->
-    {#if !desktopOverlayRunning}
+    {#if !assistantStore.overlayRunning}
       <YwonScreenWidget
         {activeRoom}
         {lang}
         standalone={false}
         viewMode={widgetViewMode}
-        onChangeViewMode={(m) => { setWidgetViewMode(m); refreshOverlayStatus(); }}
+        onChangeViewMode={(m) => { setWidgetViewMode(m); assistantStore.refreshOverlayStatus(); }}
         onOpenFullChat={() => switchSection("assistant")}
         onOpenSettings={(tb) => (settingsTab = tb)}
+        onSummonCouncil={() => switchSection("council")}
         onRoomChanged={(rid) => { refreshAll(); loadRoom(rid, true); }}
         onToast={toast}
       />

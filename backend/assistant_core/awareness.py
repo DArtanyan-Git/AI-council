@@ -74,10 +74,30 @@ def compress_assistant_history(room_id: str, keep_recent: int = 12) -> str:
     return new_summary
 
 
-def build_assistant_prompt(room_id: str, seat_name: str, user_text: str) -> tuple[str, list[str]]:
-    """Build compact prompt for the unified Assistant chat using rolling summary + last 12 messages + preferences."""
+def build_assistant_prompt(
+    room_id: str,
+    seat_name: str,
+    user_text: str,
+    *,
+    exclude_msg_id: int | None = None,
+    active_room: dict[str, Any] | None = None,
+) -> tuple[str, list[str]]:
+    """Build cleanly layered prompt for the unified Assistant chat without duplicating the current user message.
+
+    Layers:
+    1. Permanent user preferences (memory.py)
+    2. Active commitments & reminders
+    3. Active project/room context
+    4. Compacted rolling summary of older turns
+    5. Recent short-term dialogue (excluding the current turn already saved in DB)
+    6. Current request
+    """
     rolling = compress_assistant_history(room_id, keep_recent=12)
-    recent = storage.get_messages(room_id, limit=12)
+    recent_all = storage.get_messages(room_id, limit=14)
+    recent = [
+        m for m in recent_all
+        if m["sender"] != "system" and (exclude_msg_id is None or int(m["id"]) != int(exclude_msg_id))
+    ][-12:]
     perms = computer.get_permissions()
     prefs_block = memory.format_preferences_block()
     rems = memory.list_reminders(include_done=False)[:6]
@@ -91,8 +111,13 @@ def build_assistant_prompt(room_id: str, seat_name: str, user_text: str) -> tupl
         APP_SELF_AWARENESS_PROMPT,
         f"Текущие разрешения ПК: {json.dumps(perms, ensure_ascii=False)}. Доступные комнаты: {rooms_brief}.",
     ]
+    if active_room:
+        proj_info = f"Активная комната: «{active_room.get('title', '')}» (id={active_room.get('id', '')}, режим={active_room.get('room_kind', 'council')})"
+        if active_room.get("project_dir"):
+            proj_info += f", папка проекта: {active_room['project_dir']} ({active_room.get('access_mode', 'readonly')})"
+        system_parts.append(f"=== КОНТЕКСТ АКТИВНОГО ПРОЕКТА ===\n{proj_info}")
     if perms.get("target_mode") and perms["target_mode"] != "ai_council":
-        system_parts.append(f"Режим надстройки активен: приоритетная внешняя среда — {perms['target_mode']}.")
+        system_parts.append(f"Активный исполнитель: {perms['target_mode']} (маршрутизируется напрямую в этот провайдер).")
     if prefs_block:
         system_parts.append(prefs_block)
     if rem_block:
@@ -105,7 +130,6 @@ def build_assistant_prompt(room_id: str, seat_name: str, user_text: str) -> tupl
         hist = "\n".join(
             f"{'Пользователь' if m['sender'] == 'user' else m['sender_label']}: {(m['content'] or '')[:500]}"
             for m in recent
-            if m["sender"] != "system"
         )
         if hist:
             parts.append(f"=== ПОСЛЕДНИЕ СООБЩЕНИЯ ===\n{hist}\n")

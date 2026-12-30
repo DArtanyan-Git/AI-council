@@ -44,30 +44,22 @@ def main(argv: list[str] | None = None) -> int:
         code = server.auth.issue_code()
         url = f"http://127.0.0.1:{port}/auth/bootstrap?code={code}"
 
-        # Also auto-start the always-on-top transparent 3D Ywon desktop overlay if enabled
+        # Unified overlay autostart policy (same as run_app.py and desktop-tauri sidecar)
         from . import assistant_core, storage
 
         storage.init_db()
-        perms = assistant_core.computer.get_permissions()
-        auto_widget = (
-            not args.no_widget
-            and bool(perms.get("overlay_autostart", True))
-            and assistant_core.overlay.overlay_manager.is_supported()
-        )
+        auto_widget = not args.no_widget and assistant_core.overlay.should_autostart_overlay()
         widget_url = ""
-        main_reopen_url = ""
         if auto_widget:
             wcode = server.auth.issue_code()
-            mcode = server.auth.issue_code()
             widget_url = f"http://127.0.0.1:{port}/auth/bootstrap?code={wcode}&next=/?widget=1"
-            main_reopen_url = f"http://127.0.0.1:{port}/auth/bootstrap?code={mcode}"
 
         def _open_later() -> None:
             time.sleep(0.85)
             webbrowser.open(url)
             if auto_widget and widget_url:
                 time.sleep(0.4)
-                assistant_core.overlay.overlay_manager.start(widget_url, main_url=main_reopen_url)
+                assistant_core.overlay.overlay_manager.start(widget_url, port=port)
 
         threading.Thread(target=_open_later, daemon=True).start()
         print(f"AI Council {config.APP_VERSION} -> http://127.0.0.1:{port}/ (opening browser...)", flush=True)
