@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import {
     Check,
     Eye,
@@ -147,6 +147,41 @@
   let termHistIdx = -1;
 
   // ---------- Preview ----------
+  const tabs = $derived([
+        { id: "tasks" as WorkTab, label: t.ui.tasks, Icon: ListTodo },
+        { id: "chat" as WorkTab, label: t.ui.chat, Icon: MessageSquare },
+        { id: "files" as WorkTab, label: t.ui.files, Icon: FileCode2 },
+        { id: "changes" as WorkTab, label: t.ui.changes, Icon: GitCompare },
+        { id: "terminal" as WorkTab, label: t.ui.terminal, Icon: TerminalIcon },
+        { id: "preview" as WorkTab, label: t.ui.preview, Icon: Eye },
+      ]);
+  let frameUrl = $state("");
+  let previewState = $state<"idle" | "loading" | "ready" | "error">("idle");
+  let probe: AbortController | undefined;
+
+  async function openPreview() {
+    probe?.abort();
+    const request = new AbortController();
+    probe = request;
+    frameUrl = "";
+    previewState = "loading";
+    const timeout = window.setTimeout(() => request.abort(), 8000);
+    try {
+      const url = new URL(previewUrl.trim());
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === location.origin) throw new Error();
+      const response = await fetch(url, { signal: request.signal, mode: "no-cors", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+      if (response.type !== "opaque" && !response.ok) throw new Error();
+      if (probe === request) {
+        frameUrl = url.href;
+        previewState = "ready";
+      }
+    } catch {
+      if (probe === request) previewState = "error";
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
   let previewUrl = $state("http://127.0.0.1:5173");
 
   function syncEditFields(task: TaskCard | null) {
@@ -201,10 +236,10 @@
         onRoomChanged(updated.room);
         termCwd = res.path;
         await loadFiles();
-        onToast(`Папка проекта: ${res.path}`);
+        onToast(`${t.ui.projectFolder} ${res.path}`);
       }
     } catch (err: any) {
-      onToast(err?.message || "Не удалось выбрать папку");
+      onToast(err?.message || t.ui.couldNotSelectFolder);
     }
   }
 
@@ -224,7 +259,7 @@
 
   async function openFile(path: string, force = false) {
     if (!force && isDirty && path !== activeFile) {
-      if (!window.confirm(`В файле «${activeFile}» есть несохранённые изменения. Переключиться без сохранения?`)) {
+      if (!window.confirm(`${t.ui.file}${activeFile}${t.ui.hasUnsavedChangesSwitchWithoutSaving}`)) {
         return;
       }
     }
@@ -235,7 +270,7 @@
       savedContent = fileContent;
       mountEditor(fileContent, path);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось открыть файл");
+      onToast(err?.message || t.ui.couldNotOpenFile);
     }
   }
 
@@ -244,9 +279,9 @@
     try {
       await post(`/api/rooms/${room.id}/project/save-file`, { path: activeFile, content: fileContent });
       savedContent = fileContent;
-      if (!silent) onToast(`Сохранено: ${activeFile}`);
+      if (!silent) onToast(`${t.ui.saved} ${activeFile}`);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось сохранить");
+      onToast(err?.message || t.ui.couldNotSave);
     }
   }
 
@@ -254,7 +289,7 @@
     if (!activeFile) return;
     fileContent = savedContent;
     mountEditor(savedContent, activeFile);
-    onToast("Изменения в файле отменены");
+    onToast(t.ui.fileChangesDiscarded);
   }
 
   async function loadSnapshots() {
@@ -275,9 +310,9 @@
     selectedFiles = Object.fromEntries(snap.changed_files.map((f) => [f.path, true]));
     try {
       const res = await get(`/api/rooms/${room.id}/snapshots/${snap.id}/diff`);
-      activePatch = res.patch || "(нет изменений)";
+      activePatch = res.patch || t.ui.noChanges;
     } catch (err: any) {
-      activePatch = err?.message || "Diff недоступен";
+      activePatch = err?.message || t.ui.diffUnavailable;
     }
   }
 
@@ -287,16 +322,16 @@
       .filter(([, on]) => on)
       .map(([p]) => p);
     if (!chosen.length) {
-      onToast("Отметьте хотя бы один файл");
+      onToast(t.ui.selectAtLeastOneFile);
       return;
     }
     try {
       const res = await post(`/api/rooms/${room.id}/snapshots/${activeSnapId}/rollback`, { files: chosen, merge });
       rollbackReport = res;
-      onToast(`Восстановлено: ${res.restored.length + res.deleted.length + res.merged.length}, пропущено ручных правок: ${res.skipped_modified.length}`);
+      onToast(`${t.ui.restored} ${res.restored.length + res.deleted.length + res.merged.length}${t.ui.manualChangesSkipped} ${res.skipped_modified.length}`);
       await loadSnapshots();
     } catch (err: any) {
-      onToast(err?.message || "Ошибка отката");
+      onToast(err?.message || t.ui.rollbackFailed);
     }
   }
 
@@ -326,15 +361,15 @@
       showFromCouncilPicker = false;
       editingTask = true;
       await loadTasks();
-      onToast(`Создана карточка из совета «${sourceRoom.title}»`);
+      onToast(`${t.ui.createdATaskFromCouncil}${sourceRoom.title}»`);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось создать задание");
+      onToast(err?.message || t.ui.couldNotCreateAssignment);
     }
   }
 
   async function createManualTask() {
     if (!newTitle.trim()) {
-      onToast("Введите название задачи");
+      onToast(t.ui.enterATaskTitle);
       return;
     }
     try {
@@ -354,9 +389,9 @@
       newTitle = "";
       newGoal = "";
       await loadTasks();
-      onToast("Задача создана");
+      onToast(t.ui.taskCreated);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось создать задачу");
+      onToast(err?.message || t.ui.couldNotCreateTask);
     }
   }
 
@@ -379,9 +414,9 @@
       syncEditFields(activeTask);
       editingTask = false;
       await loadTasks();
-      onToast("Карточка задачи обновлена");
+      onToast(t.ui.taskUpdated);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось сохранить задачу");
+      onToast(err?.message || t.ui.couldNotSaveTask);
     }
   }
 
@@ -392,9 +427,9 @@
       activeTask = res.task;
       syncEditFields(activeTask);
       await loadTasks();
-      onToast("Задание утверждено");
+      onToast(t.ui.taskApproved);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка утверждения");
+      onToast(err?.message || t.ui.approvalFailed);
     }
   }
 
@@ -407,9 +442,9 @@
       syncEditFields(activeTask);
       await loadTasks();
       await onRefreshRoom();
-      onToast(`Задание: ${res.task.status_label}`);
+      onToast(`${t.ui.task} ${res.task.status_label}`);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка запуска задания");
+      onToast(err?.message || t.ui.couldNotStartTask);
     } finally {
       runningTaskId = null;
     }
@@ -434,7 +469,7 @@
       }, 60);
     } catch (err: any) {
       chatDraft = text;
-      onToast(err?.message || "Не удалось отправить сообщение");
+      onToast(err?.message || t.ui.couldNotSendMessage);
     } finally {
       chatSending = false;
     }
@@ -473,11 +508,11 @@
     if (termLines.length) {
       for (const ln of termLines) term.writeln(ln);
     } else {
-      writeTermLine(`\x1b[32mAI Council Terminal\x1b[0m  ${termCwd || "(папка проекта не выбрана — используется домашняя)"}`);
+      writeTermLine(`\x1b[32mAI Council Terminal\x1b[0m  ${termCwd || t.ui.chooseAProjectFolderToRun}`);
       for (const m of messages) {
         for (const tool of m.meta?.tools || []) {
           if (tool.name === "run_command" || tool.name === "shell") {
-            writeTermLine(`\x1b[90m[агент]\x1b[0m $ ${tool.detail}  [${tool.ok ? "OK" : "ERR"}]`);
+            writeTermLine(`${t.ui.terminalAgentPrefix} ${tool.detail}  [${tool.ok ? "OK" : "ERR"}]`);
           }
         }
       }
@@ -506,18 +541,15 @@
           writeTermLine(`\x1b[31m${line}\x1b[0m`);
         }
       }
-      writeTermLine(res.ok ? "\x1b[32m✓ Код выхода: 0\x1b[0m" : `\x1b[31m✕ Код выхода: ${res.returncode}\x1b[0m`);
+      writeTermLine(res.ok ? t.ui.exitCode0 : `${t.ui.terminalExitPrefix} ${res.returncode}\x1b[0m`);
     } catch (err: any) {
-      writeTermLine(`\x1b[31mОшибка: ${err?.message || "не удалось выполнить"}\x1b[0m`);
+      writeTermLine(`${t.ui.terminalErrorPrefix} ${err?.message || t.ui.couldNotExecute}\x1b[0m`);
     } finally {
       termBusy = false;
     }
   }
 
   onMount(() => {
-    loadFiles();
-    loadSnapshots();
-    loadTasks();
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && tab === "files" && activeFile) {
         e.preventDefault();
@@ -529,6 +561,7 @@
   });
 
   onDestroy(() => {
+    probe?.abort();
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     editorView?.destroy();
     term?.dispose();
@@ -537,9 +570,7 @@
   $effect(() => {
     room.id;
     termCwd = room.project_dir || "";
-    loadFiles();
-    loadSnapshots();
-    loadTasks();
+    untrack(() => { loadFiles(); loadSnapshots(); loadTasks(); });
   });
 
   $effect(() => {
@@ -560,24 +591,20 @@
 </script>
 
 <div class="flex flex-col h-full min-h-0">
-  <header class="flex items-center gap-2 px-4 py-2 border-b flex-wrap shrink-0" style="border-color:var(--line);background:var(--side)">
+  <header class="work-header flex items-center gap-2 px-4 py-2 border-b flex-wrap shrink-0" style="border-color:var(--line);background:var(--side)">
     <div class="flex items-center gap-2 mr-2 min-w-0">
-      <strong class="text-sm truncate" style="font-family:var(--display)">{room.title}</strong>
-      <button type="button" class="ghost text-xs flex items-center gap-1" onclick={pickProjectDir} title="Выбрать папку проекта">
+      <strong title={room.title} class="text-sm truncate" style="font-family:var(--display)">{room.title}</strong>
+      <button type="button" class="ghost text-xs flex items-center gap-1" onclick={pickProjectDir} title={room.project_dir || t.ui.chooseProjectFolder}>
         <FolderOpen size={14} />
-        <span class="max-w-[160px] truncate">{room.project_dir ? room.project_dir.split(/[\\/]/).pop() : "Выбрать папку"}</span>
+        <span class="max-w-[160px] truncate">{room.project_dir ? room.project_dir.split(/[\\/]/).pop() : t.ui.chooseFolder}</span>
       </button>
     </div>
 
-    <div class="flex gap-1 flex-wrap flex-1">
-      {#each [
-        { id: "tasks" as WorkTab, label: "Задачи", Icon: ListTodo },
-        { id: "chat" as WorkTab, label: "Чат", Icon: MessageSquare },
-        { id: "files" as WorkTab, label: "Файлы", Icon: FileCode2 },
-        { id: "changes" as WorkTab, label: "Изменения", Icon: GitCompare },
-        { id: "terminal" as WorkTab, label: "Терминал", Icon: TerminalIcon },
-        { id: "preview" as WorkTab, label: "Предпросмотр", Icon: Eye },
-      ] as item (item.id)}
+    <select class="work-select" bind:value={tab} aria-label={t.ui.projectSection}>
+      {#each tabs as item}<option value={item.id}>{item.label}</option>{/each}
+    </select>
+    <div class="work-tabs flex gap-1 flex-wrap flex-1">
+      {#each tabs as item (item.id)}
         <button
           type="button"
           class="text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5"
@@ -591,8 +618,8 @@
       {/each}
     </div>
 
-    <button type="button" class="ghost text-xs flex items-center gap-1" onclick={onOpenDrawer}>
-      <Settings2 size={14} /> Модели и права
+    <button type="button" class="ghost text-xs flex items-center gap-1" onclick={onOpenDrawer} aria-label={t.ui.modelsAndPermissions} title={t.ui.modelsAndPermissions}>
+      <Settings2 size={14} /> <span>{t.ui.modelsAndPermissions}</span>
     </button>
   </header>
 
@@ -607,20 +634,20 @@
               class="btn-main text-xs flex items-center justify-center gap-1"
               onclick={() => { showManualCreate = !showManualCreate; showFromCouncilPicker = false; }}
             >
-              <Plus size={14} /> Новая задача
+              <Plus size={14} /> {t.ui.newTask}
             </button>
             <button
               type="button"
               class="btn-sec text-xs flex items-center justify-center gap-1"
               onclick={() => { showFromCouncilPicker = !showFromCouncilPicker; showManualCreate = false; }}
             >
-              Из совета
+              {t.ui.fromCouncil}
             </button>
           </div>
 
           {#if showFromCouncilPicker}
             <div class="p-2.5 rounded-xl border flex flex-col gap-1.5 text-xs" style="background:var(--card);border-color:var(--main)">
-              <div class="font-semibold">Выберите чат совета:</div>
+              <div class="font-semibold">{t.ui.chooseACouncilChat}</div>
               {#each councilRooms as cr (cr.id)}
                 <button
                   type="button"
@@ -629,21 +656,21 @@
                   onclick={() => createTaskFromCouncil(cr)}
                 >
                   <span class="font-medium truncate">{cr.title}</span>
-                  <small>{cr.summary_digest ? "Есть итоговый вердикт" : `Раундов: ${cr.current_round}`}</small>
+                  <small>{cr.summary_digest ? t.ui.finalVerdictAvailable : `${t.ui.rounds} ${cr.current_round}`}</small>
                 </button>
               {:else}
-                <p style="color:var(--soft)">Чатов совета пока нет.</p>
+                <p style="color:var(--soft)">{t.ui.noCouncilChatsYet}</p>
               {/each}
             </div>
           {/if}
 
           {#if showManualCreate}
             <div class="p-3 rounded-xl border flex flex-col gap-2 text-xs" style="background:var(--card);border-color:var(--main)">
-              <div class="font-semibold">Создать задачу вручную</div>
-              <input class="px-2.5 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newTitle} placeholder="Название задачи" />
-              <textarea rows="3" class="px-2.5 py-1.5 rounded-lg border resize-y" style="background:var(--field);border-color:var(--line)" bind:value={newGoal} placeholder="Подробная цель и требования…"></textarea>
+              <div class="font-semibold">{t.ui.createTaskManually}</div>
+              <input class="px-2.5 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newTitle} placeholder={t.ui.taskTitle} />
+              <textarea rows="3" class="px-2.5 py-1.5 rounded-lg border resize-y" style="background:var(--field);border-color:var(--line)" bind:value={newGoal} placeholder={t.ui.detailedGoalAndRequirements}></textarea>
               <label class="flex flex-col gap-0.5">
-                <span style="color:var(--soft)">Исполнитель</span>
+                <span style="color:var(--soft)">{t.ui.executor}</span>
                 <select class="px-2 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newExecId}>
                   {#each runnableSeats as s}
                     <option value={s.id}>{s.name} ({s.model || s.app})</option>
@@ -651,34 +678,34 @@
                 </select>
               </label>
               <label class="flex flex-col gap-0.5">
-                <span style="color:var(--soft)">Проверка после выполнения</span>
+                <span style="color:var(--soft)">{t.ui.reviewAfterCompletion}</span>
                 <select class="px-2 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newReviewMode}>
-                  <option value="peer">Другой моделью (независимое ревью)</option>
-                  <option value="self">Самопроверка + тесты исполнителем</option>
-                  <option value="none">Без этапа проверки</option>
+                  <option value="peer">{t.ui.independentReviewByAnotherModel}</option>
+                  <option value="self">{t.ui.selfReviewAndTests}</option>
+                  <option value="none">{t.ui.skipReview}</option>
                 </select>
               </label>
               {#if newReviewMode === "peer"}
                 <select class="px-2 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newReviewerId}>
-                  <option value="">Все остальные участники</option>
+                  <option value="">{t.ui.allOtherMembers}</option>
                   {#each runnableSeats.filter((s) => s.id !== newExecId) as s}
-                    <option value={s.id}>Проверяет: {s.name}</option>
+                    <option value={s.id}>{t.ui.reviewer} {s.name}</option>
                   {/each}
                 </select>
               {/if}
               <div class="flex items-center justify-between gap-2">
                 <label class="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" bind:checked={newUnlimited} />
-                  <span>Без лимита (защитный потолок: 50)</span>
+                  <span>{t.ui.unlimitedSafetyCapOf50}</span>
                 </label>
                 {#if !newUnlimited}
                   <input type="number" min="1" max="20" class="w-16 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newMaxIter} />
                 {/if}
               </div>
-              <input type="number" step="0.1" min="0" class="px-2.5 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newBudget} placeholder="Бюджет $ (пусто = без лимита)" />
+              <input type="number" step="0.1" min="0" class="px-2.5 py-1.5 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={newBudget} placeholder={t.ui.budgetInUSDLeaveBlankFor} />
               <div class="flex gap-1.5">
-                <button type="button" class="btn-main text-xs flex-1" onclick={createManualTask}>Создать</button>
-                <button type="button" class="ghost text-xs" onclick={() => (showManualCreate = false)}>Отмена</button>
+                <button type="button" class="btn-main text-xs flex-1" onclick={createManualTask}>{t.ui.create}</button>
+                <button type="button" class="ghost text-xs" onclick={() => (showManualCreate = false)}>{t.ui.cancel}</button>
               </div>
             </div>
           {/if}
@@ -697,12 +724,12 @@
             >
               <span class="text-sm font-semibold truncate">{item.title}</span>
               <small>
-                {item.status_label} · итерация {item.iteration}/{item.max_iterations === 0 ? "∞" : item.max_iterations}
+                {item.status_label} {t.ui.iteration} {item.iteration}/{item.max_iterations === 0 ? "∞" : item.max_iterations}
               </small>
             </button>
           {:else}
             <p class="text-xs p-2" style="color:var(--soft)">
-              Создайте задачу вручную или выберите обсуждение из совета выше.
+              {t.ui.createATaskOrSelectA}
             </p>
           {/each}
         </div>
@@ -713,17 +740,17 @@
               <div>
                 <h3 style="font:var(--h2)">{activeTask.title}</h3>
                 <small>
-                  {activeTask.status_label} · итерации: {activeTask.iteration}/{activeTask.max_iterations === 0 ? "без лимита" : activeTask.max_iterations}
-                  · проверка: {activeTask.review_mode === "self" ? "самопроверка" : activeTask.review_mode === "none" ? "выключена" : "независимая"}
+                  {activeTask.status_label} {t.ui.iterations} {activeTask.iteration}/{activeTask.max_iterations === 0 ? t.ui.unlimited : activeTask.max_iterations}
+                  {t.ui.review} {activeTask.review_mode === "self" ? t.ui.selfReview : activeTask.review_mode === "none" ? t.ui.off : t.ui.independent}
                 </small>
               </div>
               <div class="flex gap-2 flex-wrap">
                 <button type="button" class="btn-sec text-xs" onclick={() => (editingTask = !editingTask)}>
-                  {editingTask ? "Закрыть редактор" : "Редактировать"}
+                  {editingTask ? t.ui.closeEditor : t.ui.edit}
                 </button>
                 {#if activeTask.status === "draft" || activeTask.status === "error"}
                   <button type="button" class="btn-sec text-xs flex items-center gap-1" onclick={approveActiveTask}>
-                    <Check size={14} /> Утвердить
+                    <Check size={14} /> {t.ui.approve}
                   </button>
                 {/if}
                 {#if activeTask.status === "approved"}
@@ -733,7 +760,7 @@
                     disabled={runningTaskId === activeTask.id}
                     onclick={runActiveTask}
                   >
-                    <Play size={14} /> {runningTaskId === activeTask.id ? "Выполняется…" : t.runWork}
+                    <Play size={14} /> {runningTaskId === activeTask.id ? t.ui.running : t.runWork}
                   </button>
                 {/if}
               </div>
@@ -747,10 +774,10 @@
 
             {#if editingTask}
               <div class="p-4 rounded-2xl border flex flex-col gap-2.5 text-xs" style="background:var(--card);border-color:var(--main)">
-                <input class="px-3 py-2 rounded-xl border font-semibold" style="background:var(--field);border-color:var(--line)" bind:value={editTitle} placeholder="Название" />
+                <input class="px-3 py-2 rounded-xl border font-semibold" style="background:var(--field);border-color:var(--line)" bind:value={editTitle} placeholder={t.ui.title} />
                 <div class="grid md:grid-cols-3 gap-2">
                   <label class="flex flex-col gap-1">
-                    <span style="color:var(--soft)">Исполнитель</span>
+                    <span style="color:var(--soft)">{t.ui.executor}</span>
                     <select class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={editExecId}>
                       {#each runnableSeats as s}
                         <option value={s.id}>{s.name} ({s.model || s.app})</option>
@@ -758,18 +785,18 @@
                     </select>
                   </label>
                   <label class="flex flex-col gap-1">
-                    <span style="color:var(--soft)">Режим проверки</span>
+                    <span style="color:var(--soft)">{t.ui.reviewMode}</span>
                     <select class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={editReviewMode}>
-                      <option value="peer">Независимая (другая модель)</option>
-                      <option value="self">Самопроверка + тесты</option>
-                      <option value="none">Без проверки</option>
+                      <option value="peer">{t.ui.independentAnotherModel}</option>
+                      <option value="self">{t.ui.selfReviewAndTestsLabel}</option>
+                      <option value="none">{t.ui.noReview}</option>
                     </select>
                   </label>
                   {#if editReviewMode === "peer"}
                     <label class="flex flex-col gap-1">
-                      <span style="color:var(--soft)">Кто проверяет</span>
+                      <span style="color:var(--soft)">{t.ui.reviewerLabel}</span>
                       <select class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={editReviewerId}>
-                        <option value="">Все остальные</option>
+                        <option value="">{t.ui.allOthers}</option>
                         {#each runnableSeats.filter((s) => s.id !== editExecId) as s}
                           <option value={s.id}>{s.name}</option>
                         {/each}
@@ -780,25 +807,25 @@
                 <div class="flex flex-wrap items-center gap-3">
                   <label class="flex items-center gap-1.5 cursor-pointer">
                     <input type="checkbox" bind:checked={editUnlimited} />
-                    <span>Без лимита (защитный потолок: 50)</span>
+                    <span>{t.ui.unlimitedSafetyCapOf50}</span>
                   </label>
                   {#if !editUnlimited}
                     <label class="flex items-center gap-1.5">
-                      <span>Лимит итераций:</span>
+                      <span>{t.ui.iterationLimit}</span>
                       <input type="number" min="1" max="20" class="w-16 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={editMaxIter} />
                     </label>
                   {/if}
                   <label class="flex items-center gap-1.5">
-                    <span>Бюджет ($):</span>
-                    <input type="number" step="0.1" min="0" class="w-24 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={editBudget} placeholder="без лимита" />
+                    <span>{t.ui.budget}</span>
+                    <input type="number" step="0.1" min="0" class="w-24 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={editBudget} placeholder={t.ui.unlimited} />
                   </label>
                 </div>
                 <textarea rows="10" class="px-3 py-2 rounded-xl border font-mono text-xs resize-y" style="background:var(--field);border-color:var(--line)" bind:value={editContent}></textarea>
                 <div class="flex gap-2">
                   <button type="button" class="btn-main text-xs flex items-center gap-1" onclick={saveEditedTask}>
-                    <Save size={14} /> Сохранить изменения
+                    <Save size={14} /> {t.ui.saveChanges}
                   </button>
-                  <button type="button" class="ghost text-xs" onclick={() => (editingTask = false)}>Отмена</button>
+                  <button type="button" class="ghost text-xs" onclick={() => (editingTask = false)}>{t.ui.cancel}</button>
                 </div>
               </div>
             {:else}
@@ -807,7 +834,7 @@
               </div>
             {/if}
           {:else}
-            <p class="text-sm" style="color:var(--soft)">Выберите задачу слева, создайте новую вручную или возьмите итог из чата совета.</p>
+            <p class="text-sm" style="color:var(--soft)">{t.ui.selectATaskCreateOneOr}</p>
           {/if}
         </div>
       </div>
@@ -817,7 +844,7 @@
       <div class="flex flex-col h-full min-h-0">
         <div class="flex items-center justify-between gap-2 px-4 py-2 border-b text-xs shrink-0" style="border-color:var(--line);background:var(--field)">
           <div class="flex items-center gap-2 flex-wrap">
-            <span style="color:var(--soft)">Собеседник / исполнитель:</span>
+            <span style="color:var(--soft)">{t.ui.chatWith}</span>
             <select class="px-2.5 py-1 rounded-lg border" style="background:var(--card);border-color:var(--line)" bind:value={chatSeatId}>
               {#each runnableSeats as s}
                 <option value={s.id}>{s.name} ({s.model || s.app}){s.is_executor ? " ✦" : ""}</option>
@@ -825,7 +852,7 @@
             </select>
           </div>
           <span style="color:var(--soft)">
-            Доступ к папке: <strong>{room.access_mode === "full" ? "Чтение и изменение" : "Только чтение"}</strong>
+            {t.ui.folderAccess} <strong>{room.access_mode === "full" ? t.ui.readAndWrite : t.ui.readOnly}</strong>
           </span>
         </div>
 
@@ -853,7 +880,7 @@
             </div>
           {:else}
             <div class="p-8 text-center rounded-2xl border text-sm" style="background:var(--card);border-color:var(--line);color:var(--soft)">
-              Напишите задачу исполнителю напрямую — можно обсуждать проект, править файлы, запускать тесты и управлять работой вживую.
+              {t.ui.sendATaskDirectlyToThe}
             </div>
           {/each}
         </div>
@@ -868,7 +895,7 @@
             class="flex-1 px-3 py-2 rounded-xl border text-sm resize-none"
             style="background:var(--field);border-color:var(--line)"
             bind:value={chatDraft}
-            placeholder="Напишите задачу, уточнение или правку для исполнителя… (Enter — отправить)"
+            placeholder={t.ui.describeATaskOrChangeEnter}
             onkeydown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -877,7 +904,7 @@
             }}
           ></textarea>
           <button type="submit" class="btn-main text-xs flex items-center gap-1.5 py-2.5" disabled={chatSending || busy || !chatDraft.trim()}>
-            <Send size={14} /> {chatSending || busy ? "Работает…" : "Отправить"}
+            <Send size={14} /> {chatSending || busy ? t.ui.working : t.ui.send}
           </button>
         </form>
       </div>
@@ -891,7 +918,7 @@
             <input
               class="flex-1 min-w-0 text-xs bg-transparent outline-none"
               bind:value={fileFilter}
-              placeholder="Фильтр файлов…"
+              placeholder={t.ui.filterFiles}
             />
           </div>
           <div class="flex-1 min-h-0 overflow-y-auto p-1.5 flex flex-col gap-0.5">
@@ -907,17 +934,17 @@
                 {f.path}
               </button>
             {:else}
-              <p class="text-xs p-2" style="color:var(--soft)">{room.project_dir ? "Файлы не найдены" : t.folderNone}</p>
+              <p class="text-xs p-2" style="color:var(--soft)">{room.project_dir ? t.ui.noFilesFound : t.folderNone}</p>
             {/each}
           </div>
         </div>
         <div class="flex flex-col h-full min-h-0">
           <div class="flex items-center justify-between gap-2 px-3 py-2 border-b text-xs shrink-0 flex-wrap" style="border-color:var(--line)">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="truncate font-medium">{activeFile || "Выберите файл слева"}</span>
+              <span class="truncate font-medium">{activeFile || t.ui.selectAFile}</span>
               {#if activeFile}
                 <span class="px-1.5 py-0.5 rounded-md text-[11px]" style:color={isDirty ? "var(--risk-text)" : "var(--ok)"} style="background:var(--field)">
-                  {isDirty ? "• Не сохранено" : "✓ Сохранено"}
+                  {isDirty ? t.ui.unsaved : t.ui.savedLabel}
                 </span>
               {/if}
             </div>
@@ -925,15 +952,15 @@
               <div class="flex items-center gap-2">
                 <label class="flex items-center gap-1 cursor-pointer" style="color:var(--soft)">
                   <input type="checkbox" bind:checked={autoSave} />
-                  <span>Автосохранение</span>
+                  <span>{t.ui.autosave}</span>
                 </label>
                 {#if isDirty}
                   <button type="button" class="btn-sec text-xs flex items-center gap-1" onclick={revertActiveFile}>
-                    <RotateCcw size={13} /> Отменить правки
+                    <RotateCcw size={13} /> {t.ui.discardChanges}
                   </button>
                 {/if}
                 <button type="button" class="btn-main text-xs flex items-center gap-1" disabled={!isDirty} onclick={() => saveActiveFile(false)}>
-                  <Save size={13} /> Сохранить
+                  <Save size={13} /> {t.ui.save}
                 </button>
               </div>
             {/if}
@@ -954,11 +981,11 @@
               style="border-color:var(--line)"
               onclick={() => selectSnapshot(snap)}
             >
-              <span class="text-sm font-semibold">Снимок #{snap.id} · Раунд {snap.round_num}</span>
-              <small>{snap.changed_files.length} файлов {snap.rolled_back_at ? "· откатан" : ""}</small>
+              <span class="text-sm font-semibold">{t.ui.snapshot}{snap.id} {t.ui.round} {snap.round_num}</span>
+              <small>{snap.changed_files.length} {t.ui.filesLabel} {snap.rolled_back_at ? t.ui.rolledBack : ""}</small>
             </button>
           {:else}
-            <p class="text-xs p-2" style="color:var(--soft)">Снимков изменений пока нет.</p>
+            <p class="text-xs p-2" style="color:var(--soft)">{t.ui.noSnapshotsYet}</p>
           {/each}
         </div>
         <div class="p-4 overflow-y-auto flex flex-col gap-3">
@@ -983,15 +1010,15 @@
             {/if}
             {#if rollbackReport}
               <div class="p-3 rounded-xl border text-xs flex flex-col gap-1" style="background:var(--card);border-color:var(--line)">
-                <div>Восстановлено: {rollbackReport.restored.join(", ") || "—"} | Удалено новых: {rollbackReport.deleted.join(", ") || "—"} | Слито (3-way): {rollbackReport.merged.join(", ") || "—"}</div>
+                <div>{t.ui.restored} {rollbackReport.restored.join(", ") || "—"} {t.ui.newFilesRemoved} {rollbackReport.deleted.join(", ") || "—"} {t.ui.merged3Way} {rollbackReport.merged.join(", ") || "—"}</div>
                 {#each rollbackReport.skipped_modified || [] as sk}
-                  <div style="color:var(--risk-text)">Сохранены ваши ручные правки: {sk.path} ({sk.reason})</div>
+                  <div style="color:var(--risk-text)">{t.ui.manualEditsPreserved} {sk.path} ({sk.reason})</div>
                 {/each}
               </div>
             {/if}
             <pre class="text-xs p-3 rounded-xl overflow-x-auto border" style="background:var(--field);border-color:var(--line)">{#each activePatch.split("\n") as line}<span class:diff-add={line.startsWith("+") && !line.startsWith("+++")} class:diff-del={line.startsWith("-") && !line.startsWith("---")} class:diff-hunk={line.startsWith("@@")}>{line + "\n"}</span>{/each}</pre>
           {:else}
-            <p class="text-sm" style="color:var(--soft)">Выберите снимок слева, чтобы посмотреть diff и безопасно откатить файлы.</p>
+            <p class="text-sm" style="color:var(--soft)">{t.ui.selectASnapshotToReviewChanges}</p>
           {/if}
         </div>
       </div>
@@ -1005,13 +1032,13 @@
           style="background:var(--field);border-color:var(--line)"
           onsubmit={(e) => { e.preventDefault(); runTermCommand(); }}
         >
-          <span class="font-mono shrink-0 max-w-[260px] truncate" style:color={room.project_dir ? "var(--main)" : "var(--risk-text)"} title={room.project_dir || "Папка проекта не выбрана"}>
-            {room.project_dir ? room.project_dir : "Выберите папку проекта"}&gt;
+          <span class="font-mono shrink-0 max-w-[260px] truncate" style:color={room.project_dir ? "var(--main)" : "var(--risk-text)"} title={room.project_dir || t.ui.noProjectFolderSelected}>
+            {room.project_dir ? room.project_dir : t.ui.chooseAProjectFolder}&gt;
           </span>
           <input
             class="flex-1 min-w-0 bg-transparent outline-none font-mono"
             bind:value={termInput}
-            placeholder="Введите команду (например: git status, pytest, npm run build)…"
+            placeholder={t.ui.enterACommandGitStatusPytest}
             onkeydown={(e) => {
               if (e.key === "ArrowUp" && termHistory.length) {
                 e.preventDefault();
@@ -1025,7 +1052,7 @@
             }}
           />
           <button type="submit" class="btn-main text-xs py-1 px-3" disabled={termBusy || !termInput.trim()}>
-            {termBusy ? "Выполняется…" : "Выполнить"}
+            {termBusy ? t.ui.running : t.ui.run}
           </button>
         </form>
       </div>
@@ -1033,10 +1060,19 @@
     <!-- 6. PREVIEW TAB -->
     {:else if tab === "preview"}
       <div class="flex flex-col h-full">
-        <div class="flex gap-2 p-2.5 border-b" style="border-color:var(--line)">
-          <input class="flex-1 px-3 py-1.5 rounded-xl border text-xs" style="background:var(--field);border-color:var(--line)" bind:value={previewUrl} />
-        </div>
-        <iframe title="Предпросмотр проекта" src={previewUrl} class="flex-1 w-full border-0 bg-white"></iframe>
+        <form class="flex gap-2 p-2.5 border-b" onsubmit={(e) => { e.preventDefault(); openPreview(); }}>
+          <input required type="url" aria-label={t.ui.projectURL} class="min-w-0 flex-1 px-3 py-1.5 rounded-xl border text-xs" style="background:var(--field);border-color:var(--line)" bind:value={previewUrl} />
+          <button class="btn-main text-xs" type="submit">{t.ui.open}</button>
+        </form>
+        <p role="status" class="p-2 text-xs">
+          {#if previewState === "loading"}{t.ui.checkingURL}
+          {:else if previewState === "error"}{t.ui.serverUnavailableCheckTheURLPort}
+          {:else if previewState === "ready"}{t.ui.serverRespondedIfThePageBlocks} <a href={frameUrl} target="_blank" rel="noopener noreferrer" class="underline">{t.ui.openItSeparately}</a>.
+          {:else}{t.ui.enterTheURLOfARunning}{/if}
+        </p>
+        {#if frameUrl}
+          <iframe title={t.ui.projectPreview} src={frameUrl} sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer" class="flex-1 w-full border-0 bg-white"></iframe>
+        {/if}
       </div>
     {/if}
   </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import {
     AlertTriangle,
     Bell,
@@ -33,6 +33,7 @@
 
   interface Props {
     initialTab?: Tab;
+    toastText: string;
     roomId: string;
     lang: Lang;
     theme: Theme;
@@ -47,6 +48,7 @@
 
   let {
     initialTab = "connections",
+    toastText,
     roomId,
     lang,
     theme,
@@ -77,36 +79,36 @@
   let mcpBusy = $state("");
   let cliRefreshing = $state(false);
 
-  const MCP_PRESETS = [
+  const MCP_PRESETS = $derived([
     {
       name: "GitHub",
-      desc: "Чтение задач, PR и кода из репозиториев",
+      desc: t.ui.readIssuesPullRequestsAndRepository,
       transport: "http" as const,
       target: "https://api.githubcopilot.com/mcp/",
       args: [] as string[],
     },
     {
       name: "Notion",
-      desc: "Доступ к страницам и заметкам Notion",
+      desc: t.ui.accessNotionPagesAndNotes,
       transport: "http" as const,
       target: "https://mcp.notion.com/mcp",
       args: [] as string[],
     },
     {
       name: "Linear",
-      desc: "Просмотр и обновление задач в Linear",
+      desc: t.ui.viewAndUpdateLinearIssues,
       transport: "http" as const,
       target: "https://mcp.linear.app/mcp",
       args: [] as string[],
     },
     {
       name: "Playwright",
-      desc: "Дополнительный инструмент браузера для проверки сайтов и скриншотов",
+      desc: t.ui.browserToolForTestingSitesAnd,
       transport: "stdio" as const,
       target: "npx",
       args: ["-y", "@playwright/mcp@latest"],
     },
-  ];
+  ]);
 
   // Memory & Reminders
   let prefs = $state<{ key: string; value: string }[]>([]);
@@ -126,7 +128,7 @@
   let customDomain = $state("");
   let cfToken = $state("");
   let tailscaleHost = $state("");
-  let pairDeviceName = $state("Телефон (PWA)");
+  let pairDeviceName = $state(t.ui.phonePWA);
   let pairAllowWrite = $state(false);
   let pairResult = $state<{ pair_url: string; pin: string; qr_svg: string } | null>(null);
   let tgToken = $state("");
@@ -167,9 +169,9 @@
     cliRefreshing = true;
     try {
       statusData = await post("/api/agents/refresh");
-      await loadDoctor();
+      delete states.doctor;
       await onRefreshApp();
-      onToast("Статус подключений обновлён");
+      onToast(t.ui.connectionStatusUpdated);
     } finally {
       cliRefreshing = false;
     }
@@ -178,9 +180,9 @@
   async function launchCliLogin(appId: string, name: string) {
     try {
       const res = await post(`/api/agents/${appId}/login`);
-      onToast(res.message || `Открыто окно входа для ${name}. После входа нажмите «Обновить статус».`);
+      onToast(res.message || `${t.ui.signInWindowOpenedFor} ${name}${t.ui.afterSigningInClickRefreshStatus}`);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось открыть окно входа");
+      onToast(err?.message || t.ui.couldNotOpenSignInWindow);
     }
   }
 
@@ -189,11 +191,11 @@
       const body = apiPreset === "custom" ? { name: customName, base_url: customUrl, key: apiKey } : { app: apiPreset, key: apiKey };
       const res = await post("/api/connections", body);
       apiKey = "";
-      onToast(res.message || "Подключено");
+      onToast(res.message || t.ui.connectedLabel);
       await loadConnections();
       await onRefreshApp();
     } catch (err: any) {
-      onToast(err?.message || "Ошибка подключения");
+      onToast(err?.message || t.ui.connectionFailed);
     }
   }
 
@@ -202,9 +204,9 @@
       await del(`/api/connections/${app}`);
       await loadConnections();
       await onRefreshApp();
-      onToast("Подключение удалено");
+      onToast(t.ui.connectionRemoved);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось удалить");
+      onToast(err?.message || t.ui.couldNotRemove);
     }
   }
 
@@ -213,14 +215,14 @@
       const res = await get(`/api/integrations/import?room_id=${encodeURIComponent(roomId)}`);
       importCandidates = res.found || [];
       if (!importCandidates.length) {
-        onToast("В других приложениях (Claude, Codex, Antigravity, Cursor) MCP-подключений не найдено");
+        onToast(t.ui.noMCPConnectionsFoundInClaude);
         return;
       }
       selectedImports = Object.fromEntries(
         importCandidates.filter((c: any) => !c.added).map((c: any) => [c.source, true])
       );
     } catch (err: any) {
-      onToast(err?.message || "Ошибка сканирования");
+      onToast(err?.message || t.ui.scanFailed);
     }
   }
 
@@ -229,18 +231,18 @@
       .filter(([, v]) => v)
       .map(([k]) => k);
     if (!sources.length) {
-      onToast("Отметьте хотя бы одно новое подключение для импорта");
+      onToast(t.ui.selectAtLeastOneNewConnection);
       return;
     }
-    mcpBusy = "Импортируем и проверяем выбранные сервисы…";
+    mcpBusy = t.ui.importingAndCheckingSelectedServices;
     try {
       const res = await post("/api/integrations/import", { sources, room_id: roomId });
       integrations = res.integrations || [];
       importCandidates = [];
-      const probs = (res.problems || []).length ? ` (ошибок: ${res.problems.length})` : "";
-      onToast(`Импортировано подключений: ${res.added}${probs}`);
+      const probs = (res.problems || []).length ? ` ${t.ui.errors} ${res.problems.length})` : "";
+      onToast(`${t.ui.importedConnections} ${res.added}${probs}`);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка импорта");
+      onToast(err?.message || t.ui.importFailed);
     } finally {
       mcpBusy = "";
     }
@@ -248,10 +250,10 @@
 
   async function addMcpPreset(name: string, transport: "stdio" | "http" | "sse", target: string, args: string[] = []) {
     if (!name.trim() || !target.trim()) {
-      onToast("Укажите название и команду или адрес сервера");
+      onToast(t.ui.enterANameAndCommandOr);
       return;
     }
-    mcpBusy = `Подключаем ${name} и загружаем список инструментов…`;
+    mcpBusy = `${t.ui.connectingTo} ${name} ${t.ui.andLoadingTools}`;
     try {
       const res = await post("/api/integrations", { name, transport, target, args });
       integrations = res.integrations || [];
@@ -260,9 +262,9 @@
         mcpTarget = "";
         mcpArgs = "";
       }
-      onToast(`Подключение «${name}» добавлено`);
+      onToast(`${t.ui.connection}${name}${t.ui.added}`);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка добавления сервиса");
+      onToast(err?.message || t.ui.couldNotAddService);
     } finally {
       mcpBusy = "";
     }
@@ -280,15 +282,15 @@
       prefs = (await put("/api/preferences", { key: prefKey, value: prefVal })).preferences || [];
       prefKey = "";
       prefVal = "";
-      onToast("Правило сохранено в память");
+      onToast(t.ui.ruleSavedToMemory);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка сохранения правила");
+      onToast(err?.message || t.ui.couldNotSaveRule);
     }
   }
 
   async function addReminder() {
     if (!remTitle.trim() || !remWhen) {
-      onToast("Укажите текст и время напоминания");
+      onToast(t.ui.enterAReminderAndTime);
       return;
     }
     try {
@@ -296,9 +298,9 @@
       reminders = (await post("/api/reminders", { title: remTitle.trim(), remind_at: iso })).reminders || [];
       remTitle = "";
       remWhen = "";
-      onToast("Напоминание добавлено");
+      onToast(t.ui.reminderAdded);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось создать напоминание");
+      onToast(err?.message || t.ui.couldNotCreateReminder);
     }
   }
 
@@ -319,9 +321,9 @@
           if (voicePollTimer) clearInterval(voicePollTimer);
           voicePollTimer = null;
           if (res.install?.stage === "done") {
-            onToast(res.install.detail || "Локальная модель распознавания установлена!");
+            onToast(res.install.detail || t.ui.localSpeechRecognitionModelInstalled);
           } else if (res.install?.error) {
-            onToast(`Ошибка установки: ${res.install.error}`);
+            onToast(`${t.ui.installationError} ${res.install.error}`);
           }
         }
       } catch {
@@ -336,15 +338,15 @@
       const res = await post("/api/voice/install", { model: voice?.model });
       voice = res.status;
       startVoicePolling();
-      onToast("Начинаем загрузку локального распознавания речи…");
+      onToast(t.ui.downloadingLocalSpeechRecognition);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось начать загрузку");
+      onToast(err?.message || t.ui.couldNotStartDownload);
     }
   }
 
   async function updateVoice(patchBody: Record<string, unknown>) {
     voice = await put("/api/voice/settings", patchBody);
-    onToast("Настройки голоса сохранены");
+    onToast(t.ui.voiceSettingsSaved);
   }
 
   async function loadRemote() {
@@ -358,7 +360,8 @@
       tgFullConfirmed = !!st.telegram?.full_confirmed;
       idleMinutes = st.settings?.idle_minutes || 60;
     } catch {
-      /* ignore when remote status unavailable */
+      remoteState = null;
+      states.remote = "error";
     }
   }
 
@@ -373,9 +376,9 @@
       });
       cfToken = "";
       await loadRemote();
-      onToast("Удалённый канал запущен");
+      onToast(t.ui.remoteAccessStarted);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось запустить туннель");
+      onToast(err?.message || t.ui.couldNotStartTunnel);
     } finally {
       remoteBusy = false;
     }
@@ -387,7 +390,7 @@
       await post("/api/remote/tunnel/stop");
       pairResult = null;
       await loadRemote();
-      onToast("Туннель остановлен");
+      onToast(t.ui.tunnelStopped);
     } finally {
       remoteBusy = false;
     }
@@ -400,7 +403,7 @@
         allow_write: pairAllowWrite,
       });
     } catch (err: any) {
-      onToast(err?.message || "Не удалось создать QR-код");
+      onToast(err?.message || t.ui.couldNotGenerateQRCode);
     }
   }
 
@@ -413,9 +416,9 @@
       });
       tgToken = "";
       await loadRemote();
-      onToast("Настройки Telegram сохранены");
+      onToast(t.ui.telegramSettingsSaved);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка настроек Telegram");
+      onToast(err?.message || t.ui.telegramSettingsError);
     }
   }
 
@@ -424,9 +427,9 @@
     try {
       await post(run ? "/api/remote/telegram/start" : "/api/remote/telegram/stop");
       await loadRemote();
-      onToast(run ? "Telegram-бот запущен" : "Telegram-бот остановлен");
+      onToast(run ? t.ui.telegramBotStarted : t.ui.telegramBotStopped);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка запуска Telegram-бота");
+      onToast(err?.message || t.ui.couldNotStartTelegramBot);
     } finally {
       remoteBusy = false;
     }
@@ -436,9 +439,9 @@
     try {
       await post("/api/remote/telegram/approve", { code, allow_write: false });
       await loadRemote();
-      onToast("Устройство Telegram подтверждено");
+      onToast(t.ui.telegramDeviceVerified);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось подтвердить");
+      onToast(err?.message || t.ui.couldNotVerify);
     }
   }
 
@@ -450,30 +453,30 @@
   async function updateIdleLock() {
     await put("/api/remote/settings", { idle_minutes: Number(idleMinutes) || 60 });
     await loadRemote();
-    onToast("Таймер пробуждения ПК сохранён");
+    onToast(t.ui.pcWakeTimerSaved);
   }
 
   async function signInMcp(it: any) {
-    mcpBusy = `Открываем окно входа для ${it.name}…`;
+    mcpBusy = `${t.ui.openingSignInWindowFor} ${it.name}…`;
     try {
       const res = await post(`/api/integrations/${it.id}/sign-in`);
       integrations = res.integrations || integrations;
-      onToast(res.message || `Вход для ${it.name} выполнен`);
+      onToast(res.message || `${t.ui.signInFor} ${it.name} ${t.ui.complete}`);
     } catch (err: any) {
-      onToast(err?.message || `Не удалось выполнить вход для ${it.name}`);
+      onToast(err?.message || `${t.ui.couldNotSignInTo} ${it.name}`);
     } finally {
       mcpBusy = "";
     }
   }
 
   async function refreshMcp(it: any) {
-    mcpBusy = `Проверяем инструменты ${it.name}…`;
+    mcpBusy = `${t.ui.checkingToolsFor} ${it.name}…`;
     try {
       const res = await post(`/api/integrations/${it.id}/refresh`);
       integrations = res.integrations || integrations;
-      onToast(`Список инструментов ${it.name} обновлён`);
+      onToast(`${t.ui.toolListFor} ${it.name} ${t.ui.updated}`);
     } catch (err: any) {
-      onToast(err?.message || `Ошибка обновления ${it.name}`);
+      onToast(err?.message || `${t.ui.updateFailed} ${it.name}`);
     } finally {
       mcpBusy = "";
     }
@@ -490,7 +493,7 @@
     }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) {
-      onToast("Голосовой ввод в этом окне использует микрофон браузера. Настройте микрофон в Chrome/Edge.");
+      onToast(t.ui.voiceInputHereUsesYourBrowser);
       return;
     }
     fieldSpeechRec = new SR();
@@ -501,7 +504,7 @@
       if (!raw) return;
       if (target === "pref") {
         prefVal = prefVal ? `${prefVal} ${raw}` : raw;
-        if (!prefKey.trim()) prefKey = "Предпочтение";
+        if (!prefKey.trim()) prefKey = t.ui.preference;
       } else {
         remTitle = remTitle ? `${remTitle} ${raw}` : raw;
       }
@@ -509,7 +512,7 @@
     fieldSpeechRec.onend = () => (activeMicField = null);
     fieldSpeechRec.onerror = () => {
       activeMicField = null;
-      onToast("Не удалось получить доступ к микрофону");
+      onToast(t.ui.microphoneAccessFailed);
     };
     activeMicField = target;
     fieldSpeechRec.start();
@@ -518,7 +521,7 @@
   async function loadPerms() {
     const [pRes, aRes] = await Promise.all([
       get("/api/permissions"),
-      get("/api/assistant/permissions").catch(() => ({ permissions: assistantPerms })),
+      get("/api/assistant/permissions"),
     ]);
     perms = pRes.permissions || [];
     if (aRes?.permissions) assistantPerms = aRes.permissions;
@@ -531,9 +534,9 @@
       const res = await post("/api/permissions", { path: pick.path, trust_level: 1 });
       perms = res.permissions || [];
       await onRefreshApp();
-      onToast("Папка добавлена (только чтение)");
+      onToast(t.ui.folderAddedWithReadOnlyAccess);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось добавить папку");
+      onToast(err?.message || t.ui.couldNotAddFolder);
     }
   }
 
@@ -542,9 +545,9 @@
       const res = await post("/api/permissions", { path, trust_level });
       perms = res.permissions || [];
       await onRefreshApp();
-      onToast(trust_level === 2 ? "Уровень изменён: чтение и изменение" : "Уровень изменён: только чтение");
+      onToast(trust_level === 2 ? t.ui.accessChangedToReadAndWrite : t.ui.accessChangedToReadOnly);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось обновить права папки");
+      onToast(err?.message || t.ui.couldNotUpdateFolderAccess);
     }
   }
 
@@ -553,14 +556,16 @@
       const next = { ...assistantPerms, ...partial };
       const res = await put("/api/assistant/permissions", next);
       assistantPerms = res.permissions || next;
-      onToast("Разрешения помощника обновлены");
+      onToast(t.ui.assistantPermissionsUpdated);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка сохранения разрешений");
+      onToast(err?.message || t.ui.couldNotSavePermissions);
     }
   }
 
   async function loadDoctor() {
-    diag = await get("/api/doctor");
+    const locale = lang;
+    const result = await get(`/api/doctor?lang=${locale}`);
+    if (locale === lang) diag = result;
   }
 
   async function runFix(fixId: string) {
@@ -570,23 +575,26 @@
       return;
     }
     try {
-      const res = await post("/api/doctor/fix", { fix_id: fixId });
-      diag = res.diagnostics || (await get("/api/doctor"));
+      const res = await post(`/api/doctor/fix?lang=${lang}`, { fix_id: fixId });
+      if (res.diagnostics?.lang === lang) diag = res.diagnostics;
+      else await loadDoctor();
       await loadConnections();
-      onToast(res.message || "Готово");
+      onToast(res.message || t.ui.done);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось починить");
+      onToast(err?.message || t.ui.repairFailed);
     }
   }
 
   async function copyDoctorReport() {
     const res = await get("/api/doctor/report");
     await navigator.clipboard.writeText(res.report || "");
-    onToast("Очищенный отчёт скопирован в буфер");
+    onToast(t.ui.sanitizedReportCopiedToClipboard);
   }
 
   async function loadDocs() {
+    const locale = lang;
     const res = await get(`/api/docs?lang=${lang}`);
+    if (locale !== lang) return;
     docsList = res.docs || [];
     if (docsList.length) {
       await openDoc(docsList[0].slug);
@@ -594,38 +602,67 @@
   }
 
   async function openDoc(slug: string) {
+    const locale = lang;
     activeDoc = slug;
     const res = await get(`/api/docs/${slug}?lang=${lang}`);
+    if (locale !== lang || activeDoc !== slug) return;
     docContent = res.content || "";
   }
 
-  onMount(() => {
-    loadConnections();
-    loadMemoryAndReminders();
-    loadVoice();
-    loadRemote();
-    loadPerms();
-    loadDoctor();
-    loadDocs();
+  const loaders: Record<Tab, () => Promise<void>> = {
+    connections: loadConnections, memory: loadMemoryAndReminders, voice: loadVoice,
+    remote: loadRemote, security: loadPerms, doctor: loadDoctor, help: loadDocs,
+  };
+  const states = $state<Partial<Record<Tab, "loading" | "ready" | "error">>>({});
+  let loadedLang: Lang | undefined;
+  const requests: Partial<Record<Tab, number>> = {};
+  async function loadTab(key: Tab) {
+    const request = requests[key] = (requests[key] ?? 0) + 1;
+    states[key] = "loading";
+    try {
+      await loaders[key]();
+      if (requests[key] === request && states[key] === "loading") states[key] = "ready";
+    } catch {
+      if (requests[key] === request) states[key] = "error";
+    }
+  }
+
+  $effect(() => {
+    const current = tab;
+    const locale = lang;
+    untrack(() => {
+      if (loadedLang !== locale) {
+        loadedLang = locale;
+        delete states.doctor;
+        delete states.help;
+      }
+      if (!states[current]) void loadTab(current);
+    });
   });
+
+  function showDialog(node: HTMLDialogElement) {
+    const opener = document.activeElement;
+    node.showModal();
+    return { destroy() {
+      node.close();
+      if (opener instanceof HTMLElement) opener.focus();
+    }};
+  }
 
   onDestroy(() => {
     if (voicePollTimer) clearInterval(voicePollTimer);
     try { fieldSpeechRec?.stop(); } catch { /* ignore */ }
   });
 
-  $effect(() => {
-    lang;
-    loadDocs();
-  });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-<div class="backdrop modal-top" onclick={(e) => e.target === e.currentTarget && onClose()}>
+<dialog class="settings-dialog" use:showDialog aria-labelledby="settings-title"
+  oncancel={(e) => { e.preventDefault(); onClose(); }}
+  onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
   <div class="modal-card">
     <header class="flex items-center justify-between px-5 py-3.5 border-b shrink-0" style="border-color:var(--line)">
       <div class="flex items-center gap-3 flex-wrap">
-        <h2 style="font:var(--h2)">{t.settings}</h2>
+        <h2 id="settings-title" style="font:var(--h2)">{t.settings}</h2>
         <div class="flex gap-1 text-xs">
           <button type="button" class="btn-sec text-xs" onclick={() => onSetTheme(theme === "dark" ? "light" : "dark")}>
             {theme === "dark" ? t.lightTheme : t.darkTheme}
@@ -641,43 +678,51 @@
       </button>
     </header>
 
-    <div class="settings-tabs">
-      <button type="button" class="settings-tab-btn" class:active={tab === "connections"} onclick={() => (tab = "connections")}>
-        <Plug size={14} /> Подключения
+    <div class="settings-tabs" role="group" aria-label={t.settings}>
+      <button type="button" class="settings-tab-btn" class:active={tab === "connections"} aria-pressed={tab === "connections"} onclick={() => (tab = "connections")}>
+        <Plug size={14} /> {t.ui.connections}
       </button>
-      <button type="button" class="settings-tab-btn" class:active={tab === "memory"} onclick={() => (tab = "memory")}>
-        <Brain size={14} /> Память и напоминания
+      <button type="button" class="settings-tab-btn" class:active={tab === "memory"} aria-pressed={tab === "memory"} onclick={() => (tab = "memory")}>
+        <Brain size={14} /> {t.ui.memoryAndReminders}
       </button>
-      <button type="button" class="settings-tab-btn" class:active={tab === "voice"} onclick={() => (tab = "voice")}>
-        <Mic size={14} /> Голос
+      <button type="button" class="settings-tab-btn" class:active={tab === "voice"} aria-pressed={tab === "voice"} onclick={() => (tab = "voice")}>
+        <Mic size={14} /> {t.ui.voice}
       </button>
-      <button type="button" class="settings-tab-btn" class:active={tab === "remote"} onclick={() => (tab = "remote")}>
-        <Smartphone size={14} /> Телефон и Telegram
+      <button type="button" class="settings-tab-btn" class:active={tab === "remote"} aria-pressed={tab === "remote"} onclick={() => (tab = "remote")}>
+        <Smartphone size={14} /> {t.ui.phoneAndTelegram}
       </button>
-      <button type="button" class="settings-tab-btn" class:active={tab === "security"} onclick={() => (tab = "security")}>
-        <Shield size={14} /> Безопасность
+      <button type="button" class="settings-tab-btn" class:active={tab === "security"} aria-pressed={tab === "security"} onclick={() => (tab = "security")}>
+        <Shield size={14} /> {t.ui.security}
       </button>
-      <button type="button" class="settings-tab-btn" class:active={tab === "doctor"} onclick={() => (tab = "doctor")}>
-        <Stethoscope size={14} /> Доктор
+      <button type="button" class="settings-tab-btn" class:active={tab === "doctor"} aria-pressed={tab === "doctor"} onclick={() => (tab = "doctor")}>
+        <Stethoscope size={14} /> {t.ui.diagnostics}
       </button>
-      <button type="button" class="settings-tab-btn" class:active={tab === "help"} onclick={() => (tab = "help")}>
-        <HelpCircle size={14} /> Помощь
+      <button type="button" class="settings-tab-btn" class:active={tab === "help"} aria-pressed={tab === "help"} onclick={() => (tab = "help")}>
+        <HelpCircle size={14} /> {t.ui.help}
       </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-5 flex flex-col gap-5">
-      {#if tab === "connections"}
+    {#key tab}
+    <div class="settings-body flex-1 overflow-y-auto p-5 flex flex-col gap-5">
+      {#if states[tab] === "error"}
+        <div role="alert">
+          <p>{t.ui.couldNotLoadThisSectionCheck}</p>
+          <button type="button" class="btn-sec" onclick={() => loadTab(tab)}>{t.ui.retry}</button>
+        </div>
+      {:else if states[tab] !== "ready"}
+        <p role="status">{t.ui.loading}</p>
+      {:else if tab === "connections"}
         <!-- 1. Subscriptions / Installed CLI tools -->
         <section class="flex flex-col gap-2.5">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 class="font-semibold text-sm">Подписки (установленные CLI)</h3>
+              <h3 class="font-semibold text-sm">{t.ui.subscriptionsInstalledCLITools}</h3>
               <p class="text-xs" style="color:var(--soft)">
-                Работают по вашим действующим подпискам Claude, Codex и Antigravity. После входа в браузере нажмите «Обновить статус».
+                {t.ui.useYourClaudeCodexAndAntigravity}
               </p>
             </div>
             <button type="button" class="btn-sec text-xs" disabled={cliRefreshing} onclick={refreshCliStatus}>
-              {cliRefreshing ? "Проверяем…" : "Обновить статус"}
+              {cliRefreshing ? t.ui.checking : t.ui.refreshStatus}
             </button>
           </div>
           <div class="grid md:grid-cols-3 gap-2 text-xs">
@@ -686,11 +731,11 @@
                 <div>
                   <div class="font-semibold text-sm">{c.name}</div>
                   {#if !c.cli_available}
-                    <div style="color:var(--soft)">Не установлен на ПК</div>
+                    <div style="color:var(--soft)">{t.ui.notInstalledOnThisPC}</div>
                   {:else if c.cli_authenticated}
-                    <div class="inline-flex items-center gap-1" style="color:var(--ok)"><CheckCircle2 size={13} /> Готов к работе (вход выполнен)</div>
+                    <div class="inline-flex items-center gap-1" style="color:var(--ok)"><CheckCircle2 size={13} /> {t.ui.readySignedIn}</div>
                   {:else}
-                    <div class="inline-flex items-center gap-1" style="color:var(--risk-text)"><KeyRound size={13} /> Установлен, нужен вход</div>
+                    <div class="inline-flex items-center gap-1" style="color:var(--risk-text)"><KeyRound size={13} /> {t.ui.installedSignInRequired}</div>
                   {/if}
                 </div>
                 {#if c.cli_available}
@@ -699,7 +744,7 @@
                     class={c.cli_authenticated ? "ghost text-xs self-start px-2 py-1" : "btn-main text-xs self-start"}
                     onclick={() => launchCliLogin(c.id, c.name)}
                   >
-                    {c.cli_authenticated ? "Сменить аккаунт" : "Войти"}
+                    {c.cli_authenticated ? t.ui.switchAccount : t.ui.signIn}
                   </button>
                 {/if}
               </div>
@@ -710,25 +755,25 @@
         <!-- 2. Cloud APIs & Local Models -->
         <section class="flex flex-col gap-3 pt-3 border-t" style="border-color:var(--line)">
           <div>
-            <h3 class="font-semibold text-sm">API-ключи и локальные модели (Ollama / LM Studio)</h3>
+            <h3 class="font-semibold text-sm">{t.ui.apiKeysAndLocalModelsOllama}</h3>
             <p class="text-xs" style="color:var(--soft)">
-              Добавляйте OpenRouter (включая бесплатные модели), прямые API-ключи или полностью локальные модели без интернета. Ключи хранятся в защищённом хранилище паролей ОС.
+              {t.ui.connectOpenRouterIncludingFreeModelsUse}
             </p>
           </div>
           <div class="grid md:grid-cols-[190px_1fr_auto] gap-2 text-xs">
             <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={apiPreset}>
-              <option value="openrouter">OpenRouter (есть бесплатные)</option>
+              <option value="openrouter">{t.ui.openrouterFreeModelsAvailable}</option>
               <option value="anthropic">Anthropic (Claude API)</option>
-              <option value="ollama">Ollama (локально на ПК)</option>
-              <option value="lmstudio">LM Studio (локально на ПК)</option>
+              <option value="ollama">{t.ui.ollamaLocal}</option>
+              <option value="lmstudio">{t.ui.lmStudioLocal}</option>
               <option value="openai">OpenAI</option>
               <option value="deepseek">DeepSeek</option>
-              <option value="groq">Groq (LLM + быстрый Whisper)</option>
-              <option value="custom">Свой OpenAI-сервер…</option>
+              <option value="groq">{t.ui.groqLLMAndFastWhisper}</option>
+              <option value="custom">{t.ui.customOpenAICompatibleServer}</option>
             </select>
             {#if apiPreset === "custom"}
               <div class="grid grid-cols-2 gap-2">
-                <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={customName} placeholder="Название" />
+                <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={customName} placeholder={t.ui.title} />
                 <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={customUrl} placeholder="https://server/v1" />
               </div>
             {:else}
@@ -737,20 +782,20 @@
                 class="px-2.5 py-2 rounded-xl border"
                 style="background:var(--field);border-color:var(--line)"
                 bind:value={apiKey}
-                placeholder={apiPreset === "ollama" || apiPreset === "lmstudio" ? "Ключ не нужен — просто нажмите «Подключить»" : "Вставьте API-ключ"}
+                placeholder={apiPreset === "ollama" || apiPreset === "lmstudio" ? t.ui.noKeyNeededClickConnect : t.ui.enterAPIKey}
               />
             {/if}
-            <button type="button" class="btn-main text-xs" onclick={connectApi}>Подключить</button>
+            <button type="button" class="btn-main text-xs" onclick={connectApi}>{t.ui.connect}</button>
           </div>
 
           <div class="grid gap-2">
             {#each statusData?.connections?.connected || [] as c}
               <div class="flex items-center justify-between p-3 rounded-xl border text-xs" style="background:var(--card);border-color:var(--line)">
                 <div>
-                  <strong>{c.name}</strong> · моделей: {c.models} · <span style="color:var(--soft)">{c.base_url}</span>
+                  <strong>{c.name}</strong> {t.ui.modelsLabel} {c.models} · <span style="color:var(--soft)">{c.base_url}</span>
                   {#if c.error}<div style="color:var(--risk-text)">{c.error}</div>{/if}
                 </div>
-                <button type="button" class="btn-risk text-xs" onclick={() => disconnectApi(c.app)}>Отключить</button>
+                <button type="button" class="btn-risk text-xs" onclick={() => disconnectApi(c.app)}>{t.ui.disconnect}</button>
               </div>
             {/each}
           </div>
@@ -760,13 +805,13 @@
         <section class="flex flex-col gap-3 pt-3 border-t" style="border-color:var(--line)">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 class="font-semibold text-sm">Внешние сервисы и инструменты (MCP)</h3>
+              <h3 class="font-semibold text-sm">{t.ui.externalServicesAndToolsMCP}</h3>
               <p class="text-xs" style="color:var(--soft)">
-                Необязательные подключения: позволяют моделям работать с GitHub, Notion, Linear или открывать сайты через браузер. По умолчанию всем доступен только режим чтения.
+                {t.ui.optionalConnectionsLetModelsWorkWith}
               </p>
             </div>
             <button type="button" class="btn-sec text-xs" disabled={!!mcpBusy} onclick={scanImports}>
-              Импортировать из других ИИ-приложений
+              {t.ui.importFromOtherAIApps}
             </button>
           </div>
 
@@ -793,48 +838,48 @@
 
           {#if importCandidates.length}
             <div class="p-3 rounded-xl border flex flex-col gap-2 text-xs" style="background:var(--field);border-color:var(--line)">
-              <div class="font-semibold">Найдено в Claude / Codex / Antigravity / Cursor ({importCandidates.length}):</div>
+              <div class="font-semibold">{t.ui.foundInClaudeCodexAntigravityCursor}{importCandidates.length}):</div>
               {#each importCandidates as item (item.source)}
                 <label class="flex items-center gap-2">
                   <input type="checkbox" disabled={item.added} bind:checked={selectedImports[item.source]} />
                   <span>
                     <strong>{item.name}</strong>
                     <span style="color:var(--soft)">({item.app}, {item.transport})</span>
-                    {#if item.added}<span class="ml-1" style="color:var(--ok)">· уже добавлено</span>{/if}
+                    {#if item.added}<span class="ml-1" style="color:var(--ok)">{t.ui.alreadyAdded}</span>{/if}
                   </span>
                 </label>
               {/each}
               <div class="flex gap-2">
-                <button type="button" class="btn-main text-xs" disabled={!!mcpBusy} onclick={doImport}>Импортировать отмеченные</button>
-                <button type="button" class="ghost text-xs" onclick={() => (importCandidates = [])}>Скрыть список</button>
+                <button type="button" class="btn-main text-xs" disabled={!!mcpBusy} onclick={doImport}>{t.ui.importSelected}</button>
+                <button type="button" class="ghost text-xs" onclick={() => (importCandidates = [])}>{t.ui.hideList}</button>
               </div>
             </div>
           {/if}
 
           <details class="rounded-xl border p-2.5 text-xs" style="background:var(--field);border-color:var(--line)">
             <summary class="cursor-pointer font-medium inline-flex items-center gap-1.5" style="color:var(--soft)">
-              <ChevronDown size={13} /> Для продвинутых: добавить свой MCP-сервер вручную
+              <ChevronDown size={13} /> {t.ui.advancedAddAnMCPServerManually}
             </summary>
             <div class="grid md:grid-cols-[140px_90px_1fr_1fr_auto] gap-1.5 pt-2.5">
-              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpName} placeholder="Название" />
+              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpName} placeholder={t.ui.title} />
               <select class="px-2 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpTransport}>
                 <option value="stdio">stdio</option>
                 <option value="http">http</option>
                 <option value="sse">sse</option>
               </select>
-              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpTarget} placeholder="Команда (npx) или https://…" />
-              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpArgs} placeholder="Аргументы через пробел" />
+              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpTarget} placeholder={t.ui.commandNpxOrHttps} />
+              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpArgs} placeholder={t.ui.spaceSeparatedArguments} />
               <button
                 type="button"
                 class="btn-sec text-xs"
                 disabled={!!mcpBusy}
                 onclick={() => addMcpPreset(mcpName, mcpTransport, mcpTarget, mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [])}
               >
-                Добавить
+                {t.ui.add}
               </button>
             </div>
             <p class="mt-1.5 text-[11px]" style="color:var(--soft)">
-              Совет: если не знаете команду — просто попросите помощника Ювона в чате подключить нужный MCP-сервер, он подскажет параметры.
+              {t.ui.askYouWonInChatForThe}
             </p>
           </details>
 
@@ -845,21 +890,21 @@
                 <div class="min-w-0 flex-1">
                   <strong>{it.name}</strong> ({it.transport}) ·
                   {#if it.tools?.length}
-                    <span style="color:var(--ok)">инструментов: {it.tools.length}</span>
+                    <span style="color:var(--ok)">{t.ui.tools} {it.tools.length}</span>
                   {:else if it.error}
-                    <span style="color:var(--risk-text)">требуется действие</span>
+                    <span style="color:var(--risk-text)">{t.ui.actionRequired}</span>
                   {:else}
-                    <span style="color:var(--soft)">проверка инструментов…</span>
+                    <span style="color:var(--soft)">{t.ui.checkingTools}</span>
                   {/if}
                   {#if it.error}<div style="color:var(--risk-text)">{it.error}</div>{/if}
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                   {#if needsAuth && it.transport !== "stdio"}
                     <button type="button" class="btn-main text-xs inline-flex items-center gap-1" disabled={!!mcpBusy} onclick={() => signInMcp(it)}>
-                      <LogIn size={13} /> Войти
+                      <LogIn size={13} /> {t.ui.signIn}
                     </button>
                   {/if}
-                  <button type="button" class="btn-sec text-xs inline-flex items-center gap-1" disabled={!!mcpBusy} onclick={() => refreshMcp(it)} title="Перепроверить инструменты">
+                  <button type="button" class="btn-sec text-xs inline-flex items-center gap-1" disabled={!!mcpBusy} onclick={() => refreshMcp(it)} title={t.ui.checkToolsAgain}>
                     <RefreshCw size={12} />
                   </button>
                   <select
@@ -868,11 +913,11 @@
                     value={it.level}
                     onchange={async (e) => { integrations = (await patch(`/api/integrations/${it.id}`, { level: (e.target as HTMLSelectElement).value })).integrations; }}
                   >
-                    <option value="read">Читать</option>
-                    <option value="send">Читать и отправлять</option>
+                    <option value="read">{t.ui.read}</option>
+                    <option value="send">{t.ui.readAndSend}</option>
                   </select>
                   <button type="button" class="btn-risk text-xs inline-flex items-center gap-1" onclick={async () => { integrations = (await del(`/api/integrations/${it.id}`)).integrations; }}>
-                    <Trash2 size={12} /> Удалить
+                    <Trash2 size={12} /> {t.ui.delete}
                   </button>
                 </div>
               </div>
@@ -883,25 +928,25 @@
       {:else if tab === "memory"}
         <section class="flex flex-col gap-3">
           <div>
-            <h3 class="font-semibold text-sm">Что совет помнит о вас</h3>
+            <h3 class="font-semibold text-sm">{t.ui.whatTheCouncilRemembers}</h3>
             <p class="text-xs" style="color:var(--soft)">
-              Ваши постоянные предпочтения (стек, стиль кода, правила общения). Вы можете добавлять их здесь или просто написать в чате или помощнику: <em>«Запомни, что я пишу на FastAPI»</em> — они сохранятся автоматически.
+              {t.ui.savePreferencesSuchAsYourStack} <em>{t.ui.rememberThatIUseFastAPI}</em> {t.ui.preferencesAreSavedAutomatically}
             </p>
           </div>
           <div class="grid md:grid-cols-[170px_1fr_auto_auto] gap-2 text-xs items-center">
-            <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={prefKey} placeholder="Тема (например: Стек)" />
+            <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={prefKey} placeholder={t.ui.topicEGStack} />
             <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={prefVal} placeholder="Python 3.12 + FastAPI + Svelte 5" />
             <button
               type="button"
               class="btn-sec px-2.5 py-2 inline-flex items-center justify-center"
               style:background={activeMicField === "pref" ? "var(--main)" : undefined}
               style:color={activeMicField === "pref" ? "var(--on-main)" : undefined}
-              title="Надиктовать правило голосом"
+              title={t.ui.dictateARule}
               onclick={() => dictateIntoField("pref")}
             >
               {#if activeMicField === "pref"}<MicOff size={15} />{:else}<Mic size={15} />{/if}
             </button>
-            <button type="button" class="btn-main text-xs" onclick={addPref}>Запомнить</button>
+            <button type="button" class="btn-main text-xs" onclick={addPref}>{t.ui.remember}</button>
           </div>
           <div class="grid gap-1.5">
             {#each prefs as p}
@@ -910,32 +955,32 @@
                 <button type="button" class="ghost text-xs" onclick={async () => { prefs = (await del(`/api/preferences/${encodeURIComponent(p.key)}`)).preferences; }}>✕</button>
               </div>
             {:else}
-              <p class="text-xs" style="color:var(--soft)">Пока пусто. Напишите правило выше или попросите помощника в чате: «Запомни…».</p>
+              <p class="text-xs" style="color:var(--soft)">{t.ui.noRulesYetAddOneAbove}</p>
             {/each}
           </div>
         </section>
 
         <section class="flex flex-col gap-3 pt-4 border-t" style="border-color:var(--line)">
           <div>
-            <h3 class="font-semibold text-sm">Напоминания</h3>
+            <h3 class="font-semibold text-sm">{t.ui.reminders}</h3>
             <p class="text-xs" style="color:var(--soft)">
-              Создавайте напоминания вручную или упоминайте их в чате/помощнику (например: <em>«Напомни через неделю к зубному»</em> или <em>«Напомни завтра в 10:00 позвонить»</em>). В нужное время появится уведомление в приложении и в Telegram.
+              {t.ui.addRemindersHereOrAskIn} <em>{t.ui.remindMeAboutTheDentistNext}</em> {t.ui.or} <em>{t.ui.remindMeToCallTomorrowAt}</em>{t.ui.aNotificationWillAppearInThe}
             </p>
           </div>
           <div class="grid md:grid-cols-[1fr_auto_190px_auto] gap-2 text-xs items-center">
-            <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={remTitle} placeholder="О чём напомнить?" />
+            <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={remTitle} placeholder={t.ui.whatShouldIRemindYouAbout} />
             <button
               type="button"
               class="btn-sec px-2.5 py-2 inline-flex items-center justify-center"
               style:background={activeMicField === "rem" ? "var(--main)" : undefined}
               style:color={activeMicField === "rem" ? "var(--on-main)" : undefined}
-              title="Надиктовать напоминание голосом"
+              title={t.ui.dictateAReminder}
               onclick={() => dictateIntoField("rem")}
             >
               {#if activeMicField === "rem"}<MicOff size={15} />{:else}<Mic size={15} />{/if}
             </button>
             <input type="datetime-local" class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={remWhen} />
-            <button type="button" class="btn-main text-xs" onclick={addReminder}>Добавить</button>
+            <button type="button" class="btn-main text-xs" onclick={addReminder}>{t.ui.add}</button>
           </div>
           <div class="grid gap-1.5">
             {#each reminders as r (r.id)}
@@ -950,7 +995,7 @@
                     class="btn-sec text-xs"
                     onclick={async () => { reminders = (await patch(`/api/reminders/${r.id}`, { status: "done" })).reminders; }}
                   >
-                    Готово
+                    {t.ui.done}
                   </button>
                   <button
                     type="button"
@@ -962,7 +1007,7 @@
                 </div>
               </div>
             {:else}
-              <p class="text-xs" style="color:var(--soft)">Активных напоминаний нет.</p>
+              <p class="text-xs" style="color:var(--soft)">{t.ui.noActiveReminders}</p>
             {/each}
           </div>
         </section>
@@ -971,9 +1016,9 @@
         {#if voice}
           <section class="flex flex-col gap-3.5 text-xs">
             <div>
-              <h3 class="font-semibold text-sm">Голосовая диктовка и озвучка</h3>
+              <h3 class="font-semibold text-sm">{t.ui.dictationAndVoiceReplies}</h3>
               <p style="color:var(--soft)">
-                Быстрая диктовка через браузер работает сразу. Для идеальной русской пунктуации и работы без интернета скачайте локальную модель Whisper в 1 клик (не вшивается в установщик, чтобы не раздувать размер программы) или подключите ключ Groq/OpenAI.
+                {t.ui.useTheBrowserForQuickDictation}
               </p>
             </div>
 
@@ -981,14 +1026,13 @@
               <div class="flex items-center justify-between flex-wrap gap-2">
                 <div>
                   <div>
-                    Локальный Whisper:
+                    {t.ui.localWhisper}
                     <strong style:color={voice.local_ready ? "var(--ok)" : "var(--soft)"}>
-                      {voice.local_ready ? `✅ установлен (${voice.installed_models.join(", ")})` : "ещё не скачан"}
+                      {voice.local_ready ? `${t.ui.installedLabel}${voice.installed_models.join(", ")})` : t.ui.notDownloaded}
                     </strong>
                   </div>
                   <div style="color:var(--soft)">
-                    Под ваш ПК ({voice.ram_gb} ГБ ОЗУ) лучше всего подойдёт модель <strong>{voice.recommended_model}</strong>.
-                    Облако: Groq ({voice.cloud_ready.groq ? "✅ готов" : "нет ключа"}) · OpenAI ({voice.cloud_ready.openai ? "✅ готов" : "нет ключа"}).
+                    {t.ui.forThisPC}{voice.ram_gb} {t.ui.gbRAMTheRecommendedModelIs} <strong>{voice.recommended_model}</strong>{t.ui.cloudGroq}{voice.cloud_ready.groq ? t.ui.ready : t.ui.noKey}) · OpenAI ({voice.cloud_ready.openai ? t.ui.ready : t.ui.noKey}).
                   </div>
                 </div>
                 {#if voice.can_auto_install}
@@ -999,11 +1043,11 @@
                     onclick={installLocalVoice}
                   >
                     {#if voice.install?.running}
-                      Скачивание ({voice.install.progress}%)…
+                      {t.ui.downloading}{voice.install.progress}%)…
                     {:else if voice.installed_models?.includes(voice.model) && voice.whisper_cli}
-                      ✅ Модель «{voice.model}» установлена
+                      {t.ui.model}{voice.model}{t.ui.installedLabelText}
                     {:else}
-                      ⬇ Скачать и установить «{voice.model}» (~{voice.models_catalog[voice.model]?.size_mb || 488} МБ)
+                      {t.ui.downloadAndInstall}{voice.model}» (~{voice.models_catalog[voice.model]?.size_mb || 488} {t.ui.mb}
                     {/if}
                   </button>
                 {/if}
@@ -1023,41 +1067,41 @@
 
             <div class="grid md:grid-cols-3 gap-2">
               <label class="flex flex-col gap-1">
-                <span>Способ распознавания</span>
+                <span>{t.ui.recognitionEngine}</span>
                 <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" value={voice.engine} onchange={(e) => updateVoice({ engine: (e.target as HTMLSelectElement).value })}>
-                  <option value="auto">Авто (локально → облако → браузер)</option>
-                  <option value="local">Локально на ПК (Whisper)</option>
-                  <option value="groq">Облако Groq Whisper</option>
-                  <option value="openai">Облако OpenAI Whisper</option>
-                  <option value="browser">Встроенная диктовка браузера</option>
+                  <option value="auto">{t.ui.automaticLocalCloudBrowser}</option>
+                  <option value="local">{t.ui.localWhisperLabel}</option>
+                  <option value="groq">{t.ui.groqWhisperCloud}</option>
+                  <option value="openai">{t.ui.openaiWhisperCloud}</option>
+                  <option value="browser">{t.ui.browserDictation}</option>
                 </select>
               </label>
               <label class="flex flex-col gap-1">
-                <span>Модель для скачивания и работы</span>
+                <span>{t.ui.modelToDownloadAndUse}</span>
                 <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" value={voice.model} onchange={(e) => updateVoice({ model: (e.target as HTMLSelectElement).value })}>
                   {#each Object.entries(voice.models_catalog) as [id, meta]}
                     <option value={id}>
-                      {(meta as any).label}{voice.installed_models?.includes(id) ? " ✓" : ""}
+                      {lang === "en" ? id.replaceAll("-", " ") + " (~" + (meta as any).size_mb + " MB)" : (meta as any).label}{voice.installed_models?.includes(id) ? " ✓" : ""}
                     </option>
                   {/each}
                 </select>
               </label>
               <label class="flex flex-col gap-1">
-                <span>Язык речи</span>
+                <span>{t.ui.speechLanguage}</span>
                 <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" value={voice.language} onchange={(e) => updateVoice({ language: (e.target as HTMLSelectElement).value })}>
-                  <option value="ru">Русский</option>
+                  <option value="ru">{t.ui.russian}</option>
                   <option value="en">English</option>
-                  <option value="auto">Автоопределение</option>
+                  <option value="auto">{t.ui.detectAutomatically}</option>
                 </select>
               </label>
             </div>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={voice.polish_enabled} onchange={(e) => updateVoice({ polish_enabled: (e.target as HTMLInputElement).checked })} />
-              <span>Автоматически исправлять пунктуацию и технические термины после диктовки</span>
+              <span>{t.ui.correctPunctuationAndTechnicalTermsAfter}</span>
             </label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={voice.tts_enabled} onchange={(e) => updateVoice({ tts_enabled: (e.target as HTMLInputElement).checked })} />
-              <span class="inline-flex items-center gap-1.5"><Volume2 size={14} /> Озвучивать ответы помощника Ювона (с расстановкой ударений и чтением чисел по-русски)</span>
+              <span class="inline-flex items-center gap-1.5"><Volume2 size={14} /> {t.ui.readYouWonSRepliesAloudIncludes}</span>
             </label>
           </section>
         {/if}
@@ -1066,79 +1110,79 @@
         <section class="flex flex-col gap-4 text-xs">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 class="font-semibold text-sm">Управление с телефона и Telegram</h3>
-              <p style="color:var(--soft)">Управляйте советом с телефона при включённом ПК. Все токены хранятся в защищённом хранилище паролей ОС.</p>
+              <h3 class="font-semibold text-sm">{t.ui.phoneAndTelegramControls}</h3>
+              <p style="color:var(--soft)">{t.ui.controlTheCouncilFromYourPhone}</p>
             </div>
-            <button type="button" class="btn-sec text-xs" onclick={loadRemote}>Обновить статус</button>
+            <button type="button" class="btn-sec text-xs" onclick={loadRemote}>{t.ui.refreshStatus}</button>
           </div>
 
           {#if remoteState}
             <!-- Wake Lock -->
             <div class="p-3 rounded-xl border flex items-center justify-between flex-wrap gap-2" style="background:var(--card);border-color:var(--line)">
               <div>
-                <strong>Не давать ПК засыпать:</strong>
-                {remoteState.wake_lock?.active ? "включено" : "включится автоматически с туннелем или ботом"}
+                <strong>{t.ui.keepPCAwake}</strong>
+                {remoteState.wake_lock?.active ? t.ui.enabled : t.ui.turnsOnAutomaticallyWithTheTunnel}
               </div>
               <div class="flex items-center gap-2">
-                <span>Автоотключение при простое (мин):</span>
+                <span>{t.ui.idleTimeoutMinutes}</span>
                 <input type="number" min="5" max="720" class="w-20 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={idleMinutes} />
-                <button type="button" class="btn-sec text-xs" onclick={updateIdleLock}>Сохранить</button>
+                <button type="button" class="btn-sec text-xs" onclick={updateIdleLock}>{t.ui.save}</button>
               </div>
             </div>
 
             <!-- Tunnel & PWA QR -->
             <div class="p-4 rounded-xl border flex flex-col gap-3" style="background:var(--card);border-color:var(--line)">
               <div class="flex items-center justify-between flex-wrap gap-2">
-                <h4 class="font-semibold">1. Полный интерфейс на телефоне (QR-вход)</h4>
+                <h4 class="font-semibold">{t.ui.step1FullPhoneInterfaceQRSign}</h4>
                 <span class="px-2 py-0.5 rounded-full border" style="border-color:var(--line)">
-                  {remoteState.tunnel?.running ? `Активен: ${remoteState.tunnel.public_url}` : "Остановлен"}
+                  {remoteState.tunnel?.running ? `${t.ui.active} ${remoteState.tunnel.public_url}` : t.ui.stopped}
                 </span>
               </div>
 
               <div class="grid md:grid-cols-3 gap-2">
                 <label class="flex flex-col gap-1">
-                  <span>Канал подключения</span>
+                  <span>{t.ui.connectionMethod}</span>
                   <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tunnelMode}>
-                    <option value="quick">Быстрый туннель Cloudflare (без домена)</option>
-                    <option value="named">Cloudflare на свой домен</option>
-                    <option value="tailscale">Tailscale (личная сеть без прокси)</option>
+                    <option value="quick">{t.ui.quickCloudflareTunnelNoDomain}</option>
+                    <option value="named">{t.ui.cloudflareWithYourDomain}</option>
+                    <option value="tailscale">{t.ui.tailscalePrivateNetworkWithoutProxy}</option>
                   </select>
                 </label>
                 {#if tunnelMode === "named"}
                   <input class="px-2.5 py-2 rounded-xl border self-end" style="background:var(--field);border-color:var(--line)" bind:value={customDomain} placeholder="council.example.com" />
-                  <input type="password" class="px-2.5 py-2 rounded-xl border self-end" style="background:var(--field);border-color:var(--line)" bind:value={cfToken} placeholder={remoteState.tunnel?.has_cloudflare_token ? "Токен сохранён (оставьте пустым)" : "Токен Cloudflare Tunnel"} />
+                  <input type="password" class="px-2.5 py-2 rounded-xl border self-end" style="background:var(--field);border-color:var(--line)" bind:value={cfToken} placeholder={remoteState.tunnel?.has_cloudflare_token ? t.ui.tokenSavedLeaveBlank : t.ui.cloudflareTunnelToken} />
                 {:else if tunnelMode === "tailscale"}
                   <input class="px-2.5 py-2 rounded-xl border self-end md:col-span-2" style="background:var(--field);border-color:var(--line)" bind:value={tailscaleHost} placeholder={remoteState.tunnel?.tailscale?.dns_name || "pc-name.tailnet.ts.net"} />
                 {:else}
                   <div class="md:col-span-2 self-end" style="color:var(--soft)">
-                    cloudflared: <strong>{remoteState.tunnel?.cloudflared_installed ? "установлен" : "не найден на ПК"}</strong> · Tailscale: <strong>{remoteState.tunnel?.tailscale?.running ? remoteState.tunnel.tailscale.dns_name : "не запущен"}</strong>
+                    cloudflared: <strong>{remoteState.tunnel?.cloudflared_installed ? t.ui.installed : t.ui.notInstalledOnPC}</strong> · Tailscale: <strong>{remoteState.tunnel?.tailscale?.running ? remoteState.tunnel.tailscale.dns_name : t.ui.notRunning}</strong>
                   </div>
                 {/if}
               </div>
 
               <div class="flex flex-wrap gap-2 items-center">
                 {#if remoteState.tunnel?.running}
-                  <button type="button" class="btn-risk text-xs" disabled={remoteBusy} onclick={stopTunnel}>Остановить канал</button>
+                  <button type="button" class="btn-risk text-xs" disabled={remoteBusy} onclick={stopTunnel}>{t.ui.stopConnection}</button>
                 {:else}
-                  <button type="button" class="btn-main text-xs" disabled={remoteBusy} onclick={startTunnel}>Запустить канал</button>
+                  <button type="button" class="btn-main text-xs" disabled={remoteBusy} onclick={startTunnel}>{t.ui.startConnection}</button>
                 {/if}
-                <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={pairDeviceName} placeholder="Имя телефона" />
+                <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={pairDeviceName} placeholder={t.ui.phoneName} />
                 <label class="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" bind:checked={pairAllowWrite} />
-                  <span>Разрешить правки файлов с телефона</span>
+                  <span>{t.ui.allowFileEditsFromThisPhone}</span>
                 </label>
-                <button type="button" class="btn-sec text-xs" onclick={generateQr}>Показать QR-код</button>
+                <button type="button" class="btn-sec text-xs" onclick={generateQr}>{t.ui.showQRCode}</button>
               </div>
 
               {#if pairResult}
                 <div class="p-3 rounded-xl border flex flex-col sm:flex-row items-center gap-4" style="background:var(--bg);border-color:var(--line)">
                   <div class="bg-white p-2 rounded-xl shrink-0">{@html pairResult.qr_svg}</div>
                   <div class="flex flex-col gap-1.5 min-w-0">
-                    <div class="font-semibold">Отсканируйте QR-код на телефоне (одноразовый, действует 5 минут)</div>
-                    <div>Код подтверждения: <code>{pairResult.pin}</code></div>
+                    <div class="font-semibold">{t.ui.scanOnYourPhoneThisSingle}</div>
+                    <div>{t.ui.confirmationCode} <code>{pairResult.pin}</code></div>
                     <div class="truncate" style="color:var(--soft)">{pairResult.pair_url}</div>
-                    <button type="button" class="btn-sec text-xs self-start" onclick={async () => { await navigator.clipboard.writeText(pairResult!.pair_url); onToast("Ссылка входа скопирована"); }}>
-                      Скопировать ссылку
+                    <button type="button" class="btn-sec text-xs self-start" onclick={async () => { await navigator.clipboard.writeText(pairResult!.pair_url); onToast(t.ui.signInLinkCopied); }}>
+                      {t.ui.copyLink}
                     </button>
                   </div>
                 </div>
@@ -1148,33 +1192,33 @@
             <!-- Telegram Bot -->
             <div class="p-4 rounded-xl border flex flex-col gap-3" style="background:var(--card);border-color:var(--line)">
               <div class="flex items-center justify-between flex-wrap gap-2">
-                <h4 class="font-semibold">2. Telegram-бот (работает без домена и туннеля)</h4>
+                <h4 class="font-semibold">{t.ui.step2TelegramBotNoDomainOr}</h4>
                 <span class="px-2 py-0.5 rounded-full border" style="border-color:var(--line)">
-                  {remoteState.telegram?.running ? `Запущен (@${remoteState.telegram.bot_username || "bot"})` : "Остановлен"}
+                  {remoteState.telegram?.running ? `${t.ui.runningLabel}${remoteState.telegram.bot_username || "bot"})` : t.ui.stopped}
                 </span>
               </div>
 
               <div class="grid md:grid-cols-[1fr_230px_auto] gap-2">
-                <input type="password" class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tgToken} placeholder={remoteState.telegram?.has_token ? "Токен сохранён (введите новый для замены)" : "Токен бота от @BotFather"} />
+                <input type="password" class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tgToken} placeholder={remoteState.telegram?.has_token ? t.ui.tokenSavedEnterANewOne : t.ui.botTokenFromBotFather} />
                 <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tgPrivacyMode}>
-                  <option value="notifications_only">Приватный: только статусы и кнопки</option>
-                  <option value="full">Полный: переписка и голосовые</option>
+                  <option value="notifications_only">{t.ui.privateStatusAndButtonsOnly}</option>
+                  <option value="full">{t.ui.fullMessagesAndVoice}</option>
                 </select>
-                <button type="button" class="btn-sec text-xs" onclick={saveTelegramConfig}>Сохранить</button>
+                <button type="button" class="btn-sec text-xs" onclick={saveTelegramConfig}>{t.ui.save}</button>
               </div>
 
               {#if tgPrivacyMode === "full"}
                 <label class="flex items-center gap-2 cursor-pointer" style="color:var(--risk-text)">
                   <input type="checkbox" bind:checked={tgFullConfirmed} />
-                  <span>Я понимаю, что тексты сообщений, ответов и голосовые будут проходить через серверы Telegram.</span>
+                  <span>{t.ui.iUnderstandThatMessagesRepliesAnd}</span>
                 </label>
               {/if}
 
               <div class="flex gap-2 items-center flex-wrap">
                 {#if remoteState.telegram?.running}
-                  <button type="button" class="btn-risk text-xs" disabled={remoteBusy} onclick={() => toggleTelegramBot(false)}>Остановить бота</button>
+                  <button type="button" class="btn-risk text-xs" disabled={remoteBusy} onclick={() => toggleTelegramBot(false)}>{t.ui.stopBot}</button>
                 {:else}
-                  <button type="button" class="btn-main text-xs" disabled={remoteBusy} onclick={() => toggleTelegramBot(true)}>Запустить бота</button>
+                  <button type="button" class="btn-main text-xs" disabled={remoteBusy} onclick={() => toggleTelegramBot(true)}>{t.ui.startBot}</button>
                 {/if}
                 {#if remoteState.telegram?.error}
                   <span style="color:var(--risk-text)">⚠ {remoteState.telegram.error}</span>
@@ -1183,13 +1227,13 @@
 
               {#if remoteState.telegram?.pending_pairings?.length}
                 <div class="p-3 rounded-xl border flex flex-col gap-2" style="background:var(--bg);border-color:var(--main)">
-                  <strong style="color:var(--main)">Ожидают подтверждения на экране ПК:</strong>
+                  <strong style="color:var(--main)">{t.ui.waitingForConfirmationOnThisPC}</strong>
                   {#each remoteState.telegram.pending_pairings as p}
                     <div class="flex items-center justify-between gap-2 flex-wrap">
-                      <span><strong>{p.label}</strong> · код <code>{p.code}</code> ({p.created_at})</span>
+                      <span><strong>{p.label}</strong> {t.ui.code} <code>{p.code}</code> ({p.created_at})</span>
                       <div class="flex gap-1.5">
-                        <button type="button" class="btn-main text-xs" onclick={() => approveTelegram(p.code)}>Разрешить это устройство</button>
-                        <button type="button" class="btn-risk text-xs" onclick={() => rejectTelegram(p.code)}>Отклонить</button>
+                        <button type="button" class="btn-main text-xs" onclick={() => approveTelegram(p.code)}>{t.ui.allowThisDevice}</button>
+                        <button type="button" class="btn-risk text-xs" onclick={() => rejectTelegram(p.code)}>{t.ui.reject}</button>
                       </div>
                     </div>
                   {/each}
@@ -1200,10 +1244,10 @@
             <!-- Paired Devices -->
             <div class="p-4 rounded-xl border flex flex-col gap-2" style="background:var(--card);border-color:var(--line)">
               <div class="flex items-center justify-between flex-wrap gap-2">
-                <h4 class="font-semibold">Привязанные устройства ({remoteState.devices?.length || 0})</h4>
+                <h4 class="font-semibold">{t.ui.pairedDevices}{remoteState.devices?.length || 0})</h4>
                 {#if remoteState.devices?.length}
-                  <button type="button" class="btn-risk text-xs" onclick={async () => { await post("/api/remote/devices/revoke-all"); await loadRemote(); onToast("Все устройства отозваны"); }}>
-                    Отозвать все устройства
+                  <button type="button" class="btn-risk text-xs" onclick={async () => { await post("/api/remote/devices/revoke-all"); await loadRemote(); onToast(t.ui.allDevicesRevoked); }}>
+                    {t.ui.revokeAllDevices}
                   </button>
                 {/if}
               </div>
@@ -1217,15 +1261,15 @@
                   <div class="flex items-center gap-2">
                     <label class="flex items-center gap-1 cursor-pointer">
                       <input type="checkbox" checked={dev.allow_write} onchange={async (e) => { await patch(`/api/remote/devices/${dev.id}`, { allow_write: (e.target as HTMLInputElement).checked }); await loadRemote(); }} />
-                      <span>Запись</span>
+                      <span>{t.ui.write}</span>
                     </label>
-                    <button type="button" class="btn-risk text-xs" onclick={async () => { await post(`/api/remote/devices/${dev.id}/revoke`); await loadRemote(); onToast("Устройство отозвано"); }}>
-                      Отозвать
+                    <button type="button" class="btn-risk text-xs" onclick={async () => { await post(`/api/remote/devices/${dev.id}/revoke`); await loadRemote(); onToast(t.ui.deviceRevoked); }}>
+                      {t.ui.revoke}
                     </button>
                   </div>
                 </div>
               {:else}
-                <p style="color:var(--soft)">Привязанных телефонов и Telegram-устройств пока нет.</p>
+                <p style="color:var(--soft)">{t.ui.noPhonesOrTelegramDevicesPaired}</p>
               {/each}
             </div>
           {/if}
@@ -1235,16 +1279,16 @@
         <section class="flex flex-col gap-3 text-xs">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 class="font-semibold text-sm">Доступы к папкам проектов</h3>
-              <p style="color:var(--soft)">Добавляйте папки заранее и гибко переключайте между «Только чтение» и «Чтение и изменение».</p>
+              <h3 class="font-semibold text-sm">{t.ui.projectFolderPermissions}</h3>
+              <p style="color:var(--soft)">{t.ui.addFoldersAndSwitchBetweenRead}</p>
             </div>
             <div class="flex gap-2">
               <button type="button" class="btn-main text-xs inline-flex items-center gap-1.5" onclick={addFolderPermission}>
-                <FolderPlus size={14} /> Добавить папку
+                <FolderPlus size={14} /> {t.ui.addFolder}
               </button>
               {#if perms.length}
-                <button type="button" class="btn-risk text-xs" onclick={async () => { perms = (await post("/api/permissions/revoke-all")).permissions; await onRefreshApp(); onToast("Все права отозваны"); }}>
-                  Отозвать всё
+                <button type="button" class="btn-risk text-xs" onclick={async () => { perms = (await post("/api/permissions/revoke-all")).permissions; await onRefreshApp(); onToast(t.ui.allPermissionsRevoked); }}>
+                  {t.ui.revokeAll}
                 </button>
               {/if}
             </div>
@@ -1264,60 +1308,60 @@
                   value={String(p.trust_level)}
                   onchange={(e) => changeFolderLevel(p.path, Number((e.target as HTMLSelectElement).value))}
                 >
-                  <option value="1">Только чтение</option>
-                  <option value="2">Чтение и изменение</option>
+                  <option value="1">{t.ui.readOnly}</option>
+                  <option value="2">{t.ui.readAndWrite}</option>
                 </select>
                 <button type="button" class="btn-risk text-xs shrink-0" onclick={async () => { perms = (await post("/api/permissions/revoke", { path: p.path })).permissions; await onRefreshApp(); }}>
-                  Отозвать
+                  {t.ui.revoke}
                 </button>
               </div>
             </div>
           {:else}
-            <p style="color:var(--soft)">Нет активных выданных прав на папки. Нажмите «Добавить папку», чтобы разрешить доступ.</p>
+            <p style="color:var(--soft)">{t.ui.noFolderPermissionsYetChooseAdd}</p>
           {/each}
         </section>
 
         <section class="flex flex-col gap-3 pt-4 border-t text-xs" style="border-color:var(--line)">
           <div>
-            <h3 class="font-semibold text-sm inline-flex items-center gap-1.5"><Monitor size={15} /> Разрешения экранного помощника (Ювон)</h3>
+            <h3 class="font-semibold text-sm inline-flex items-center gap-1.5"><Monitor size={15} /> {t.ui.desktopAssistantPermissionsYouWon}</h3>
             <p style="color:var(--soft)">
-              Управляйте тем, что встроенный помощник может делать на вашем компьютере. Вы можете включить или выключить любое право в 1 клик.
+              {t.ui.chooseWhatTheAssistantCanDo}
             </p>
           </div>
           <div class="grid gap-2 p-3.5 rounded-xl border" style="background:var(--card);border-color:var(--line)">
             <label class="flex items-center gap-2.5 cursor-pointer">
               <input type="checkbox" checked={assistantPerms.open_links_apps} onchange={(e) => saveAssistantPerms({ open_links_apps: (e.target as HTMLInputElement).checked })} />
-              <span><strong>Открывать сайты и программы</strong> (YouTube, браузер, Telegram, VS Code, локальные приложения)</span>
+              <span><strong>{t.ui.openWebsitesAndApps}</strong> {t.ui.youtubeBrowserTelegramVSCodeLocal}</span>
             </label>
             <label class="flex items-center gap-2.5 cursor-pointer">
               <input type="checkbox" checked={assistantPerms.read_screen} onchange={(e) => saveAssistantPerms({ read_screen: (e.target as HTMLInputElement).checked })} />
-              <span><strong>Читать экран и список окон</strong> (делать скриншот экрана по вашей просьбе, подсказывать в приложениях)</span>
+              <span><strong>{t.ui.readTheScreenAndWindowList}</strong> {t.ui.takeScreenshotsOnRequestAndHelp}</span>
             </label>
             <label class="flex items-center gap-2.5 cursor-pointer">
               <input type="checkbox" checked={assistantPerms.input_control} onchange={(e) => saveAssistantPerms({ input_control: (e.target as HTMLInputElement).checked })} />
-              <span><strong>Громкость, медиа и ввод</strong> (громче/тише, выключить звук, пауза/воспроизведение)</span>
+              <span><strong>{t.ui.volumeMediaAndInput}</strong> {t.ui.adjustVolumeMutePlayOrPause}</span>
             </label>
             <label class="flex items-center gap-2.5 cursor-pointer">
               <input type="checkbox" checked={assistantPerms.app_control} onchange={(e) => saveAssistantPerms({ app_control: (e.target as HTMLInputElement).checked })} />
-              <span><strong>Управлять AI Council</strong> (создавать советы, отправлять вопросы в нужный совет, открывать настройки)</span>
+              <span><strong>{t.ui.controlAICouncil}</strong> {t.ui.createCouncilsSendQuestionsAndOpen}</span>
             </label>
             <label class="flex items-center gap-2.5 cursor-pointer">
               <input type="checkbox" checked={assistantPerms.overlay_autostart !== false} onchange={(e) => saveAssistantPerms({ overlay_autostart: (e.target as HTMLInputElement).checked })} />
-              <span><strong>Автозапуск 3D виджета Ювона поверх всех окон Windows</strong> (остаётся на экране даже при свёрнутом приложении)</span>
+              <span><strong>{t.ui.showYouWonOnTheDesktopWhen}</strong> {t.ui.staysVisibleWhenMinimized}</span>
             </label>
 
             <div class="flex items-center gap-2 pt-2 mt-1 border-t flex-wrap" style="border-color:var(--line)">
-              <span class="font-semibold">Режим надстройки помощника:</span>
+              <span class="font-semibold">{t.ui.assistantMode}</span>
               <select
                 class="px-2.5 py-1.5 rounded-xl border text-xs"
                 style="background:var(--field);border-color:var(--line)"
                 value={assistantPerms.target_mode || "ai_council"}
                 onchange={(e) => saveAssistantPerms({ target_mode: (e.target as HTMLSelectElement).value })}
               >
-                <option value="ai_council">AI Council (полное управление программой + ПК)</option>
-                <option value="antigravity">Надстройка над Antigravity</option>
-                <option value="codex">Надстройка над Codex</option>
-                <option value="claude">Надстройка над Claude Code</option>
+                <option value="ai_council">{t.ui.aiCouncilAppAndPCControls}</option>
+                <option value="antigravity">{t.ui.useAntigravity}</option>
+                <option value="codex">{t.ui.useCodex}</option>
+                <option value="claude">{t.ui.useClaudeCode}</option>
               </select>
             </div>
           </div>
@@ -1326,10 +1370,10 @@
       {:else if tab === "doctor"}
         <section class="flex flex-col gap-3 text-xs">
           <div class="flex items-center justify-between flex-wrap gap-2">
-            <h3 class="font-semibold text-sm">Диагностика системы</h3>
+            <h3 class="font-semibold text-sm">{t.ui.systemDiagnostics}</h3>
             <div class="flex gap-2">
-              <button type="button" class="btn-sec text-xs" onclick={loadDoctor}>Перепроверить</button>
-              <button type="button" class="btn-sec text-xs" onclick={copyDoctorReport}>Скопировать отчёт (без ключей)</button>
+              <button type="button" class="btn-sec text-xs" onclick={() => loadTab("doctor")}>{t.ui.checkAgain}</button>
+              <button type="button" class="btn-sec text-xs" onclick={copyDoctorReport}>{t.ui.copyReportWithoutKeys}</button>
             </div>
           </div>
           {#if diag}
@@ -1350,7 +1394,7 @@
                     <div style="color:var(--soft)">{c.detail}</div>
                   </div>
                   {#if c.fix}
-                    <button type="button" class="btn-sec text-xs shrink-0" onclick={() => runFix(c.fix)}>{c.fix_label || "Починить"}</button>
+                    <button type="button" class="btn-sec text-xs shrink-0" onclick={() => runFix(c.fix)}>{c.fix_label || t.ui.fix}</button>
                   {/if}
                 </div>
               {/each}
@@ -1379,5 +1423,7 @@
         </section>
       {/if}
     </div>
+    {/key}
+    {#if toastText}<div class="p-2 text-sm" role="status">{toastText}</div>{/if}
   </div>
-</div>
+</dialog>

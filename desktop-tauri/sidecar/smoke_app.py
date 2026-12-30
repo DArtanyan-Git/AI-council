@@ -42,38 +42,46 @@ def connected(port: int) -> bool:
     return bool(re.search(rf"127\.0\.0\.1[.:]{port}\b.*ESTABLISHED", out))
 
 
-def run(exe: Path) -> dict[str, float]:
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        env = {**os.environ, "AI_COUNCIL_DATA_DIR": tmp, "AI_COUNCIL_LEGACY_DIR": str(Path(tmp) / "none")}
-        started = time.monotonic()
-        app = subprocess.Popen([str(exe)], env=env)
-        try:
-            runtime = wait("the backend did not start", lambda: next(Path(tmp).glob("runtime-*.json"), None), 60)
-            port = int(re.search(r"\d+", runtime.name)[0])
-            wait("the window did not connect", lambda: connected(port), 60)
-            opened = time.monotonic() - started
-            # Plain requests are dropped after 5 s of silence. A link that outlives that is the page's WebSocket,
-            # and the server gives one only to a window that has signed in.
-            time.sleep(12)
-            assert app.poll() is None, f"the app exited with {app.returncode}"
-            assert connected(port), "the window has no live connection: it did not sign in"
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/PID", str(app.pid)], check=True)  # asks the window to close
-            else:
-                app.terminate()
-            stopping = time.monotonic()
-            wait("the app did not close", lambda: app.poll() is not None, 20)
-            wait("the backend outlived the app", lambda: not runtime.exists(), 20)
-            return {"window_s": round(opened, 2), "stop_s": round(time.monotonic() - stopping, 2)}
-        finally:
-            if app.poll() is None:
-                app.kill()
+def run(exe: Path, tmp: str) -> dict[str, float]:
+    env = {**os.environ, "AI_COUNCIL_DATA_DIR": tmp, "AI_COUNCIL_LEGACY_DIR": str(Path(tmp) / "none")}
+    started = time.monotonic()
+    app = subprocess.Popen([str(exe)], env=env)
+    try:
+        runtime = wait("the backend did not start", lambda: next(Path(tmp).glob("runtime-*.json"), None), 60)
+        port = int(re.search(r"\d+", runtime.name)[0])
+        wait("the window did not connect", lambda: connected(port), 60)
+        opened = time.monotonic() - started
+        # Plain requests are dropped after 5 s of silence. A link that outlives that is the page's WebSocket,
+        # and the server gives one only to a window that has signed in.
+        time.sleep(12)
+        assert app.poll() is None, f"the app exited with {app.returncode}"
+        assert connected(port), "the window has no live connection: it did not sign in"
+        # A normal close hides the window while YouWon is running.
+        active = Path(tmp) / "youWon" / "active"
+        assert active.exists(), "installed YouWon failed to start"
+        active.with_name("stop-" + str(int(active.read_text()))).touch()
+        wait("YouWon did not exit", lambda: not active.exists(), 15)
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(app.pid)], check=True)  # asks the window to close
+        else:
+            app.terminate()
+        stopping = time.monotonic()
+        wait("the app did not close", lambda: app.poll() is not None, 20)
+        wait("the backend outlived the app", lambda: not runtime.exists(), 20)
+        return {"window_s": round(opened, 2), "stop_s": round(time.monotonic() - stopping, 2)}
+    finally:
+        if app.poll() is None:
+            app.kill()
 
 
 if __name__ == "__main__":
     app_exe = install(Path(sys.argv[1]).resolve())
     try:
-        print(json.dumps({"first": run(app_exe), "second": run(app_exe)}))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            first = run(app_exe, tmp)
+            if sys.platform == "win32":
+                app_exe = install(Path(sys.argv[1]).resolve())
+            print(json.dumps({"first": first, "second": run(app_exe, tmp)}))
     finally:
         if sys.platform == "darwin":
             subprocess.run(["hdiutil", "detach", str(MOUNT), "-force"], check=False)

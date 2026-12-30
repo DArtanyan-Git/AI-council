@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { put } from "../lib/api";
   import { onMount } from "svelte";
   import {
     Bot,
@@ -33,7 +34,11 @@
   let input = $state("");
   let scrollEl: HTMLDivElement | null = null;
 
-  const availableSeats = $derived((assistantStore.room || activeRoom).seats.filter((s) => s.transport !== "mcp"));
+  const availableSeats = $derived(activeRoom.seats.filter((s) => s.transport !== "mcp"));
+
+  $effect(() => {
+    if (!availableSeats.some(s => s.id === assistantStore.seatId)) assistantStore.seatId = availableSeats[0]?.id || "";
+  });
 
   function scrollBottom() {
     requestAnimationFrame(() => {
@@ -43,12 +48,13 @@
 
   async function send(overrideText?: string) {
     const text = (overrideText ?? input).trim();
-    if (!text) return;
+    if (!text || assistantStore.sending) return;
     if (!overrideText) input = "";
     await assistantStore.sendMessage(text, activeRoom.id, lang, {
       onOpenSettings,
       onSelectRoom,
       onSummonCouncil,
+      onHideWidget: () => { if (assistantStore.overlayRunning) assistantStore.toggleDesktopOverlay(onToast); },
       onToast,
     });
     scrollBottom();
@@ -81,15 +87,15 @@
       </div>
       <div>
         <div class="font-semibold text-sm flex items-center gap-2" style="font-family:var(--display)">
-          <span>Помощник Ювон</span>
+          <span>{t.ui.youwonAssistant}</span>
           {#if assistantStore.activeSeatInfo?.provider_id}
             <span class="text-[11px] font-normal px-2 py-0.5 rounded-lg" style="background:var(--field);color:var(--soft);font-family:var(--ui)">
-              Отвечает: {assistantStore.activeSeatInfo.seat_name} ({assistantStore.activeSeatInfo.model || assistantStore.activeSeatInfo.provider_id})
+              {t.ui.replying} {assistantStore.activeSeatInfo.seat_name} ({assistantStore.activeSeatInfo.model || assistantStore.activeSeatInfo.provider_id})
             </span>
           {/if}
         </div>
         <div class="text-[11px]" style="color:var(--soft)">
-          Единая сессия с 3D-виджетом · управление ПК, напоминания, память и запуск совета
+          {t.ui.sharedDesktopChatPCControlsReminders}
         </div>
       </div>
     </div>
@@ -100,16 +106,16 @@
           type="button"
           class={assistantStore.overlayRunning ? "btn-risk text-xs inline-flex items-center gap-1" : "btn-main text-xs inline-flex items-center gap-1"}
           onclick={() => assistantStore.toggleDesktopOverlay(onToast)}
-          title="3D экранный помощник Ювон поверх всех окон Windows (остаётся на экране при свёрнутом приложении)"
+          title={t.ui.keepYouWonAboveOtherWindowsEven}
         >
-          <Monitor size={14} /> {assistantStore.overlayRunning ? "Снять 3D виджет" : "3D виджет поверх окон"}
+          <Monitor size={14} /> {assistantStore.overlayRunning ? t.ui.hideYouWon : t.ui.showYouWonOnDesktop}
         </button>
       {/if}
       <select
         class="px-2 py-1.5 rounded-lg border"
         style="background:var(--field);border-color:var(--line)"
         bind:value={assistantStore.seatId}
-        title="Базовая модель (когда режим = AI Council)"
+        title={t.ui.baseModelForAICouncilMode}
       >
         {#each availableSeats as s}
           <option value={s.id}>{s.name} ({s.model || s.provider_id})</option>
@@ -121,28 +127,27 @@
         style="background:var(--field);border-color:var(--line)"
         value={assistantStore.permissions.target_mode || "ai_council"}
         onchange={(e) => assistantStore.setPermissions({ target_mode: (e.target as HTMLSelectElement).value as any }, onToast)}
-        title="Реальный исполнитель и маршрутизация помощника"
+        title={t.ui.assistantRouting}
       >
-        <option value="ai_council">Исполнитель: AI Council (выбранная модель)</option>
-        <option value="antigravity">Исполнитель: Antigravity CLI</option>
-        <option value="codex">Исполнитель: Codex CLI</option>
-        <option value="claude">Исполнитель: Claude CLI</option>
+        <option value="ai_council">{t.ui.aiCouncilSelectedModel}</option>
+        <option value="antigravity">{t.ui.antigravityCLI}</option>
+        <option value="codex">{t.ui.codexCLI}</option>
+        <option value="claude">{t.ui.claudeCLI}</option>
       </select>
 
       <button
         type="button"
         class="ghost px-2 py-1.5 flex items-center gap-1"
         onclick={() => {
-          assistantStore.speakAloud = !assistantStore.speakAloud;
-          if (!assistantStore.speakAloud) assistantStore.stopSpeaking();
+          put("/api/voice/settings", { tts_enabled: !assistantStore.speakAloud }).then(v => { assistantStore.speakAloud = v.tts_enabled; }).catch(e => onToast(e.message));
         }}
-        title={assistantStore.speakAloud ? "Озвучка ответов включена" : "Озвучка ответов выключена"}
+        title={assistantStore.speakAloud ? t.ui.voiceRepliesOn : t.ui.voiceRepliesOff}
       >
         {#if assistantStore.speakAloud}<Volume2 size={15} />{:else}<VolumeX size={15} />{/if}
       </button>
 
       <button type="button" class="btn-sec text-xs flex items-center gap-1" onclick={() => onOpenSettings("security")}>
-        <Shield size={14} /> Разрешения ПК
+        <Shield size={14} /> {t.ui.pcPermissions}
       </button>
     </div>
   </header>
@@ -151,29 +156,29 @@
     <div class="max-w-3xl mx-auto flex flex-col gap-3">
       {#if assistantStore.rollingSummary}
         <details class="p-3 rounded-xl border text-xs" style="background:var(--field);border-color:var(--line);color:var(--soft)">
-          <summary class="cursor-pointer font-medium">Сжатая история прошлых просьб (экономит токены)</summary>
+          <summary class="cursor-pointer font-medium">{t.ui.summaryOfEarlierRequestsSavesTokens}</summary>
           <pre class="mt-2 whitespace-pre-wrap font-sans">{assistantStore.rollingSummary}</pre>
         </details>
       {/if}
 
       {#if !assistantStore.messages.length}
         <div class="p-6 rounded-2xl border flex flex-col gap-3 text-sm" style="background:var(--card);border-color:var(--line)">
-          <div class="font-semibold">Привет! Я Ювон — ваш постоянный экранный помощник.</div>
+          <div class="font-semibold">{t.ui.hiIMYouWonYourDesktop}</div>
           <p class="text-xs" style="color:var(--soft)">
-            Этот чат и 3D-виджет работают как одна общая сессия. Можно просить открыть сайты и программы, сделать скриншот, запомнить правило, поставить напоминание или собрать совет.
+            {t.ui.thisChatAndTheDesktopAssistant}
           </p>
           <div class="flex flex-wrap gap-2 text-xs">
             <button type="button" class="btn-sec flex items-center gap-1.5" onclick={() => send("Открой YouTube")}>
-              <ExternalLink size={13} /> Открой YouTube
+              <ExternalLink size={13} /> {t.ui.openYouTube}
             </button>
             <button type="button" class="btn-sec flex items-center gap-1.5" onclick={() => send("Какие окна открыты?")}>
-              <Monitor size={13} /> Какие окна открыты?
+              <Monitor size={13} /> {t.ui.whichWindowsAreOpen}
             </button>
             <button type="button" class="btn-sec flex items-center gap-1.5" onclick={() => send("Сделай скриншот")}>
-              <Camera size={13} /> Сделай скриншот
+              <Camera size={13} /> {t.ui.takeAScreenshot}
             </button>
             <button type="button" class="btn-sec flex items-center gap-1.5" onclick={onSummonCouncil}>
-              <Users size={13} /> Перейти в совет
+              <Users size={13} /> {t.ui.goToCouncil}
             </button>
           </div>
         </div>
@@ -187,7 +192,7 @@
           style="border-color:var(--line)"
         >
           {#if m.sender !== "user"}
-            <div class="text-xs font-semibold mb-1" style="color:var(--main)">{m.sender_label || "Ювон"}</div>
+            <div class="text-xs font-semibold mb-1" style="color:var(--main)">{m.sender_label || t.ui.youwon}</div>
           {/if}
           <MarkdownView content={m.content} roomId={assistantStore.room?.id || activeRoom.id} {onToast} />
           {#if m.meta?.images?.length}
@@ -202,7 +207,7 @@
 
       {#if assistantStore.sending}
         <div class="text-xs px-3 py-2 rounded-xl self-start" style="background:var(--card);color:var(--soft)">
-          Ювон думает…
+          {t.ui.youwonIsThinking}
         </div>
       {/if}
     </div>
@@ -219,7 +224,7 @@
       style:background={assistantStore.recording ? "var(--main)" : undefined}
       style:color={assistantStore.recording ? "var(--on-main)" : undefined}
       onclick={toggleVoice}
-      title="Голосовой ввод (использует настроенный Whisper / браузер)"
+      title={t.ui.dictateWithWhisperOrYourBrowser}
     >
       {#if assistantStore.recording}<MicOff size={18} />{:else}<Mic size={18} />{/if}
     </button>
@@ -228,7 +233,7 @@
       class="flex-1 px-3.5 py-2.5 rounded-2xl border text-sm resize-none"
       style="background:var(--field);border-color:var(--line)"
       bind:value={input}
-      placeholder="Напишите просьбу, «открой YouTube», «напомни завтра…» или вопрос по AI Council…"
+      placeholder={t.ui.askYouWonAQuestionOrSet}
       onkeydown={(e) => {
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();

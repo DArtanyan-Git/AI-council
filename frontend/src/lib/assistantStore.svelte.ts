@@ -1,5 +1,4 @@
-// Unified single assistant session store shared by YwonScreenWidget (3D / Reactor / Bubble) and full-screen AssistantView.
-// Guarantees 100% shared history, state machine, voice engine (Whisper + fallback), real lipsync MouthTrack, permissions, and target routing.
+// The desktop session and full chat share messages and voice preferences via WebSocket.
 import { get, post, put } from "./api";
 import { buildTextMouthTrack } from "./ywonLipsync";
 import type { CharacterState } from "../ywon-engine/shared-types.ts";
@@ -42,7 +41,7 @@ class AssistantStore {
   sending = $state(false);
   recording = $state(false);
   wakeListening = $state(false);
-  speakAloud = $state(true);
+  speakAloud = $state(false);
 
   lastReplyText = $state("");
   lastReplyImage = $state("");
@@ -56,6 +55,8 @@ class AssistantStore {
 
   private mediaRecorder: MediaRecorder | null = null;
   private audioChunks: Blob[] = [];
+  private speechGeneration = 0;
+  private recordingGeneration = 0;
   private speechRec: any = null;
   private wakeRec: any = null;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
@@ -64,6 +65,7 @@ class AssistantStore {
   async loadHistory() {
     try {
       const res = await get("/api/assistant/history");
+      this.speakAloud = !!(await get("/api/voice/status").catch(() => null))?.tts_enabled;
       this.room = res.room || null;
       this.messages = res.messages || [];
       this.rollingSummary = res.rolling_summary || "";
@@ -123,6 +125,10 @@ class AssistantStore {
 
   handleWsEvent(ev: any) {
     if (!ev) return;
+    if (ev.type === "voice_settings") {
+      this.speakAloud = !!ev.tts_enabled;
+      if (!this.speakAloud) this.stopSpeaking();
+    }
     if (ev.type === "assistant_message_created" && ev.message) {
       const msg: Message = ev.message;
       if (!this.messages.some((m) => m.id === msg.id)) {
@@ -139,6 +145,7 @@ class AssistantStore {
   }
 
   stopSpeaking() {
+    this.speechGeneration++;
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     this.activeUtterance = null;
     if (this.levelDecayTimer) {
@@ -154,6 +161,8 @@ class AssistantStore {
 
   stopAll() {
     this.stopSpeaking();
+    this.stopWakeWord();
+    this.recordingGeneration++;
     try { this.mediaRecorder?.stop(); } catch { /* ignore */ }
     try { this.speechRec?.stop(); } catch { /* ignore */ }
     this.recording = false;
@@ -164,9 +173,10 @@ class AssistantStore {
     if (!this.speakAloud || typeof window === "undefined" || !("speechSynthesis" in window)) return;
     try {
       this.stopSpeaking();
+      const generation = this.speechGeneration;
       const norm = await post("/api/voice/speech-text", { text: raw }).catch(() => ({ speech: raw }));
       const txt = (norm.speech || raw).trim();
-      if (!txt) return;
+      if (!txt || !this.speakAloud || generation !== this.speechGeneration) return;
 
       const rate = 1.04;
       const track = buildTextMouthTrack(txt, rate);
@@ -249,6 +259,7 @@ class AssistantStore {
       if (res.command === "summon_council") {
         this.messages = this.messages.filter((m) => m.id !== tempId);
         this.lastReplyText = "Переключаю на совет!";
+        this.charState = "idle";
         cb.onSummonCouncil?.();
         return;
       }
@@ -284,7 +295,7 @@ class AssistantStore {
       }
 
       this.charState = "idle";
-      this.speak(this.lastReplyText, lang);
+      if (!this.overlayRunning) this.speak(this.lastReplyText, lang);
     } catch (err: any) {
       this.messages = this.messages.filter((m) => m.id !== tempId);
       this.charState = "error";
@@ -313,13 +324,16 @@ class AssistantStore {
     }
 
     this.stopWakeWord();
+    const generation = ++this.recordingGeneration;
     const vs = await get("/api/voice/status").catch(() => null);
+    if (generation !== this.recordingGeneration) return;
     const useBackend =
       vs && (vs.local_ready || vs.cloud_ready?.groq || vs.cloud_ready?.openai) && vs.engine !== "browser";
 
     if (useBackend && navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (generation !== this.recordingGeneration) { stream.getTracks().forEach(t => t.stop()); return; }
         this.audioChunks = [];
         this.mediaRecorder = new MediaRecorder(stream);
         this.mediaRecorder.ondataavailable = (ev) => {
@@ -327,6 +341,7 @@ class AssistantStore {
         };
         this.mediaRecorder.onstop = async () => {
           stream.getTracks().forEach((tr) => tr.stop());
+          if (generation !== this.recordingGeneration) return;
           const blob = new Blob(this.audioChunks, { type: "audio/webm" });
           const b64 = await new Promise<string>((resolve) => {
             const r = new FileReader();
@@ -340,7 +355,7 @@ class AssistantStore {
               const p = await post("/api/voice/polish", { text: txt }).catch(() => ({ polished: txt }));
               txt = (p.polished || txt).trim();
             }
-            if (txt) onTranscript(txt);
+            if (txt && generation === this.recordingGeneration) onTranscript(txt);
           } catch (err: any) {
             onToast?.(err?.message || "Ошибка распознавания речи");
           }
@@ -363,6 +378,7 @@ class AssistantStore {
     this.speechRec.lang = lang === "en" ? "en-US" : "ru-RU";
     this.speechRec.interimResults = false;
     this.speechRec.onresult = async (ev: any) => {
+      if (generation !== this.recordingGeneration) return;
       const raw = (ev.results?.[0]?.[0]?.transcript || "").trim();
       if (!raw) return;
       const p = await post("/api/voice/polish", { text: raw }).catch(() => ({ polished: raw }));

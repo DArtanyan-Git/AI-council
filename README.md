@@ -12,7 +12,7 @@ Most AI tools lock you into **one vendor**, encourage models to **agree with the
 
 1. **Any AI Model, Any Combination (`Bring Your Own Models`)** — combine CLI subscriptions, OpenRouter (including `:free`), direct API keys, **100% offline local models (Ollama / LM Studio)**, and desktop MCP apps around the same table.
 2. **Two Full Modes in One App: Multi-AI Council *and* Full Project Workspace** — debate complex ideas with 2–5 equal AI peers in the 3D **Council Chamber**, then switch straight into **Work Mode** (code editor, terminal, live diff/rollback, task cards, peer-reviewed execution) without leaving the app.
-3. **Personal Voice & Screen Assistant** — talk 1-on-1 with your chosen 3D character using local/cloud Whisper + AI punctuation polish, voice replies, and 0-token voice commands (*with transparent desktop overlay & Ywon screen/mouse MCP arriving in v2.1*).
+3. **YouWon desktop assistant** — a transparent always-on-top character with a speech bubble, voice and approval cards.
 4. **Full Control From Your Phone** — responsive **Mobile PWA** (QR pairing via Cloudflare Tunnel or Tailscale) and a **Privacy-First Telegram Bot** (no domain or open ports required, `.ogg` voice messages supported).
 5. **Measured Token Economy & Real Safety** — **−79% to −89% effective tokens** vs naive multi-agent chat, SQLite FTS5 cross-chat memory, 2-level folder permissions, OS keyring vault, and shadow-git rollback that **never overwrites your manual edits**.
 
@@ -57,8 +57,8 @@ Turn any council verdict—or a 1-on-1 chat—into real code changes without swi
   - Local **`whisper.cpp`** (auto-recommends model size for your RAM; pinned release tag `b5907`) or cloud **Groq / OpenAI Whisper**, with browser fallback.
   - **✨ AI Polish:** fixes punctuation, paragraphs, and IT terms (*FastAPI, Cloudflare, OpenRouter, GitHub*) without altering your meaning.
   - **0-Token Local Voice Commands:** *"be quiet"* (`замолчи`), *"gather the council"* (`собери совет`), *"hide"* (`спрячься`) trigger locally at zero token cost.
-- **Floating Screen Assistant & Ywon Hands/Vision (Planned for v2.1):**
-  - Always-on-top transparent Tauri assistant window over other apps, *"assistant summons the council"*, and optional **Ywon MCP** module for screen vision & controlled computer actions (always strictly one executor at a time with explicit confirmation).
+- **YouWon desktop assistant** starts alongside the app. Toggle automatic startup in Security. Drag the character or right-click to open its menu.
+  See [desktop assistant build and checks](desktop-ywon/README.md).
 
 ---
 
@@ -137,6 +137,7 @@ npm install
 npm run check
 npm run build
 cd ..
+npm ci --prefix desktop-ywon
 
 # 2. Install Python backend & run full test suite (345 tests)
 python -m pip install -e . pytest httpx

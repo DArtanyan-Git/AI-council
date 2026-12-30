@@ -188,12 +188,18 @@ def test_p0_overlay_manager_no_deadlock_and_crash_recovery():
     from unittest.mock import MagicMock
     from backend.assistant_core.overlay import OverlayManager
 
+    import subprocess
+
     mgr = OverlayManager()
-    fake_proc = MagicMock()
+    fake_proc = MagicMock(pid=12345)
     fake_proc.poll.return_value = None  # simulates running process
-    with patch("subprocess.Popen", return_value=fake_proc):
+    with patch.object(OverlayManager, "is_supported", return_value=True), patch("subprocess.Popen", return_value=fake_proc):
         r1 = mgr.start("http://127.0.0.1:4317/auth/bootstrap?code=a&next=/?widget=1", port=4317)
         assert r1["ok"] is True and r1["running"] is True
+        args, options = subprocess.Popen.call_args
+        assert args[0][-1].endswith("desktop-ywon")
+        assert all("code=" not in part for part in args[0])
+        assert options["env"]["COUNCIL_YWON_URL"].endswith("&next=/?widget=1")
         # Second start while running MUST return immediately without deadlocking!
         r2 = mgr.start("http://127.0.0.1:4317/auth/bootstrap?code=b&next=/?widget=1", port=4317)
         assert r2["ok"] is True and r2["already_running"] is True
@@ -201,10 +207,10 @@ def test_p0_overlay_manager_no_deadlock_and_crash_recovery():
     # Simulate process crash
     fake_proc.poll.return_value = 1
     fake_proc.stderr = MagicMock()
-    fake_proc.stderr.read.return_value = "WebView crashed"
+    fake_proc.stderr.read.return_value = "Electron crashed"
     st = mgr.status()
     assert st["running"] is False
-    assert "WebView crashed" in st["error"]
+    assert "Electron crashed" in st["error"]
 
     # Stop cleans up safely
     assert mgr.stop()["ok"] is True
@@ -274,3 +280,23 @@ def test_p1_terminal_rejects_missing_project_dir(user):
     res = user.post(f"/api/rooms/{room['id']}/terminal/exec", json={"command": "echo nope"})
     assert res.status_code == 400
     assert "папку проекта" in res.json()["detail"].lower()
+
+
+def test_desktop_rejects_nonlocal_bootstrap():
+    from backend.assistant_core.overlay import OverlayManager
+
+    manager = OverlayManager()
+    with patch.object(OverlayManager, "is_supported", return_value=True), patch("subprocess.Popen") as launch:
+        assert not manager.start("https://example.org/auth/bootstrap?code=test")["ok"]
+        assert not manager.start("http://127.0.0.1:1234/auth/bootstrap?code=test", port=4317)["ok"]
+        launch.assert_not_called()
+
+
+def test_overlay_recovers_pending_cards(user):
+    from backend import server
+
+    rid = user.get("/api/rooms").json()["active_room_id"]
+    card = {"id": "card", "room_id": rid, "command": "example"}
+    with patch.object(server.orchestrator.approvals, "pending", side_effect=lambda room: [card] if room == rid else []):
+        assert user.get("/api/assistant/overlay/pending").json() == {"cards": [card]}
+    assert user.get("/api/assistant/overlay/pending").json() == {"cards": []}

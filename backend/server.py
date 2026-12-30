@@ -386,7 +386,7 @@ async def auth_bootstrap(request: Request, code: str = Query(""), next: str = Qu
     session = auth.redeem_code(code)
     if session is None:
         return HTMLResponse(LOGIN_PAGE, status_code=403)
-    target = "/?widget=1" if next == "/?widget=1" else "/"
+    target = next if next in ("/?widget=1", "/?open=council", "/?open=assistant", "/?open=settings") else "/"
     response = RedirectResponse(target, status_code=303, headers={"Referrer-Policy": "no-referrer"})
     response.set_cookie(
         cookie_name(request.headers["host"]),
@@ -1579,13 +1579,15 @@ async def api_voice_status() -> dict[str, Any]:
 async def api_voice_settings(req: VoiceSettingsReq) -> dict[str, Any]:
     from .voice.engine import configure_voice
 
-    return configure_voice(
+    result = configure_voice(
         engine=req.engine,
         model=req.model,
         language=req.language,
         polish_enabled=req.polish_enabled,
         tts_enabled=req.tts_enabled,
     )
+    await ws_manager.broadcast({"type": "voice_settings", "tts_enabled": result["tts_enabled"]})
+    return result
 
 
 @app.post("/api/voice/transcribe")
@@ -1716,17 +1718,25 @@ async def api_overlay_start(request: Request) -> dict[str, Any]:
 
 @app.post("/api/assistant/overlay/stop", dependencies=[Depends(_only_local_pc)])
 async def api_overlay_stop() -> dict[str, Any]:
-    return assistant_core.overlay.overlay_manager.stop()
+    # Keep the event loop available for Electron's WebSocket close handshake.
+    return await asyncio.to_thread(assistant_core.overlay.overlay_manager.stop)
 
 
 @app.post("/api/assistant/overlay/open-main", dependencies=[Depends(_only_local_pc)])
-async def api_overlay_open_main(request: Request) -> dict[str, Any]:
+async def api_overlay_open_main(request: Request, section: str = "assistant") -> dict[str, Any]:
     """Mint a fresh one-time bootstrap code on demand and open the main AI Council window."""
     host = request.headers.get("host", f"127.0.0.1:{config.DEFAULT_PORT}")
     code = auth.issue_code()
     fresh_url = f"http://{host}/auth/bootstrap?code={code}"
+    if section in ("assistant", "council", "settings"):
+        fresh_url += f"&next=/?open={section}"
     webbrowser.open(fresh_url)
     return {"ok": True}
+
+
+@app.get("/api/assistant/overlay/pending", dependencies=[Depends(_only_local_pc)])
+async def api_overlay_pending() -> dict[str, Any]:
+    return {"cards": [card for room in storage.list_rooms() for card in orchestrator.approvals.pending(room["id"])]}
 
 
 @app.get("/api/assistant/history")
@@ -1752,9 +1762,18 @@ async def api_assistant_chat(
     if not text:
         raise HTTPException(status_code=400, detail="Пустое сообщение")
     if local_cmd := voice.detect_local_command(text):
+        if local_cmd == "stop_speaking" and _is_local_pc_session(request, authorization):
+            await ws_manager.broadcast({"type": "assistant_stop_speaking"})
         return {"reply": "", "command": local_cmd, "zero_tokens": True}
 
-    is_local_pc = _is_local_pc_session(request, authorization)
+    try:
+        return await _assistant_turn(req, text, _is_local_pc_session(request, authorization))
+    except Exception:
+        await ws_manager.broadcast({"type": "assistant_turn_failed"})
+        raise
+
+
+async def _assistant_turn(req: AssistantChatReq, text: str, is_local_pc: bool) -> dict[str, Any]:
     asst_room = storage.ensure_assistant_room()
     rid = asst_room["id"]
     user_saved = storage.add_message(rid, "user", "Вы", text, via="assistant", round_num=0)
@@ -1900,16 +1919,16 @@ class UiPrefsReq(BaseModel):
 
 
 @app.get("/api/doctor")
-async def api_doctor() -> dict[str, Any]:
-    return await doctor.run_diagnostics()
+async def api_doctor(lang: str = "ru") -> dict[str, Any]:
+    return await doctor.run_diagnostics("en" if lang == "en" else "ru")
 
 
 @app.post("/api/doctor/fix")
-async def api_doctor_fix(req: DoctorFixReq, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+async def api_doctor_fix(req: DoctorFixReq, authorization: str | None = Header(default=None), lang: str = "ru") -> dict[str, Any]:
     if authorization:
         raise HTTPException(status_code=403, detail="Починку запускает только пользователь в окне приложения")
     res = await doctor.autofix(req.fix_id)
-    return {**res, "diagnostics": await doctor.run_diagnostics()}
+    return {**res, "diagnostics": await doctor.run_diagnostics("en" if lang == "en" else "ru")}
 
 
 @app.get("/api/doctor/report")

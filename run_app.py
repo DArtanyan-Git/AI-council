@@ -187,7 +187,8 @@ def main() -> None:
     from backend import assistant_core, storage as _storage
 
     _storage.init_db()
-    if assistant_core.overlay.should_autostart_overlay():
+    # A second launcher only opens the panel. The running server owns its desktop assistant.
+    if not already_running and assistant_core.overlay.should_autostart_overlay():
         try:
             w_url = _window_url(args.port) + "&next=/?widget=1"
             assistant_core.overlay.overlay_manager.start(w_url, port=args.port)
@@ -198,6 +199,9 @@ def main() -> None:
     if proc is not None and server_instance is not None:
         try:
             proc.wait()
+            # Keep the assistant and its server alive after closing the main window.
+            while assistant_core.overlay.overlay_manager.is_running():
+                time.sleep(0.5)
         except KeyboardInterrupt:
             pass
         finally:

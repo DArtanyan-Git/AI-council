@@ -45,14 +45,18 @@ def serve() -> None:
                 storage.init_db()
                 url = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}"
                 payload: dict[str, str] = {"url": url}
-                if bool(assistant_core.computer.get_permissions().get("overlay_autostart", True)):
-                    payload["widget_url"] = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}&next=/?widget=1"
+                if assistant_core.overlay.should_autostart_overlay():
+                    widget = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}&next=/?widget=1"
+                    assistant_core.overlay.overlay_manager.start(widget, port=port)
                 print("AIC_READY " + json.dumps(payload), flush=True)
 
     instance = Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_config=None, access_log=False))
 
     def stop_with_parent() -> None:
         sys.stdin.buffer.read()  # returns when the shell exits, even if it crashed
+        from backend import assistant_core
+
+        assistant_core.overlay.overlay_manager.stop()
         instance.should_exit = True
 
     threading.Thread(target=stop_with_parent, daemon=True).start()

@@ -17,8 +17,11 @@ from ..voice import voice_status
 from ..workspace.snapshots import Snapshots, find_git
 
 
-async def run_diagnostics() -> dict[str, Any]:
+async def run_diagnostics(lang: str = "ru") -> dict[str, Any]:
     """Run all local health checks and attach one-click autofix ids where possible."""
+    def tr(ru: str, en: str) -> str:
+        return en if lang == "en" else ru
+
     checks: list[dict[str, Any]] = []
 
     # 1. CLIs
@@ -29,15 +32,15 @@ async def run_diagnostics() -> dict[str, Any]:
         authed = bool(info.get("cli_authenticated"))
         if avail and authed:
             status = "ok"
-            detail = f"Установлен ({Path(info['cli_path']).name}), вход выполнен"
+            detail = tr(f"Установлен ({Path(info['cli_path']).name}), вход выполнен", f"Installed ({Path(info['cli_path']).name}), signed in")
             fix, fix_label = "", ""
         elif avail:
             status = "warn"
-            detail = f"Установлен ({Path(info['cli_path']).name}), требуется вход"
-            fix, fix_label = f"login:{app_id}", "Войти"
+            detail = tr(f"Установлен ({Path(info['cli_path']).name}), требуется вход", f"Installed ({Path(info['cli_path']).name}), sign-in required")
+            fix, fix_label = f"login:{app_id}", tr("Войти", "Sign in")
         else:
             status = "warn"
-            detail = "Не установлен на этом компьютере"
+            detail = tr("Не установлен на этом компьютере", "Not installed on this computer")
             fix, fix_label = "", ""
         checks.append({
             "id": f"cli:{app_id}",
@@ -58,9 +61,9 @@ async def run_diagnostics() -> dict[str, Any]:
             "category": "api",
             "title": conn_item["name"],
             "status": "error" if err else "ok",
-            "detail": err or f"Подключено, моделей: {conn_item['models']}",
+            "detail": err or tr(f"Подключено, моделей: {conn_item['models']}", f"Connected, models: {conn_item['models']}"),
             "fix": f"refresh_api:{conn_item['app']}" if err else "",
-            "fix_label": "Обновить каталог" if err else "",
+            "fix_label": tr("Обновить каталог", "Refresh catalog") if err else "",
         })
 
     local_detected = await connections.detect_local()
@@ -68,22 +71,22 @@ async def run_diagnostics() -> dict[str, Any]:
         checks.append({
             "id": f"local:{app}",
             "category": "api",
-            "title": f"Локальный сервер {app.title()}",
+            "title": tr(f"Локальный сервер {app.title()}", f"Local server {app.title()}"),
             "status": "warn",
-            "detail": f"Запущен ({count} моделей), но не подключён в совете",
+            "detail": tr(f"Запущен ({count} моделей), но не подключён в совете", f"Running ({count} models), not connected to Council"),
             "fix": f"connect_local:{app}",
-            "fix_label": "Подключить",
+            "fix_label": tr("Подключить", "Connect"),
         })
 
     if not found_cli and not ov["connected"]:
         checks.append({
             "id": "providers:none",
             "category": "cli",
-            "title": "Нет активных провайдеров",
+            "title": tr("Нет активных провайдеров", "No providers"),
             "status": "error",
-            "detail": "Не найдено ни одного CLI и ни одного подключённого API. Запустите мастер настройки.",
+            "detail": tr("Не найдено ни одного CLI и ни одного подключённого API. Запустите мастер настройки.", "No CLI or connected API found. Start the setup wizard."),
             "fix": "open_wizard",
-            "fix_label": "Запустить мастер",
+            "fix_label": tr("Запустить мастер", "Start wizard"),
         })
 
     # 3. Git (needed for shadow-git snapshots & rollback)
@@ -91,9 +94,9 @@ async def run_diagnostics() -> dict[str, Any]:
     checks.append({
         "id": "git",
         "category": "workspace",
-        "title": "Git (снимки и откат)",
+        "title": tr("Git (снимки и откат)", "Git (snapshots and rollback)"),
         "status": "ok" if git_exe else "warn",
-        "detail": "Найден, shadow-git снимки работают" if git_exe else "Git не найден — откат и diff недоступны",
+        "detail": tr("Найден, shadow-git снимки работают", "Git found, snapshots available") if git_exe else tr("Git не найден — откат и diff недоступны", "Git missing, rollback and diff unavailable"),
         "fix": "",
         "fix_label": "",
     })
@@ -105,14 +108,14 @@ async def run_diagnostics() -> dict[str, Any]:
     checks.append({
         "id": "voice",
         "category": "voice",
-        "title": "Голосовая диктовка",
+        "title": tr("Голосовая диктовка", "Voice dictation"),
         "status": "ok" if voice_ok else "warn",
         "detail": (
-            f"Локальный whisper.cpp готов ({', '.join(vs['installed_models'])})"
+            tr(f"Локальный whisper.cpp готов ({', '.join(vs['installed_models'])})", f"Local whisper.cpp ready ({', '.join(vs['installed_models'])})")
             if vs["local_ready"]
-            else "Доступен облачный Whisper (Groq/OpenAI)"
+            else tr("Доступен облачный Whisper (Groq/OpenAI)", "Cloud Whisper available (Groq/OpenAI)")
             if cloud_any
-            else f"Рекомендуемая модель под {vs['ram_gb']} ГБ ОЗУ: {vs['recommended_model']} (пока используется режим браузера)"
+            else tr(f"Рекомендуемая модель под {vs['ram_gb']} ГБ ОЗУ: {vs['recommended_model']} (пока используется режим браузера)", f"Recommended for {vs['ram_gb']} GB RAM: {vs['recommended_model']} (using browser mode)")
         ),
         "fix": "",
         "fix_label": "",
@@ -124,11 +127,11 @@ async def run_diagnostics() -> dict[str, Any]:
     checks.append({
         "id": "permissions",
         "category": "security",
-        "title": "Права доступа к папкам",
+        "title": tr("Права доступа к папкам", "Folder permissions"),
         "status": "ok",
-        "detail": f"Активных папок: {len(perms)} (с правом записи: {len(write_perms)})",
+        "detail": tr(f"Активных папок: {len(perms)} (с правом записи: {len(write_perms)})", f"Active folders: {len(perms)} (writable: {len(write_perms)})"),
         "fix": "revoke_all_permissions" if write_perms else "",
-        "fix_label": "Отозвать запись" if write_perms else "",
+        "fix_label": tr("Отозвать запись", "Revoke write access") if write_perms else "",
     })
 
     # 5b. Remote access: Cloudflare Tunnel, Tailscale, Telegram Bot, paired devices
@@ -142,16 +145,16 @@ async def run_diagnostics() -> dict[str, Any]:
     checks.append({
         "id": "remote",
         "category": "remote",
-        "title": "Удалённый доступ (PWA / Tunnel / Telegram)",
+        "title": tr("Удалённый доступ (PWA / Tunnel / Telegram)", "Remote access (PWA / Tunnel / Telegram)"),
         "status": "ok" if (cf_ok or ts["running"] or tg_token) else "warn",
         "detail": (
-            f"cloudflared: {'есть' if cf_ok else 'нет'}, "
-            f"Tailscale: {'запущен' if ts['running'] else ('установлен' if ts['installed'] else 'нет')}, "
-            f"Telegram-бот: {'настроен' if tg_token else 'не задан'}, "
-            f"привязано устройств: {len(devices)}"
+            tr(f"cloudflared: {'есть' if cf_ok else 'нет'}, ", f"cloudflared: {'installed' if cf_ok else 'missing'}, ")
+            + tr(f"Tailscale: {'запущен' if ts['running'] else ('установлен' if ts['installed'] else 'нет')}, ", f"Tailscale: {'running' if ts['running'] else ('installed' if ts['installed'] else 'missing')}, ")
+            + tr(f"Telegram-бот: {'настроен' if tg_token else 'не задан'}, ", f"Telegram bot: {'configured' if tg_token else 'not configured'}, ")
+            + tr(f"привязано устройств: {len(devices)}", f"paired devices: {len(devices)}")
         ),
         "fix": "revoke_all_devices" if devices else "",
-        "fix_label": "Отозвать устройства" if devices else "",
+        "fix_label": tr("Отозвать устройства", "Revoke devices") if devices else "",
     })
 
     # 6. SQLite integrity & FTS5 index
@@ -164,21 +167,21 @@ async def run_diagnostics() -> dict[str, Any]:
         checks.append({
             "id": "sqlite",
             "category": "storage",
-            "title": "База SQLite и индекс FTS5",
+            "title": tr("База SQLite и индекс FTS5", "SQLite database and FTS5 index"),
             "status": "ok" if fts_ok else "warn",
-            "detail": f"integrity={integrity}, сообщений: {msg_count}, в FTS5: {fts_count}",
+            "detail": tr(f"integrity={integrity}, сообщений: {msg_count}, в FTS5: {fts_count}", f"integrity={integrity}, messages: {msg_count}, in FTS5: {fts_count}"),
             "fix": "rebuild_fts" if not fts_ok else "rebuild_fts",
-            "fix_label": "Переиндексировать FTS5",
+            "fix_label": tr("Переиндексировать FTS5", "Rebuild FTS5 index"),
         })
     except Exception as exc:
         checks.append({
             "id": "sqlite",
             "category": "storage",
-            "title": "База SQLite и индекс FTS5",
+            "title": tr("База SQLite и индекс FTS5", "SQLite database and FTS5 index"),
             "status": "error",
             "detail": str(exc),
             "fix": "rebuild_fts",
-            "fix_label": "Переиндексировать FTS5",
+            "fix_label": tr("Переиндексировать FTS5", "Rebuild FTS5 index"),
         })
 
     summary = {
@@ -186,7 +189,7 @@ async def run_diagnostics() -> dict[str, Any]:
         "warn": sum(1 for c in checks if c["status"] == "warn"),
         "error": sum(1 for c in checks if c["status"] == "error"),
     }
-    return {"checks": checks, "summary": summary}
+    return {"lang": lang, "checks": checks, "summary": summary}
 
 
 async def autofix(fix_id: str) -> dict[str, Any]:

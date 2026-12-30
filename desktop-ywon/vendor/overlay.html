@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:">
+<title>Ywon</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  canvas { display: block; width: 100%; height: 100%; }
+  /* Индикатор записи (ТЗ 10): виден всё время, пока открыт микрофон */
+  /* Место — у левого уха Ywon (D-071): ставит overlay.ts по точке головы; top/right — запас, пока головы нет. */
+  #mic { position: absolute; top: 8px; right: 10px; width: 14px; height: 14px; border-radius: 50%; background: #ff5d6c;
+         box-shadow: 0 0 0 3px rgba(255,93,108,.25); display: none; }
+  #mic.on { display: block; }
+  /* Кольцо «жду имя» (D-066): тот же красный — микрофон открыт; пустая середина — это не разговор. */
+  #mic.wake { background: transparent; border: 2.5px solid #ff5d6c; box-sizing: border-box; }
+  #mic.speaking { animation: micpulse .6s ease-in-out infinite alternate; }
+  @keyframes micpulse { to { box-shadow: 0 0 0 8px rgba(255,93,108,.12); } }
+  #err { position: absolute; left: 6px; right: 6px; bottom: 6px; color: #ffb4b4; background: rgba(40, 20, 24, .85);
+         font: 12px/1.35 system-ui, sans-serif; padding: 6px 8px; border-radius: 8px; display: none; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="mic" title="Микрофон открыт"></div>
+<div id="err"></div>
+<script type="module" src="overlay.js"></script>
+</body>
+</html>

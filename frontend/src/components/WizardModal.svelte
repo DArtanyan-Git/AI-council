@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+
   import { CheckCircle2, Circle } from "@lucide/svelte";
   import { get, patch, post } from "../lib/api";
   import type { Dict } from "../lib/i18n";
@@ -23,13 +23,19 @@
   let orKey = $state("");
   let busy = $state(false);
   let selectedDir = $state(room.project_dir || "");
+  let error = $state("");
 
   async function scanPc() {
+    error = "";
     busy = true;
     try {
       const [st, loc] = await Promise.all([get("/api/agents/status"), post("/api/connections/detect")]);
       status = st;
       localFound = loc.found || {};
+    } catch {
+      status = null;
+      localFound = {};
+      error = t.ui.couldNotCheckConnectionsScanAgain;
     } finally {
       busy = false;
     }
@@ -37,6 +43,7 @@
 
   async function connectOpenRouterFree() {
     if (!orKey.trim()) return;
+    error = "";
     busy = true;
     try {
       await post("/api/connections", { app: "openrouter", key: orKey.trim() });
@@ -49,47 +56,59 @@
           model: picks[i].id,
         });
       }
-      onToast(`OpenRouter подключён! Подобрано бесплатных моделей: ${picks.length}`);
+      onToast(`${t.ui.openrouterConnectedFreeModelsSelected} ${picks.length}`);
       await scanPc();
     } catch (err: any) {
-      onToast(err?.message || "Не удалось подключить OpenRouter");
+      onToast(err?.message || t.ui.couldNotConnectToOpenRouter);
     } finally {
       busy = false;
     }
   }
 
   async function pickFolder() {
-    const res = await post("/api/project/pick-folder", { initial_dir: selectedDir });
-    if (res.path) {
-      selectedDir = res.path;
-      await patch(`/api/rooms/${room.id}`, { project_dir: res.path, access_mode: "readonly" });
-      onToast("Папка выбрана (Уровень 1: только чтение)");
+    busy = true;
+    error = "";
+    try {
+      const res = await post("/api/project/pick-folder", { initial_dir: selectedDir });
+      if (!res.path) return;
+      const saved = await patch(`/api/rooms/${room.id}`, { project_dir: res.path, access_mode: "readonly" });
+      selectedDir = saved.room.project_dir;
+      onToast(t.ui.folderSelectedWithReadOnlyAccess);
+    } catch {
+      error = t.ui.couldNotSaveTheFolderSelect;
+    } finally {
+      busy = false;
     }
   }
 
-  onMount(scanPc);
+  function go(next: number) {
+    error = "";
+    step = next;
+    if (next === 2 && !status) void scanPc();
+  }
 </script>
 
 <div class="backdrop">
-  <div class="modal-card" style="width:min(680px, 100%)">
+  <div class="modal-card wizard" role="dialog" aria-modal="true" aria-labelledby="wizard-title" style="width:min(680px, 100%)">
     <header class="flex items-center justify-between px-5 py-3.5 border-b" style="border-color:var(--line)">
-      <h2 style="font:var(--h2)">{t.wizardTitle} · Шаг {step}/4</h2>
-      <button type="button" class="ghost text-xs" onclick={onDone}>Пропустить</button>
+      <h2 id="wizard-title" style="font:var(--h2)">{t.wizardTitle} {t.ui.step} {step}/4</h2>
+      <button type="button" class="ghost text-xs" disabled={busy} onclick={onDone}>{t.ui.skip}</button>
     </header>
 
-    <div class="p-5 flex flex-col gap-4 text-sm">
+    <div class="wizard-body p-5 flex flex-col gap-4 text-sm min-h-0 overflow-y-auto">
+      {#if error}<p role="alert">{error}</p>{/if}
       {#if step === 1}
-        <p>Выберите язык и оформление «Зала совета» (палитра «Обсидиан, кость и нефрит»):</p>
-        <div class="grid grid-cols-2 gap-3">
+        <p>{t.ui.chooseTheLanguageAndThemeFor}</p>
+        <div class="grid sm:grid-cols-2 gap-3">
           <div class="flex flex-col gap-2">
-            <strong class="text-xs" style="color:var(--soft)">Язык / Language</strong>
+            <strong class="text-xs" style="color:var(--soft)">{t.ui.language}</strong>
             <div class="flex gap-2">
-              <button type="button" class="btn-sec flex-1" style:outline={lang === "ru" ? "2px solid var(--main)" : undefined} onclick={() => onSetLang("ru")}>Русский</button>
+              <button type="button" class="btn-sec flex-1" style:outline={lang === "ru" ? "2px solid var(--main)" : undefined} onclick={() => onSetLang("ru")}>{t.ui.russian}</button>
               <button type="button" class="btn-sec flex-1" style:outline={lang === "en" ? "2px solid var(--main)" : undefined} onclick={() => onSetLang("en")}>English</button>
             </div>
           </div>
           <div class="flex flex-col gap-2">
-            <strong class="text-xs" style="color:var(--soft)">Тема / Theme</strong>
+            <strong class="text-xs" style="color:var(--soft)">{t.ui.theme}</strong>
             <div class="flex gap-2">
               <button type="button" class="btn-sec flex-1" style:outline={theme === "dark" ? "2px solid var(--main)" : undefined} onclick={() => onSetTheme("dark")}>{t.darkTheme}</button>
               <button type="button" class="btn-sec flex-1" style:outline={theme === "light" ? "2px solid var(--main)" : undefined} onclick={() => onSetTheme("light")}>{t.lightTheme}</button>
@@ -99,59 +118,59 @@
 
       {:else if step === 2}
         <div class="flex items-center justify-between">
-          <strong>Автоскан CLI и локальных серверов</strong>
-          <button type="button" class="btn-sec text-xs" disabled={busy} onclick={scanPc}>Обновить скан</button>
+          <strong>{t.ui.scanCLIToolsAndLocalServers}</strong>
+          <button type="button" class="btn-sec text-xs" disabled={busy} onclick={scanPc}>{t.ui.scanAgain}</button>
         </div>
         <div class="grid gap-2 text-xs">
           {#each (Object.values(status?.cli || {}) as any[]) as c}
             <div class="flex items-center justify-between p-3 rounded-xl border" style="background:var(--card);border-color:var(--line)">
               <span class="inline-flex items-center gap-2">
                 {#if c.cli_available}<CheckCircle2 size={14} style="color:var(--ok)" />{:else}<Circle size={14} style="color:var(--soft)" />{/if}
-                <strong>{c.name}</strong> — {c.cli_available ? "установлен" : "не найден"}
+                <strong>{c.name}</strong> — {c.cli_available ? t.ui.installed : t.ui.notFound}
               </span>
               {#if c.cli_available}
-                <button type="button" class="btn-sec text-xs" onclick={() => post(`/api/agents/${c.id}/login`)}>Войти</button>
+                <button type="button" class="btn-sec text-xs" onclick={() => post(`/api/agents/${c.id}/login`)}>{t.ui.signIn}</button>
               {/if}
             </div>
           {/each}
           {#each Object.entries(localFound) as [app, count]}
             <div class="flex items-center justify-between p-3 rounded-xl border" style="background:var(--card);border-color:var(--line)">
-              <span class="inline-flex items-center gap-2"><CheckCircle2 size={14} style="color:var(--ok)" /> Найден локальный <strong>{app}</strong> ({count} моделей)</span>
-              <button type="button" class="btn-main text-xs" onclick={async () => { await post("/api/connections", { app }); await scanPc(); onToast(`${app} подключён`); }}>Подключить</button>
+              <span class="inline-flex items-center gap-2"><CheckCircle2 size={14} style="color:var(--ok)" /> {t.ui.localServiceFound} <strong>{app}</strong> ({count} {t.ui.models}</span>
+              <button type="button" class="btn-main text-xs" onclick={async () => { await post("/api/connections", { app }); await scanPc(); onToast(`${app} ${t.ui.connected}`); }}>{t.ui.connect}</button>
             </div>
           {/each}
         </div>
 
       {:else if step === 3}
-        <strong>Быстрый старт через OpenRouter (есть бесплатные `:free`)</strong>
+        <strong>{t.ui.quickStartWithOpenRouterFreeModels}</strong>
         <p class="text-xs" style="color:var(--soft)">
-          Ключ сохранится в системном хранилище ОС. Можно пропустить, если вы используете подписки CLI.
+          {t.ui.theKeyIsStoredInThe}
         </p>
         <div class="flex gap-2">
           <input type="password" class="flex-1 px-3 py-2 rounded-xl border text-xs" style="background:var(--field);border-color:var(--line)" bind:value={orKey} placeholder="sk-or-v1-…" />
           <button type="button" class="btn-main text-xs" disabled={busy || !orKey.trim()} onclick={connectOpenRouterFree}>
-            Подобрать 3 `:free` модели
+            {t.ui.select3FreeModels}
           </button>
         </div>
 
       {:else if step === 4}
-        <strong>Первая папка проекта (опционально)</strong>
+        <strong>{t.ui.firstProjectFolderOptional}</strong>
         <p class="text-xs" style="color:var(--soft)">
-          По умолчанию папка открывается в безопасном режиме «Уровень 1: Только чтение».
+          {t.ui.theFolderOpensInReadOnly}
         </p>
         <div class="flex gap-2">
-          <input class="flex-1 px-3 py-2 rounded-xl border text-xs" style="background:var(--field);border-color:var(--line)" bind:value={selectedDir} placeholder={t.folderNone} />
-          <button type="button" class="btn-sec text-xs" onclick={pickFolder}>Выбрать папку</button>
+          <input class="flex-1 px-3 py-2 rounded-xl border text-xs" style="background:var(--field);border-color:var(--line)" readonly value={selectedDir} title={selectedDir} placeholder={t.folderNone} />
+          <button type="button" class="btn-sec text-xs" disabled={busy} onclick={pickFolder}>{t.ui.chooseFolder}</button>
         </div>
       {/if}
     </div>
 
     <footer class="flex items-center justify-between px-5 py-3.5 border-t" style="border-color:var(--line)">
-      <button type="button" class="btn-sec text-xs" disabled={step === 1} onclick={() => (step -= 1)}>Назад</button>
+      <button type="button" class="btn-sec text-xs" disabled={step === 1 || busy} onclick={() => go(step - 1)}>{t.ui.back}</button>
       {#if step < 4}
-        <button type="button" class="btn-main text-xs" onclick={() => (step += 1)}>Далее</button>
+        <button type="button" class="btn-main text-xs" disabled={busy} onclick={() => go(step + 1)}>{t.ui.next}</button>
       {:else}
-        <button type="button" class="btn-main text-xs" onclick={onDone}>Перейти в Зал совета</button>
+        <button type="button" class="btn-main text-xs" disabled={busy} onclick={onDone}>{t.ui.openCouncilHall}</button>
       {/if}
     </footer>
   </div>

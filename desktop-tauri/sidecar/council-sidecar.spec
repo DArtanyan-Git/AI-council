@@ -15,6 +15,12 @@ DATAS = [
 if (ROOT / "characters").is_dir():
     DATAS.append((str(ROOT / "characters"), "characters"))
 
+desktop = ROOT / "desktop-ywon"
+for name in ("main.cjs", "controller.cjs", "package.json"):
+    DATAS.append((str(desktop / name), "desktop-ywon"))
+for name in ("vendor", "node_modules/electron/dist"):
+    DATAS.append((str(desktop / name), f"desktop-ywon/{name}"))
+
 a = Analysis(
     [str(ROOT / "desktop-tauri" / "sidecar" / "main.py")],
     pathex=[str(ROOT)],

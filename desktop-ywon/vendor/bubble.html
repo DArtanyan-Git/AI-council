@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:">
+<title>Ywon говорит</title>
+<link rel="stylesheet" href="ywon://app/ui/tokens.css">
+<style>
+  html, body { background: transparent; overflow: hidden; height: auto; }
+  body { padding: 8px 14px 14px 8px; }
+  .bubble { position: relative; background: var(--surface); color: var(--ink); border-radius: 18px; padding: 12px 14px 12px 16px;
+    box-shadow: var(--bubble-shadow); font-size: 15px; line-height: 1.45;
+    border: 1px solid var(--line); transition: opacity .2s ease, transform .2s ease; }
+  .bubble.hidden { opacity: 0; transform: translateY(6px); pointer-events: none; }
+  /* Содержимое выше окна (снимок, вопросы, длинный текст) — прокрутка внутри облачка; хвостик при этом прячем. */
+  .bubble.over { max-height: 530px; overflow-y: auto; box-sizing: border-box; }
+  .bubble.over::after { display: none; }
+  .bubble::after { content: ''; position: absolute; bottom: 18px; width: 14px; height: 14px; background: var(--surface);
+    border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  body.left .bubble::after { right: -8px; transform: rotate(-45deg); }
+  body.right .bubble::after { left: -8px; transform: rotate(135deg); }
+  .who { font-size: 12px; color: var(--accent-ink); margin: 0 28px 4px 0; letter-spacing: .02em; }
+  /* Почему текстом, а не голосом (D-088): короткая пометка над текстом. */
+  .note { font-size: 12px; color: var(--faint); margin: 0 28px 4px 0; }
+  .note[hidden] { display: none; }
+  .text.thinking { color: var(--faint); font-style: italic; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; padding-right: 4px; }
+  .text[hidden] { display: none; }
+  form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; margin-top: 10px; }
+  /* Поле и кнопка «Отправить» — поверх хвостика облачка: хвостик не ложится на кнопку ромбиком. */
+  form { position: relative; z-index: 1; }
+  form[hidden] { display: none; }
+  form .att-chips { grid-column: 1 / -1; margin: 0; }
+  .field .att-btn { width: 30px; height: 30px; margin: 3px 0 3px 3px; }
+  .field .att-btn[hidden] { display: none; }
+  .field .mic-btn { width: 30px; height: 30px; margin: 3px 0; }
+  .field { min-width: 0; position: relative; display: flex; align-items: flex-end; border-radius: 18px; background: var(--bg-deep); box-shadow: var(--press); }
+  textarea { flex: 1; min-width: 0; height: 36px; max-height: 120px; padding: 8px 4px 8px 12px; border: 0; background: transparent;
+    color: var(--ink); font: inherit; font-size: 14px; line-height: 20px; resize: none; outline: none; }
+  textarea::placeholder { color: var(--faint); }
+  .nav { display: flex; flex-direction: column; padding: 2px 4px 2px 0; }
+  .nav button { width: 22px; height: 16px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--faint); cursor: pointer;
+    display: grid; place-items: center; }
+  .nav button:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
+  .nav button:disabled { opacity: .3; cursor: default; }
+  .nav svg { width: 10px; height: 10px; }
+  .send { width: 36px; height: 36px; padding: 0; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); cursor: pointer;
+    display: grid; place-items: center; transition: transform var(--t); }
+  .send:hover { transform: translateY(-1px); }
+  .send svg { width: 16px; height: 16px; }
+  .hint { font-size: 12px; color: var(--faint); margin-top: 6px; }
+  .close { position: absolute; top: 6px; right: 8px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+    background: transparent; color: var(--faint); cursor: pointer; display: grid; place-items: center; }
+  .close:hover { color: var(--ink); background: var(--bg-deep); }
+  .close svg { width: 12px; height: 12px; }
+  /* Снимок результата Мастерской (D-089): картинка страницы, подпись и две кнопки. */
+  .shot[hidden] { display: none; }
+  .shot img { display: block; width: 100%; height: auto; max-height: 200px; object-fit: cover; object-position: top; border-radius: 12px; margin-top: 4px;
+    background: var(--bg-deep); box-shadow: var(--press); }
+  .shot-cap { margin: 8px 0 0; font-size: 14px; }
+  .shot-row { display: flex; gap: 8px; margin-top: 8px; position: relative; z-index: 1; }
+  .shot-row button { flex: 1; min-height: 34px; padding: 6px 12px; border-radius: 17px; border: 0; cursor: pointer; font: inherit; font-size: 14px;
+    background: var(--bg-deep); color: var(--ink); box-shadow: var(--raise-sm); }
+  .shot-row button.primary { background: var(--accent); color: var(--on-accent); }
+  .shot-row button:focus-visible { outline: 2px solid var(--accent); }
+  /* Чат в облачке (D-094). Свёрнуто: «↑ ещё N · беседа», последнее сообщение до 2 строк, «Ответить…». */
+  .chat-more[hidden], .chat-head[hidden], .chat-menu[hidden], .chat-last[hidden], .msgs[hidden], .chat-new[hidden] { display: none; }
+  .bubble.chat { padding: 8px 12px 10px 12px; }
+  .bubble.chat .who { display: none; }
+  .bubble.chat .text { max-height: 120px; }
+  .chat-more { display: block; max-width: calc(100% - 26px); margin: 0 0 4px; padding: 0; border: 0; background: none; color: var(--faint); font: inherit; font-size: 12px;
+    text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-more:hover { color: var(--accent-ink); }
+  .chat-last { font-size: 14px; line-height: 1.4; cursor: pointer; overflow-wrap: anywhere; white-space: normal;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .chat-last.thinking { color: var(--faint); font-style: italic; }
+  .bubble.chat form { margin-top: 8px; }
+  .bubble.chat textarea { height: 32px; padding: 6px 4px 6px 12px; }
+  .bubble.chat .send { width: 32px; height: 32px; }
+  .bubble.chat .field .mic-btn { width: 26px; height: 26px; }
+  /* Раскрыто: шапка, карточки с прокруткой внутри (не выше рабочей области), поле внизу. */
+  .bubble.chat-x { display: flex; flex-direction: column; max-height: var(--chat-max, 520px); box-sizing: border-box; }
+  .bubble.chat-x::after { display: none; }
+  .chat-head { display: flex; align-items: center; gap: 4px; margin: 0 26px 6px 0; min-width: 0; flex: none; }
+  .chat-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; border-radius: 8px; background: none;
+    color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
+  .chat-name:hover { background: var(--bg-deep); }
+  .chat-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-name svg, .chat-collapse svg { width: 10px; height: 10px; flex: none; color: var(--faint); }
+  .chat-collapse { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--faint); cursor: pointer; display: grid; place-items: center; flex: none; }
+  .chat-collapse:hover { color: var(--ink); background: var(--bg-deep); }
+  .chat-menu { flex: none; max-height: 180px; overflow-y: auto; margin: 0 0 6px; padding: 4px; border-radius: 10px; background: var(--bg-deep); }
+  .chat-menu .pick { display: flex; width: 100%; gap: 8px; align-items: baseline; padding: 5px 8px; border: 0; border-radius: 7px; background: none; color: var(--ink);
+    font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+  .chat-menu .pick:hover { background: var(--surface); }
+  .chat-menu .pick.current { color: var(--accent-ink); }
+  .pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick-at { font-size: 11px; color: var(--faint); flex: none; }
+  .msgs { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 5px; padding: 2px 4px 2px 0; }
+  .msg { max-width: 86%; width: fit-content; min-width: 0; box-sizing: border-box; padding: 4px 9px; border-radius: 12px; font-size: 13.5px; line-height: 1.4;
+    overflow-wrap: anywhere; word-break: normal; flex: none; }
+  .msg.human { align-self: flex-end; background: var(--accent-soft); color: var(--ink); border-bottom-right-radius: 4px; }
+  .msg.agent, .msg.ywon { align-self: flex-start; background: var(--bg-deep); color: var(--ink); border-bottom-left-radius: 4px; }
+  .msg.ywon { color: var(--muted); }
+  .msg.pending { opacity: .7; }
+  .msg.thinking { color: var(--faint); font-style: italic; }
+  .msg .body { white-space: pre-wrap; min-width: 0; }
+  .msg .body.clamp { max-height: calc(1.4em * 12); overflow: hidden; }
+  .msg code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 0 3px; border-radius: 4px; background: var(--surface); }
+  .msg pre { margin: 4px 0; padding: 6px 8px; max-width: 100%; overflow-x: auto; white-space: pre; border-radius: 8px; background: var(--surface); }
+  .msg pre code { padding: 0; background: none; }
+  .msg .full { display: block; margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: 12px; cursor: pointer; }
+  .msg .thumb { display: block; margin: 5px 0 2px; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 8px; }
+  .msg .thumb img { display: block; max-width: 160px; max-height: 100px; width: 160px; height: 100px; object-fit: cover; object-position: top; border-radius: 8px; background: var(--surface); }
+  .msgs .older { align-self: center; padding: 2px 10px; border: 0; border-radius: 10px; background: none; color: var(--faint); font: inherit; font-size: 12px; cursor: pointer; }
+  .msgs .empty, .chat-menu .empty { color: var(--faint); font-size: 13px; padding: 6px 2px; }
+  /* Строка облачка в чате: уведомления, «Запомнила», чужие агенты — не карточками в переписке. */
+  .bubble.chat .text.notice { font-size: 12.5px; color: var(--muted); max-height: 60px; margin: 0 0 4px; }
+  .status { font-size: 12px; color: var(--faint); margin-top: 4px; }
+  .status.over { color: var(--danger-ink); }
+  .status[hidden] { display: none; }
+  .msg.failed { box-shadow: inset 0 0 0 1px var(--danger); }
+  .msg .fail { font-size: 12px; color: var(--danger-ink); margin-top: 2px; }
+  .chat-last:focus-visible, .chat-more:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+  .chat-new { position: relative; z-index: 2; align-self: center; margin: -30px 0 4px; padding: 3px 10px; border: 0; border-radius: 12px; background: var(--accent); color: var(--on-accent);
+    font: inherit; font-size: 12px; cursor: pointer; box-shadow: var(--raise-sm); flex: none; }
+</style>
+</head>
+<body class="left">
+<div class="bubble hidden" id="b" role="status" aria-live="polite">
+  <button class="close" id="close" type="button" aria-label="Закрыть облачко" title="Закрыть (Esc)">
+    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+  </button>
+  <div class="who" id="who">Ywon</div>
+  <div class="note" id="note" hidden></div>
+  <button type="button" class="chat-more" id="chat-more" hidden title="Показать переписку"></button>
+  <div class="chat-head" id="chat-head" hidden>
+    <button type="button" class="chat-name" id="chat-name" aria-haspopup="listbox" aria-expanded="false" title="Сменить беседу"><span id="chat-title"></span>
+      <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5L5 6.5l3-3"/></svg></button>
+    <span id="chat-caps"></span>
+    <button type="button" class="chat-collapse" id="chat-collapse" title="Свернуть" aria-label="Свернуть чат">
+      <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.5L5 3.5l3 3"/></svg></button>
+  </div>
+  <div class="chat-menu" id="chat-menu" role="listbox" aria-label="Беседы" hidden></div>
+  <div class="text" id="text"></div>
+  <div class="chat-last" id="chat-last" role="button" tabindex="0" title="Показать переписку" hidden></div>
+  <div class="msgs" id="msgs" hidden></div>
+  <button type="button" class="chat-new" id="chat-new" hidden>↓ новые</button>
+  <div class="shot" id="shot" hidden>
+    <img id="shot-img" alt="">
+    <p class="shot-cap" id="shot-cap">Вот что получилось</p>
+    <div class="shot-row"><button type="button" class="primary" id="shot-open">Открыть</button><button type="button" id="shot-fix">Поправь…</button></div>
+  </div>
+  <form id="form" hidden>
+    <div class="field">
+      <textarea id="input" rows="1" autocomplete="off" placeholder="Напишите Ywon…" aria-label="Сообщение для Ywon"></textarea>
+      <button type="button" class="mic-btn" id="mic" title="Сказать голосом — текст появится в поле" aria-label="Сказать голосом">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+      </button>
+      <div class="nav">
+        <button type="button" id="prev" title="Предыдущее сообщение (↑)" aria-label="Предыдущее сообщение">
+          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.5L5 3.5l3 3"/></svg>
+        </button>
+        <button type="button" id="next" title="Следующее сообщение (↓)" aria-label="Следующее сообщение">
+          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5L5 6.5l3-3"/></svg>
+        </button>
+      </div>
+    </div>
+    <button class="send" type="submit" title="Отправить (Enter)" aria-label="Отправить">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>
+    </button>
+  </form>
+  <div class="status" id="status" role="status" hidden></div>
+  <div class="hint" id="hint" hidden>Ywon ждёт ответа — можно сказать голосом или написать.</div>
+</div>
+<script src="ywon://app/ui/theme.js"></script>
+<script type="module" src="bubble.js"></script>
+</body>
+</html>

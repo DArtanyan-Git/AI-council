@@ -42,21 +42,17 @@
     RoomKind,
     Theme,
   } from "./lib/types";
-  import CouncilHall from "./components/CouncilHall.svelte";
+
   import MessageCard from "./components/MessageCard.svelte";
   import VerdictCard from "./components/VerdictCard.svelte";
   import TimelineRail, { type TimelineMark } from "./components/TimelineRail.svelte";
   import RoomDrawer from "./components/RoomDrawer.svelte";
-  import WorkMode from "./components/WorkMode.svelte";
+
   import SettingsModal from "./components/SettingsModal.svelte";
   import WizardModal from "./components/WizardModal.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import AssistantView from "./components/AssistantView.svelte";
-  import YwonScreenWidget, { type WidgetViewMode } from "./components/YwonScreenWidget.svelte";
   import MarkdownView from "./components/MarkdownView.svelte";
-
-  const isStandaloneWidget =
-    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("widget") === "1";
 
   type MainMode = "council" | "work" | "assistant" | "chat";
 
@@ -70,6 +66,8 @@
   let peekTimer: number | null = null;
 
   // App modes & overlays
+  let chooseProject = $state(false);
+  let showAccess = $state(false);
   let mode = $state<MainMode>("council");
   let sideSection = $state<"council" | "work" | "assistant">("council");
   let workInitialTab = $state<"tasks" | "chat" | "files" | "changes" | "terminal" | "preview">("tasks");
@@ -116,21 +114,6 @@
 
   // Free Chat mode (ordinary 1-on-1 chat)
   let freeChatSeatId = $state("");
-
-  // Real 3D / Reactor Ywon Screen Widget state + Desktop Always-on-Top Overlay status (unified via assistantStore)
-  let widgetViewMode = $state<WidgetViewMode>(
-    (typeof localStorage !== "undefined" && (localStorage.getItem("ywon_widget_mode") as WidgetViewMode)) || "character"
-  );
-
-  function setWidgetViewMode(next: WidgetViewMode) {
-    widgetViewMode = next;
-    try { localStorage.setItem("ywon_widget_mode", next); } catch { /* ignore */ }
-  }
-
-  async function toggleDesktopOverlay() {
-    const started = await assistantStore.toggleDesktopOverlay(toast);
-    if (started) setWidgetViewMode("hidden");
-  }
 
   // Toast
   let toastText = $state("");
@@ -197,6 +180,8 @@
     resetLiveSeats(res.room);
     syncHallFromHistory(res.room, messages);
     if (switchMode && res.room) {
+      chooseProject = false;
+      showAccess = false;
       const k: RoomKind = res.room.room_kind || "council";
       if (k === "work") {
         mode = "work";
@@ -268,17 +253,17 @@
       return;
     }
     if (ev.type === "telegram_pair_requested") {
-      toast(`Telegram: запрос подключения от ${ev.label || "устройства"} (код ${ev.code}). Подтвердите в Настройки → Телефон и Telegram.`);
+      toast(`${t.ui.telegramPairingRequestFrom} ${ev.label || t.ui.device} ${t.ui.codeLabel} ${ev.code}${t.ui.confirmInSettingsPhoneAndTelegram}`);
       return;
     }
     if (ev.type === "reminder_due" && ev.reminder) {
-      toast(`Напоминание: ${ev.reminder.title}`);
+      toast(`${t.ui.reminder} ${ev.reminder.title}`);
       return;
     }
     if (ev.type === "memory_captured") {
       const parts: string[] = [];
-      if (ev.preferences?.length) parts.push(`запомнил (${ev.preferences.length})`);
-      if (ev.reminders?.length) parts.push(`напоминание: «${ev.reminders[0].title}»`);
+      if (ev.preferences?.length) parts.push(`${t.ui.savedLabelText}${ev.preferences.length})`);
+      if (ev.reminders?.length) parts.push(`${t.ui.reminderLabel}${ev.reminders[0].title}»`);
       if (parts.length) toast(parts.join(", "));
       return;
     }
@@ -367,7 +352,7 @@
       hallStep = "agree";
       toast(t.consensusReached);
     } else if (ev.type === "budget_exceeded") {
-      toast(ev.message || "Превышен бюджет комнаты");
+      toast(ev.message || t.ui.roomBudgetExceeded);
     } else if (ev.type === "room_idle") {
       busy = false;
       rooms = rooms.map((r) => (r.id === activeRoom!.id ? { ...r, busy: false } : r));
@@ -443,10 +428,10 @@
     const verdicts = msgs.map((m) => m.stance?.verdict || m.meta?.stance?.verdict || (m.is_pass ? "agree" : "")).filter(Boolean);
     const n = (v: string) => verdicts.filter((x) => x === v).length;
     const parts = [
-      n("propose") ? `${n("propose")} предл.` : "",
-      n("agree") ? `${n("agree")} за` : "",
-      n("partial") ? `${n("partial")} с риском` : "",
-      n("disagree") ? `${n("disagree")} против` : "",
+      n("propose") ? `${n("propose")} ${t.ui.proposals}` : "",
+      n("agree") ? `${n("agree")} ${t.ui.for}` : "",
+      n("partial") ? `${n("partial")} ${t.ui.withRisks}` : "",
+      n("disagree") ? `${n("disagree")} ${t.ui.against}` : "",
     ].filter(Boolean);
     return parts.join(", ");
   }
@@ -494,7 +479,7 @@
       .filter((b) => b.kind !== "system")
       .map((b) => ({ id: b.id, kind: b.kind === "ask" ? "ask" : "round", title: b.title, note: b.note }));
     if (activeRoom?.summary_digest) {
-      marks.push({ id: "verdict-card", kind: "verdict", title: t.verdictTitle, note: "Итог" });
+      marks.push({ id: "verdict-card", kind: "verdict", title: t.verdictTitle, note: t.ui.verdict });
     }
     return marks;
   });
@@ -564,7 +549,7 @@
     } catch (err: any) {
       draft = text;
       attachments = imgs;
-      toast(err?.message || "Ошибка отправки");
+      toast(err?.message || t.ui.sendFailed);
     }
   }
 
@@ -579,7 +564,7 @@
       draft = "";
       attachments = [];
     } catch (err: any) {
-      toast(err?.message || "Не удалось запустить раунд");
+      toast(err?.message || t.ui.couldNotStartRound);
     }
   }
 
@@ -595,7 +580,7 @@
       await post(`/api/rooms/${activeRoom.id}/resume-round`);
       busy = true;
     } catch (err: any) {
-      toast(err?.message || "Не удалось продолжить раунд");
+      toast(err?.message || t.ui.couldNotResumeRound);
     }
   }
 
@@ -608,9 +593,9 @@
       await post(`/api/rooms/${activeRoom.id}/verdict`, { seat_id: seatId });
       await loadRoom(activeRoom.id, false);
       hallStep = "verdict";
-      toast("Итоговый вердикт готов");
+      toast(t.ui.finalVerdictReady);
     } catch (err: any) {
-      toast(err?.message || "Ошибка синтеза вердикта");
+      toast(err?.message || t.ui.couldNotGenerateVerdict);
     } finally {
       busy = false;
     }
@@ -618,10 +603,10 @@
 
   async function createNewRoom(kind: RoomKind = "council") {
     const defaults: Record<RoomKind, [string, string]> = {
-      council: ["Название нового совета:", "Новая дискуссия"],
-      work: ["Название рабочего проекта:", "Новый проект"],
-      chat: ["Название обычного чата:", "Свободный чат"],
-      assistant: ["Помощник:", "Помощник Ювон"],
+      council: [t.ui.newCouncilName, t.ui.newDiscussion],
+      work: [t.ui.projectName, t.ui.newProject],
+      chat: [t.ui.chatName, t.ui.freeChat],
+      assistant: [t.ui.assistant, t.ui.youwonAssistant],
     };
     const [promptText, fallback] = defaults[kind];
     const title = window.prompt(promptText, fallback);
@@ -633,13 +618,17 @@
   }
 
   async function deleteRoom(rid: string) {
-    if (!window.confirm("Удалить эту комнату?")) return;
+    if (!window.confirm(t.ui.deleteThisRoom)) return;
     await del(`/api/rooms/${rid}`);
     await refreshAll();
   }
 
   async function switchSection(sec: "council" | "work" | "assistant") {
     sideSection = sec;
+    chooseProject = false;
+    showAccess = false;
+    sidePeek = false;
+    if (peekTimer) clearTimeout(peekTimer);
     if (sec === "assistant") {
       mode = "assistant";
       return;
@@ -652,7 +641,7 @@
           mode = "work";
         }
       } else {
-        // Stay on active room in WorkMode (user can create a dedicated work project anytime)
+        chooseProject = true;
         mode = "work";
       }
       return;
@@ -695,7 +684,7 @@
       const res = await post(`/api/rooms/${activeRoom.id}/upload-image`, { filename: file.name || "shot.png", data_url: dataUrl });
       attachments = [...attachments, { name: res.name, path: res.path, url: res.url }];
     } catch (err: any) {
-      toast(err?.message || "Ошибка загрузки изображения");
+      toast(err?.message || t.ui.couldNotUploadImage);
     }
   }
 
@@ -732,7 +721,7 @@
             }
             if (txt) draft = draft ? `${draft} ${txt}` : txt;
           } catch (err: any) {
-            toast(err?.message || "Ошибка распознавания");
+            toast(err?.message || t.ui.recognitionFailed);
           }
         };
         mediaRecorder.start();
@@ -745,7 +734,7 @@
 
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) {
-      toast("Диктовка недоступна: установите Whisper или ключ Groq/OpenAI в Настройках → Голос.");
+      toast(t.ui.dictationUnavailableSetUpWhisperOr);
       return;
     }
     speechRec = new SR();
@@ -760,7 +749,7 @@
     speechRec.onend = () => (recording = false);
     speechRec.onerror = () => {
       recording = false;
-      toast("Не удалось запустить микрофон в браузере");
+      toast(t.ui.couldNotStartBrowserMicrophone);
     };
     recording = true;
     speechRec.start();
@@ -770,7 +759,7 @@
     if (!draft.trim()) return;
     const res = await post("/api/voice/polish", { text: draft });
     draft = res.polished || draft;
-    toast("Пунктуация и термины исправлены");
+    toast(t.ui.punctuationAndTermsCorrected);
   }
 
   function updateMentionHint() {
@@ -811,6 +800,7 @@
   }
 
   function openWork(tab: typeof workInitialTab = "tasks", file = "") {
+    chooseProject = false;
     workInitialTab = tab;
     workInitialFile = file;
     mode = "work";
@@ -820,18 +810,24 @@
   async function launchWorkFromVerdict() {
     if (!activeRoom) return;
     try {
+      const source = activeRoom;
+      if (!workRooms.length) {
+        if (!window.confirm(t.ui.aProjectIsRequiredForThis)) return;
+        await createNewRoom("work");
+        if (activeRoom.room_kind !== "work") return;
+      }
       const targetRoomId = workRooms[0]?.id || activeRoom.id;
       await post(`/api/rooms/${targetRoomId}/tasks`, {
-        title: activeRoom.title,
-        source_room_id: activeRoom.id,
+        title: source.title,
+        source_room_id: source.id,
       });
       if (targetRoomId !== activeRoom.id) {
         await loadRoom(targetRoomId, true);
       }
       openWork("tasks");
-      toast("Создана карточка задания из совета");
+      toast(t.ui.taskCreatedFromCouncil);
     } catch (err: any) {
-      toast(err?.message || "Не удалось создать задание");
+      toast(err?.message || t.ui.couldNotCreateAssignment);
     }
   }
 
@@ -839,9 +835,9 @@
     if (!activeRoom) return;
     try {
       const res = await post(`/api/rooms/${activeRoom.id}/handoff/save`, { filename: "COUNCIL_DECISION.md" });
-      toast(`Сохранено: ${res.filename}`);
+      toast(`${t.ui.saved} ${res.filename}`);
     } catch (err: any) {
-      toast(err?.message || "Выберите папку проекта в настройках комнаты");
+      toast(err?.message || t.ui.selectAFolderInRoomSettings);
     }
   }
 
@@ -855,6 +851,7 @@
 
   function peekSide(on: boolean, delay = 0) {
     if (peekTimer) clearTimeout(peekTimer);
+    if (!window.matchMedia("(hover: hover) and (pointer: fine) and (min-width: 1100px)").matches) return;
     peekTimer = window.setTimeout(() => {
       if (!sidePinned) sidePeek = on;
     }, delay);
@@ -863,14 +860,13 @@
   let disconnectWs: (() => void) | null = null;
 
   onMount(() => {
-    if (isStandaloneWidget) {
-      document.documentElement.dataset.widget = "1";
-    }
     const onKey = (e: KeyboardEvent) => {
+      if (settingsTab || showWizard) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         showPalette = !showPalette;
       } else if (e.key === "Escape") {
+        showAccess = false;
         showPalette = false;
         showDrawer = false;
         sidePeek = false;
@@ -886,7 +882,7 @@
         applyLang(prefs.lang === "en" ? "en" : "ru", false);
         hallCompact = !!prefs.hall_compact;
         feedView = prefs.feed_view === "feed" ? "feed" : "columns";
-        if (!prefs.wizard_done && !isStandaloneWidget) showWizard = true;
+        if (!prefs.wizard_done) showWizard = true;
       } else {
         applyTheme("dark", false);
       }
@@ -894,12 +890,26 @@
       await assistantStore.loadHistory();
       await assistantStore.refreshOverlayStatus();
       disconnectWs = connectWs(handleWsEvent, (ok) => (wsConnected = ok));
-      if (!isStandaloneWidget) {
-        post("/api/agents/refresh").then((st) => (agentsStatus = st)).catch(() => {});
-      }
+      const section = new URLSearchParams(location.search).get("open");
+      if (section === "council" || section === "assistant") await switchSection(section);
+      if (section === "settings") settingsTab = "security";
+      if (section) history.replaceState(null, "", location.pathname);
+      post("/api/agents/refresh").then((st) => (agentsStatus = st)).catch(() => {});
     })();
 
-    return () => window.removeEventListener("keydown", onKey);
+    const viewport = matchMedia("(min-width: 1100px)");
+    const resize = () => { sidePinned = viewport.matches; sidePeek = false; };
+    viewport.addEventListener("change", resize);
+    const syncDesktop = () => assistantStore.refreshOverlayStatus();
+    window.addEventListener("focus", syncDesktop);
+    window.addEventListener("council-toggle-ywon", toggleYwon);
+    function toggleYwon() { assistantStore.toggleDesktopOverlay(toast); }
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("focus", syncDesktop);
+      window.removeEventListener("council-toggle-ywon", toggleYwon);
+      viewport.removeEventListener("change", resize);
+    };
   });
 
   onDestroy(() => {
@@ -908,26 +918,11 @@
   });
 </script>
 
-{#if isStandaloneWidget}
-  <!-- Standalone Transparent Always-On-Top 3D Ywon Desktop Overlay (?widget=1) -->
-  <div class="ywon-standalone-stage">
-    <YwonScreenWidget
-      {activeRoom}
-      {lang}
-      standalone={true}
-      viewMode={widgetViewMode === "hidden" ? "character" : widgetViewMode}
-      onChangeViewMode={(m) => setWidgetViewMode(m)}
-      onOpenFullChat={() => { (window as any).pywebview?.api?.open_main?.(); }}
-      onOpenSettings={() => { (window as any).pywebview?.api?.open_main?.(); }}
-      onToast={toast}
-    />
-  </div>
-{:else}
 <div class="app-shell" class:side-off={!sidePinned} class:side-peek={sidePeek}>
   <!-- Sidebar with clear 3-mode switcher & separated lists -->
   <nav
     class="side"
-    aria-label="Навигация"
+    aria-label={t.ui.navigation}
     onpointerenter={() => peekSide(true)}
     onpointerleave={() => peekSide(false, 220)}
   >
@@ -938,7 +933,7 @@
         <path d="M5.2 19.5 A11.5 11.5 0 0 1 16 4.5" stroke="var(--ink)" />
       </svg>
       <strong style="font-family:var(--display);font-size:.98rem">{t.appName}</strong>
-      <span class="ml-auto w-2 h-2 rounded-full" title={wsConnected ? "Подключено" : "Переподключение"} style:background={wsConnected ? "var(--ok)" : "var(--risk)"}></span>
+      <span class="ml-auto w-2 h-2 rounded-full" title={wsConnected ? t.ui.connectedLabel : t.ui.reconnecting} style:background={wsConnected ? "var(--ok)" : "var(--risk)"}></span>
     </div>
 
     <!-- 3-Mode Segmented Switcher -->
@@ -951,7 +946,7 @@
         onclick={() => switchSection("council")}
       >
         <Users size={14} />
-        <span>Совет</span>
+        <span>{t.ui.council}</span>
       </button>
       <button
         type="button"
@@ -961,7 +956,7 @@
         onclick={() => switchSection("work")}
       >
         <Briefcase size={14} />
-        <span>Работа</span>
+        <span>{t.ui.work}</span>
       </button>
       <button
         type="button"
@@ -971,7 +966,7 @@
         onclick={() => switchSection("assistant")}
       >
         <Bot size={14} />
-        <span>Помощник</span>
+        <span>{t.ui.assistantLabel}</span>
       </button>
     </div>
 
@@ -983,9 +978,9 @@
     <!-- Section-specific Chat Lists -->
     {#if sideSection === "council"}
       <div class="flex items-center justify-between px-2 pt-1 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
-        <span>Чаты консилиума</span>
+        <span>{t.ui.councilChats}</span>
         <button type="button" class="ghost p-1 inline-flex items-center gap-0.5 text-xs normal-case" style="color:var(--main)" onclick={() => createNewRoom("council")} title={t.newCouncil}>
-          <Plus size={14} /> Новый
+          <Plus size={14} /> {t.ui.new}
         </button>
       </div>
       <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
@@ -998,16 +993,16 @@
               style:background={mode === "council" && activeRoom?.id === r.id ? "var(--active)" : undefined}
               onclick={() => { loadRoom(r.id, true); sidePeek = false; }}
             >
-              {#if isRunning}<span class="busy-dot" title="Идёт обсуждение"></span>{/if}
+              {#if isRunning}<span class="busy-dot" title={t.ui.discussionInProgress}></span>{/if}
               <div class="min-w-0 flex-1 flex flex-col">
                 <span class="text-sm truncate font-medium">{r.title}</span>
                 <small class="truncate">
-                  {isRunning ? "обсуждают…" : r.round_status === "consensus_reached" ? "консенсус" : r.current_round > 0 ? `${t.roundLabel} ${r.current_round}` : "новый"}
+                  {isRunning ? t.ui.discussing : r.round_status === "consensus_reached" ? t.ui.consensus : r.current_round > 0 ? `${t.roundLabel} ${r.current_round}` : t.ui.newLabel}
                 </small>
               </div>
             </button>
             {#if councilRooms.length > 1}
-              <button type="button" class="ghost opacity-0 group-hover:opacity-100 p-1" onclick={() => deleteRoom(r.id)} title="Удалить"><X size={13} /></button>
+              <button type="button" class="ghost room-delete p-1" onclick={() => deleteRoom(r.id)} title={t.ui.delete}><X size={13} /></button>
             {/if}
           </li>
         {/each}
@@ -1015,9 +1010,9 @@
 
     {:else if sideSection === "work"}
       <div class="flex items-center justify-between px-2 pt-1 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
-        <span>Рабочие проекты</span>
+        <span>{t.ui.projects}</span>
         <button type="button" class="ghost p-1 inline-flex items-center gap-0.5 text-xs normal-case" style="color:var(--main)" onclick={() => createNewRoom("work")}>
-          <Plus size={14} /> Проект
+          <Plus size={14} /> {t.ui.project}
         </button>
       </div>
       <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
@@ -1030,17 +1025,17 @@
               style:background={mode === "work" && activeRoom?.id === r.id ? "var(--active)" : undefined}
               onclick={() => { loadRoom(r.id, true); sidePeek = false; }}
             >
-              {#if isRunning}<span class="busy-dot" title="Выполняется задача"></span>{/if}
+              {#if isRunning}<span class="busy-dot" title={t.ui.taskRunning}></span>{/if}
               <div class="min-w-0 flex-1 flex flex-col">
                 <span class="text-sm truncate font-medium">{r.title}</span>
-                <small class="truncate">{r.project_dir ? r.project_dir.split(/[\\/]/).pop() : "папка не выбрана"}</small>
+                <small class="truncate">{r.project_dir ? r.project_dir.split(/[\\/]/).pop() : t.ui.noFolderSelected}</small>
               </div>
             </button>
-            <button type="button" class="ghost opacity-0 group-hover:opacity-100 p-1" onclick={() => deleteRoom(r.id)} title="Удалить"><X size={13} /></button>
+            <button type="button" class="ghost room-delete p-1" onclick={() => deleteRoom(r.id)} title={t.ui.delete}><X size={13} /></button>
           </li>
         {:else}
           <li class="p-3 text-xs rounded-xl border" style="color:var(--soft);border-color:var(--line)">
-            Создайте отдельный рабочий проект кнопкой <strong>«+ Проект»</strong> или работайте напрямую в текущей комнате справа.
+            {t.ui.createASeparateProjectWith} <strong>{t.ui.projectLabel}</strong> {t.ui.orWorkInTheCurrentRoom}
           </li>
         {/each}
       </ul>
@@ -1058,63 +1053,15 @@
           <Bot size={16} />
         </span>
         <div class="min-w-0">
-          <div class="text-sm font-semibold truncate">Помощник Ювон</div>
-          <small class="block truncate">Единый чат · ПК · память</small>
+          <div class="text-sm font-semibold truncate">{t.ui.youwonAssistant}</div>
+          <small class="block truncate">{t.ui.sharedChatPCMemory}</small>
         </div>
       </button>
 
-      <!-- Real 3D / Reactor Screen Widget Controls -->
-      <div class="p-2 rounded-xl border flex flex-col gap-1.5 text-[11px]" style="background:var(--field);border-color:var(--line)">
-        <div class="flex items-center justify-between" style="color:var(--soft)">
-          <span>Экранный виджет</span>
-          {#if assistantStore.overlayRunning}<span style="color:var(--ok)">поверх окон</span>{/if}
-        </div>
-        <div class="grid grid-cols-3 gap-1">
-          <button
-            type="button"
-            class="py-1 rounded-lg"
-            style:background={widgetViewMode === "character" && !assistantStore.overlayRunning ? "var(--main)" : "var(--card)"}
-            style:color={widgetViewMode === "character" && !assistantStore.overlayRunning ? "var(--on-main)" : "var(--ink)"}
-            onclick={() => setWidgetViewMode("character")}
-          >
-            3D Ювон
-          </button>
-          <button
-            type="button"
-            class="py-1 rounded-lg"
-            style:background={widgetViewMode === "reactor" && !assistantStore.overlayRunning ? "var(--main)" : "var(--card)"}
-            style:color={widgetViewMode === "reactor" && !assistantStore.overlayRunning ? "var(--on-main)" : "var(--ink)"}
-            onclick={() => setWidgetViewMode("reactor")}
-          >
-            Реактор
-          </button>
-          <button
-            type="button"
-            class="py-1 rounded-lg"
-            style:background={widgetViewMode === "hidden" && !assistantStore.overlayRunning ? "var(--active)" : "var(--card)"}
-            onclick={() => setWidgetViewMode("hidden")}
-          >
-            Скрыт
-          </button>
-        </div>
-        {#if assistantStore.overlaySupported}
-          <button
-            type="button"
-            class="w-full py-1 px-2 rounded-lg border text-[11px] font-medium"
-            style:background={assistantStore.overlayRunning ? "color-mix(in srgb, var(--risk) 15%, var(--card))" : "var(--card)"}
-            style:border-color={assistantStore.overlayRunning ? "var(--risk)" : "var(--main)"}
-            style:color={assistantStore.overlayRunning ? "var(--risk-text)" : "var(--main)"}
-            onclick={toggleDesktopOverlay}
-          >
-            {assistantStore.overlayRunning ? "Снять с рабочего стола" : "Закрепить поверх окон Windows"}
-          </button>
-        {/if}
-      </div>
-
       <div class="flex items-center justify-between px-2 pt-2 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
-        <span>Обычные чаты</span>
+        <span>{t.ui.directChats}</span>
         <button type="button" class="ghost p-1 inline-flex items-center gap-0.5 text-xs normal-case" style="color:var(--main)" onclick={() => createNewRoom("chat")}>
-          <Plus size={14} /> Чат
+          <Plus size={14} /> {t.ui.chat}
         </button>
       </div>
       <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
@@ -1130,11 +1077,11 @@
               <MessageSquare size={14} class="shrink-0 opacity-70" />
               <span class="text-sm truncate font-medium flex-1">{r.title}</span>
             </button>
-            <button type="button" class="ghost opacity-0 group-hover:opacity-100 p-1" onclick={() => deleteRoom(r.id)} title="Удалить"><X size={13} /></button>
+            <button type="button" class="ghost room-delete p-1" onclick={() => deleteRoom(r.id)} title={t.ui.delete}><X size={13} /></button>
           </li>
         {:else}
           <li class="p-2.5 text-xs" style="color:var(--soft)">
-            Обычные чаты 1-на-1 для свободных вопросов. Нажмите «+ Чат».
+            {t.ui.forANewOneToOne}
           </li>
         {/each}
       </ul>
@@ -1142,7 +1089,7 @@
 
     <div class="grid gap-0.5 pt-2 border-t text-xs" style="border-color:var(--line)">
       <button type="button" class="text-left px-3 py-2 rounded-xl inline-flex items-center gap-2" onclick={() => (settingsTab = "remote")}>
-        <Smartphone size={14} /> Телефон и Telegram
+        <Smartphone size={14} /> {t.ui.phoneAndTelegram}
       </button>
       <button type="button" class="text-left px-3 py-2 rounded-xl inline-flex items-center gap-2" onclick={() => (settingsTab = "doctor")}>
         <Stethoscope size={14} /> {t.helpAndDoctor}
@@ -1156,11 +1103,11 @@
   <!-- Main Workspace -->
   <main class="flex flex-col min-w-0 h-dvh relative">
     {#if mode === "assistant" && activeRoom}
-      <div class="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 md:hidden" style="border-color:var(--line)">
-        <button type="button" class="ghost px-2 py-1" onclick={() => (sidePeek = !sidePeek)} aria-label="Меню">
+      <div class="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 min-[1100px]:hidden" style="border-color:var(--line)">
+        <button type="button" class="room-menu ghost px-2 py-1" onclick={() => (sidePeek = !sidePeek)} aria-label={t.ui.menu}>
           <Menu size={18} />
         </button>
-        <span class="text-sm font-semibold">Помощник Ювон</span>
+        <span class="text-sm font-semibold">{t.ui.youwonAssistant}</span>
       </div>
       <AssistantView
         {activeRoom}
@@ -1173,13 +1120,26 @@
       />
 
     {:else if mode === "work" && activeRoom}
-      <div class="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 md:hidden" style="border-color:var(--line)">
-        <button type="button" class="ghost px-2 py-1" onclick={() => (sidePeek = !sidePeek)} aria-label="Меню">
+      <div class="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 min-[1100px]:hidden" style="border-color:var(--line)">
+        <button type="button" class="room-menu ghost px-2 py-1" onclick={() => (sidePeek = !sidePeek)} aria-label={t.ui.menu}>
           <Menu size={18} />
         </button>
-        <span class="text-sm font-semibold truncate">{activeRoom.title}</span>
+        <span class="text-sm font-semibold truncate">{activeRoom.room_kind === "assistant" ? t.ui.youwonAssistant : activeRoom.title}</span>
       </div>
-      <WorkMode
+      {#if chooseProject}
+        <section class="m-auto max-w-md p-5 grid gap-4">
+          <h2 style="font:var(--h2)">{t.ui.workspace}</h2>
+          <p>{t.ui.currentRoom} <strong>{activeRoom.room_kind === "assistant" ? t.ui.youwonAssistant : activeRoom.title}</strong></p>
+          <p class="break-all">{activeRoom.project_dir || t.folderNone} · {activeRoom.access_mode === "full" ? t.fullAccess : t.readonly}</p>
+          <button class="btn-main" onclick={() => createNewRoom("work")}>{t.ui.createProject}</button>
+          <button class="btn-sec" onclick={() => openWork()}>{t.ui.continueInThisRoom}</button>
+        </section>
+      {:else}
+      {#await import("./components/WorkMode.svelte")}
+        <p role="status">{t.ui.loading}</p>
+      {:then module}
+      {#key activeRoom.id}
+      <module.default
         room={activeRoom}
         allRooms={rooms}
         {messages}
@@ -1194,22 +1154,27 @@
         onToast={toast}
       />
 
+      {/key}
+      {:catch}
+        <p role="alert">{t.ui.couldNotLoadWorkspaceReopenThis}</p>
+      {/await}
+      {/if}
     {:else if activeRoom}
       <!-- Top Bar (Council or Free Chat) -->
       <header class="flex items-center gap-2 px-4 py-2 border-b shrink-0" style="border-color:var(--line)">
         <button
           type="button"
-          class="ghost p-1.5 inline-flex items-center"
-          aria-label="Меню комнат"
+          class="room-menu ghost p-1.5 inline-flex items-center"
+          aria-label={t.ui.roomMenu}
           onpointerenter={() => !sidePinned && peekSide(true, 80)}
           onclick={() => {
-            if (window.innerWidth < 760) sidePeek = !sidePeek;
+            if (window.innerWidth < 1100) sidePeek = !sidePeek;
             else { sidePinned = !sidePinned; sidePeek = false; }
           }}
         >
           <Menu size={18} />
         </button>
-        <h1 class="truncate flex-1 min-w-0" style="font:var(--h1)">{activeRoom.title}</h1>
+        <h1 class="truncate flex-1 min-w-0" style="font:var(--h1)">{activeRoom.room_kind === "assistant" ? t.ui.youwonAssistant : activeRoom.title}</h1>
 
         {#if activeRoom.yolo_mode}
           <span class="text-xs px-2 py-0.5 rounded-lg font-semibold" style="background:var(--risk);color:#fff">YOLO</span>
@@ -1220,7 +1185,7 @@
             class="px-2.5 py-1 rounded-xl border text-xs"
             style="background:var(--field);border-color:var(--line)"
             bind:value={freeChatSeatId}
-            title="Модель для общения"
+            title={t.ui.chatModel}
           >
             {#each activeRoom.seats as s}
               <option value={s.id}>{s.name} ({s.model || s.provider_id})</option>
@@ -1235,7 +1200,7 @@
               style:background={feedView === "columns" ? "var(--active)" : "transparent"}
               style:color={feedView === "columns" ? "var(--ink)" : "var(--soft)"}
               onclick={() => { feedView = "columns"; saveUiPrefs({ feed_view: "columns" }); }}
-              title="Ответы моделей рядом (карточки)"
+              title={t.ui.repliesSideBySide}
             >
               <Columns2 size={13} /> <span class="hidden sm:inline">{t.columnsView}</span>
             </button>
@@ -1245,7 +1210,7 @@
               style:background={feedView === "feed" ? "var(--active)" : "transparent"}
               style:color={feedView === "feed" ? "var(--ink)" : "var(--soft)"}
               onclick={() => { feedView = "feed"; saveUiPrefs({ feed_view: "feed" }); }}
-              title="Ответы моделей лентой друг за другом"
+              title={t.ui.repliesInASingleFeed}
             >
               <AlignJustify size={13} /> <span class="hidden sm:inline">{t.feedView}</span>
             </button>
@@ -1262,7 +1227,10 @@
 
       <!-- 3D Council Chamber (only in Council mode, not ordinary free chat) -->
       {#if mode === "council"}
-        <CouncilHall
+        {#await import("./components/CouncilHall.svelte")}
+          <p role="status">{t.ui.loading}</p>
+        {:then module}
+        <module.default
           room={activeRoom}
           {liveSeats}
           step={hallStep}
@@ -1274,6 +1242,9 @@
           onToggleCompact={() => { hallCompact = !hallCompact; saveUiPrefs({ hall_compact: hallCompact }); }}
           onPortraitsReady={(p) => (portraits = p)}
         />
+        {:catch}
+          <p role="alert">{t.ui.hallUnavailableYouCanStillJoin}</p>
+        {/await}
       {/if}
 
       <!-- Discussion Feed + Scroll-synced Timeline Rail + Floating Top/Bottom Scroll Buttons -->
@@ -1293,12 +1264,12 @@
             {#each approvals as card (card.id)}
               <div class="p-4 rounded-2xl border flex flex-col gap-2.5" style="background:var(--card);border-color:var(--risk)">
                 <div class="font-semibold text-sm" style="color:var(--risk-text)">
-                  {card.send ? `Подтверждение отправки: ${card.send.connection} → ${card.send.tool}` : "Подтверждение команды исполнителя"}
+                  {card.send ? `${t.ui.confirmSending} ${card.send.connection} → ${card.send.tool}` : t.ui.confirmExecutorCommand}
                 </div>
                 {#if card.reason}<div class="text-xs inline-flex items-center gap-1" style="color:var(--risk-text)"><AlertTriangle size={13} /> {card.reason}</div>{/if}
                 <pre class="text-xs p-2.5 rounded-xl overflow-x-auto" style="background:var(--field)">{card.command}</pre>
                 {#if card.send?.files?.length}
-                  <div class="text-xs" style="color:var(--soft)">Файлы: {card.send.files.join(", ")}</div>
+                  <div class="text-xs" style="color:var(--soft)">{t.ui.filesLabelText} {card.send.files.join(", ")}</div>
                 {/if}
                 <div class="flex flex-wrap gap-2">
                   <button type="button" class="btn-main text-xs" onclick={() => answerApproval(card.id, "once")}>
@@ -1314,7 +1285,7 @@
 
             {#if !feedBlocks.length}
               <div class="p-8 text-center rounded-2xl border text-sm" style="background:var(--card);border-color:var(--line);color:var(--soft)">
-                {mode === "chat" ? "Свободный чат 1-на-1. Выберите модель вверху и задайте любой вопрос." : t.emptyRoomHint}
+                {mode === "chat" ? t.ui.chooseAModelAboveAndAsk : t.emptyRoomHint}
               </div>
             {/if}
 
@@ -1374,7 +1345,7 @@
                     <div class="flex items-center gap-2">
                       <span class="w-2.5 h-2.5 rounded-full animate-pulse" style:background={s.color || "var(--main)"}></span>
                       <strong class="text-sm">{s.name}</strong>
-                      <small>{st.status === "speaking" ? "пишет ответ…" : st.detail || "думает…"}</small>
+                      <small>{st.status === "speaking" ? t.ui.writing : st.detail || t.ui.thinking}</small>
                     </div>
                     {#if st.tools.length}
                       <div class="flex flex-wrap gap-1">
@@ -1415,10 +1386,10 @@
         <!-- Floating Right-Edge Scroll Up / Down Buttons -->
         {#if feedBlocks.length > 0}
           <div class="scroll-nav-btns">
-            <button type="button" onclick={scrollToTop} title="В самый верх" aria-label="Прокрутить вверх">
+            <button type="button" onclick={scrollToTop} title={t.ui.goToTop} aria-label={t.ui.scrollUp}>
               <ArrowUp size={16} />
             </button>
-            <button type="button" onclick={() => scrollToBottom()} title="В самый низ" aria-label="Прокрутить вниз">
+            <button type="button" onclick={() => scrollToBottom()} title={t.ui.goToBottom} aria-label={t.ui.scrollDown}>
               <ArrowDown size={16} />
             </button>
           </div>
@@ -1429,7 +1400,7 @@
       {#if mode === "council" && activeRoom.current_round > 0 && !busy}
         <div class="mx-3 sm:mx-5 mb-1 px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap text-xs" style="background:var(--card);border-color:var(--line)">
           <div class="flex items-center gap-2 flex-wrap">
-            <span style="color:var(--soft)">Итог и вывод сведёт:</span>
+            <span style="color:var(--soft)">{t.ui.summarizeWith}</span>
             <select
               class="px-2 py-1 rounded-lg border text-xs"
               style="background:var(--field);border-color:var(--line)"
@@ -1442,10 +1413,10 @@
           </div>
           <div class="flex items-center gap-1.5">
             <button type="button" class="btn-sec text-xs py-1 inline-flex items-center gap-1.5" onclick={synthesizeVerdict}>
-              <Sparkles size={13} /> {activeRoom.summary_digest ? "Обновить итог" : t.synthesizeVerdict}
+              <Sparkles size={13} /> {activeRoom.summary_digest ? t.ui.updateVerdict : t.synthesizeVerdict}
             </button>
             <button type="button" class="btn-sec text-xs py-1 inline-flex items-center gap-1.5" onclick={launchWorkFromVerdict}>
-              <Briefcase size={13} /> В работу
+              <Briefcase size={13} /> {t.ui.sendToWork}
             </button>
           </div>
         </div>
@@ -1455,7 +1426,7 @@
       <div class="composer-box">
         {#if mentionCandidates.length}
           <div class="absolute bottom-full left-3 mb-1.5 p-1.5 rounded-xl border flex gap-1 flex-wrap shadow-lg z-20" style="background:var(--side);border-color:var(--line)">
-            <span class="text-[11px] px-1.5 py-1" style="color:var(--soft)">Обратиться напрямую:</span>
+            <span class="text-[11px] px-1.5 py-1" style="color:var(--soft)">{t.ui.askDirectly}</span>
             {#each mentionCandidates as s}
               <button type="button" class="btn-sec text-xs py-1 px-2" onclick={() => applyMention(s.mention_handle)}>
                 {s.mention_handle}
@@ -1471,7 +1442,7 @@
             class="ghost p-2 rounded-xl inline-flex items-center justify-center shrink-0"
             style:color={forceMentionMenu ? "var(--main)" : "var(--soft)"}
             onclick={triggerAtButton}
-            title="Выбрать модель для прямого обращения (@)"
+            title={t.ui.selectAModelToMention}
           >
             <AtSign size={18} />
           </button>
@@ -1492,7 +1463,7 @@
             bind:this={composerEl}
             rows="1"
             bind:value={draft}
-            placeholder={mode === "chat" ? "Напишите сообщение…" : t.composerPlaceholder}
+            placeholder={mode === "chat" ? t.ui.writeAMessage : t.composerPlaceholder}
             onfocus={() => (composerFocused = true)}
             onblur={() => (composerFocused = false)}
             oninput={updateMentionHint}
@@ -1527,7 +1498,7 @@
             type="button"
             class="ghost p-2 rounded-xl inline-flex items-center justify-center shrink-0"
             onclick={polishDraft}
-            title="Исправить пунктуацию и технические термины (после диктовки)"
+            title={t.ui.correctPunctuationAndTechnicalTermsAfterLabel}
           >
             <Wand2 size={17} />
           </button>
@@ -1545,11 +1516,15 @@
 
       <!-- Thin Status Line -->
       <div class="statusline">
-        <button type="button" onclick={() => (showDrawer = true)}>
+        <button type="button" class="access-toggle" aria-controls="room-access" aria-expanded={showAccess} onclick={() => showAccess = !showAccess}>
+          <SlidersHorizontal size={15} /> {t.ui.accessAndNetwork}
+        </button>
+        <div id="room-access" class:expanded={showAccess}>
+        <button type="button" onclick={() => { showAccess = false; showDrawer = true; }}>
           {t.profile}: {activeRoom.discussion_profile === "economy" ? t.profileEconomy : activeRoom.discussion_profile === "deep" ? t.profileDeep : t.profileBalance} ▾
         </button>
-        <button type="button" onclick={() => (showDrawer = true)}>
-          Папка: {activeRoom.project_dir ? activeRoom.project_dir.split(/[\\/]/).pop() : "—"} ({activeRoom.access_mode === "full" ? t.fullAccess : t.readonly}) ▾
+        <button type="button" onclick={() => { showAccess = false; showDrawer = true; }}>
+          {t.ui.folder} {activeRoom.project_dir ? activeRoom.project_dir.split(/[\\/]/).pop() : "—"} ({activeRoom.access_mode === "full" ? t.fullAccess : t.readonly}) ▾
         </button>
         <button
           type="button"
@@ -1562,29 +1537,14 @@
         >
           <Globe size={13} /> {activeRoom.web_search_enabled ? t.internetOn : t.internetOff}
         </button>
-        <span>Кэш {roomStats.cachePct}%</span>
+        </div>
+        <span>{t.ui.cache} {roomStats.cachePct}%</span>
         <span>${roomStats.spent.toFixed(3)}{activeRoom.budget_limit_usd !== null ? ` / $${activeRoom.budget_limit_usd.toFixed(2)}` : ""}</span>
       </div>
     {/if}
 
-    <!-- Real Floating 3D Character / Arc Reactor Ywon Screen Widget (hidden when OS desktop overlay is already running!) -->
-    {#if !assistantStore.overlayRunning}
-      <YwonScreenWidget
-        {activeRoom}
-        {lang}
-        standalone={false}
-        viewMode={widgetViewMode}
-        onChangeViewMode={(m) => { setWidgetViewMode(m); assistantStore.refreshOverlayStatus(); }}
-        onOpenFullChat={() => switchSection("assistant")}
-        onOpenSettings={(tb) => (settingsTab = tb)}
-        onSummonCouncil={() => switchSection("council")}
-        onRoomChanged={(rid) => { refreshAll(); loadRoom(rid, true); }}
-        onToast={toast}
-      />
-    {/if}
   </main>
 </div>
-{/if}
 
 <!-- Drawers & Modals -->
 {#if showDrawer && activeRoom}
@@ -1602,6 +1562,7 @@
 {#if settingsTab && activeRoom}
   <SettingsModal
     initialTab={settingsTab}
+    {toastText}
     roomId={activeRoom.id}
     {lang}
     {theme}
@@ -1637,7 +1598,7 @@
   />
 {/if}
 
-{#if toastText}
+{#if toastText && !settingsTab}
   <div class="fixed bottom-24 right-4 z-[60] px-4 py-2.5 rounded-xl text-sm shadow-xl border" style="background:var(--side);border-color:var(--main);color:var(--ink)">
     {toastText}
   </div>

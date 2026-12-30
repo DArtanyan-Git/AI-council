@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<title>Ywon спрашивает</title>
+<link rel="stylesheet" href="ywon://app/ui/tokens.css">
+<style>
+  html, body { background: transparent; overflow: hidden; }
+  body { padding: 10px 14px 16px 10px; }
+  .card { position: relative; background: var(--surface); color: var(--ink); border-radius: 20px; padding: 14px 16px 14px;
+    box-shadow: var(--bubble-shadow); border: 1px solid var(--line);
+    transition: opacity .18s ease, transform .18s ease; }
+  .card.hidden { opacity: 0; transform: translateY(6px); }
+  .card::after { content: ''; position: absolute; top: 34px; width: 14px; height: 14px; background: var(--surface);
+    border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  body.left .card::after { right: -8px; transform: rotate(-45deg); }
+  body.right .card::after { left: -8px; transform: rotate(135deg); }
+  body.alone .card::after { display: none; }
+  .card.r2 { border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .badge { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--bg-deep); box-shadow: var(--press); color: var(--accent-ink); }
+  .r2 .badge { color: var(--danger); }
+  .ask .badge { color: var(--warn); }
+  .more { font-size: 12px; color: var(--faint); }
+  h1 { margin: 0 0 6px; font-size: 17px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+  ul { margin: 0 0 6px; padding: 0 0 0 18px; font-size: 13.5px; color: var(--muted); max-height: 150px; overflow-y: auto; }
+  li { margin: 2px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  li.warn { list-style: none; margin-left: -18px; color: var(--warn); font-size: 12.5px; margin-top: 6px; }
+  .who { font-size: 12px; color: var(--faint); margin: 2px 0 10px; }
+  .timer { height: 4px; border-radius: 4px; background: var(--bg-deep); overflow: hidden; margin-bottom: 12px; }
+  .timer i { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: left; }
+  .r2 .timer i { background: var(--danger); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 0; font: inherit; font-size: 14px; cursor: pointer;
+    background: var(--surface-raised); color: var(--ink); box-shadow: var(--raise-sm); transition: opacity .15s ease; }
+  button.yes { background: var(--accent); color: var(--on-accent); }
+  .r2 button.yes { background: var(--danger); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+  .note { font-size: 12px; color: var(--faint); margin-top: 8px; }
+</style>
+</head>
+<body class="left">
+<div class="card hidden" id="card" role="alertdialog" aria-labelledby="title" aria-describedby="details">
+  <div class="top"><span class="badge" id="badge"></span><span class="more" id="more"></span></div>
+  <h1 id="title"></h1>
+  <ul id="details"></ul>
+  <div class="who" id="who"></div>
+  <div class="timer" aria-hidden="true"><i id="bar"></i></div>
+  <div class="row" id="buttons"></div>
+  <div class="note" id="note"></div>
+</div>
+<script src="ywon://app/ui/theme.js"></script>
+<script type="module" src="confirm.js"></script>
+</body>
+</html>

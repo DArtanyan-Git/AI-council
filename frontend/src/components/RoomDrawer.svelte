@@ -4,12 +4,13 @@
   import type { Dict } from "../lib/i18n";
   import type { DiscussionProfile, Room, Seat } from "../lib/types";
 
+  let { room, agentsStatus, allModels, t, onClose, onRoomChanged, onToast }: Props = $props();
   let showProfileHelp = $state(false);
-  const PROFILE_TIPS: Record<string, string> = {
-    economy: "Эконом: 1 участник пишет черновик, 2-й проверяет тезисы; остальные подключаются только при разногласии. Минимум токенов.",
-    balance: "Баланс (рекомендуется): независимые черновики в Раунде 1 → перекрёстная критика по сжатым позициям в Раунде 2 → вердикт с защитой рисков меньшинства.",
-    deep: "Глубокий: развёрнутые дебаты на 3–5 раундов с детальными аргументами и перекрёстной проверкой. Для сложных архитектурных решений.",
-  };
+  const PROFILE_TIPS: Record<string, string> = $derived({
+    economy: t.ui.economyOneMemberDraftsAnotherReviews,
+    balance: t.ui.balancedRecommendedIndependentDraftsInRound,
+    deep: t.ui.deep35RoundsOfDetailed,
+  });
 
   interface Props {
     room: Room;
@@ -21,15 +22,14 @@
     onToast: (msg: string) => void;
   }
 
-  const CHARACTER_CHOICES = [
-    { id: "ywon", label: "Ювон (фиолетовый)", color: "#9a7be0" },
-    { id: "ignis", label: "Игнис (огненный)", color: "#f0773f" },
-    { id: "sunny", label: "Санни (солнечный)", color: "#f2b632" },
-    { id: "frost", label: "Фрост (ледяной)", color: "#35b3a6" },
-    { id: "rose", label: "Роуз (коралловый)", color: "#e86a9c" },
-  ];
+  const CHARACTER_CHOICES = $derived([
+    { id: "ywon", label: t.ui.youwonPurple, color: "#9a7be0" },
+    { id: "ignis", label: t.ui.ignisFire, color: "#f0773f" },
+    { id: "sunny", label: t.ui.sunnyGold, color: "#f2b632" },
+    { id: "frost", label: t.ui.frostIce, color: "#35b3a6" },
+    { id: "rose", label: t.ui.roseCoral, color: "#e86a9c" },
+  ]);
 
-  let { room, agentsStatus, allModels, t, onClose, onRoomChanged, onToast }: Props = $props();
   let budgetInput = $state(room.budget_limit_usd !== null ? String(room.budget_limit_usd) : "");
   let folderWarnings = $state<string[]>([]);
 
@@ -40,11 +40,11 @@
   const providerOptions = $derived.by(() => {
     const cli = Object.values(agentsStatus?.cli || {}).map((c: any) => ({
       id: `cli_${c.id}`,
-      label: `${c.name} CLI${c.cli_available ? "" : " (не найден)"}`,
+      label: `${c.name} CLI${c.cli_available ? "" : (" " + t.ui.notFoundLabel)}`,
     }));
     const mcp = Object.values(agentsStatus?.cli || {}).map((c: any) => ({
       id: `mcp_${c.id}`,
-      label: `${c.name}: приложение (MCP)`,
+      label: `${c.name}${t.ui.appMCP}`,
     }));
     const apis = (agentsStatus?.connections?.connected || []).map((c: any) => ({
       id: c.id,
@@ -58,15 +58,15 @@
       const list = allModels.filter((m) => m.provider_id === seat.provider_id);
       return list.map((m) => ({ value: m.id, label: `${m.free ? "🆓 " : ""}${m.name || m.id}` }));
     }
-    return agentsStatus?.cli?.[seat.app]?.models || [{ value: "", label: "По умолчанию" }];
+    return agentsStatus?.cli?.[seat.app]?.models || [{ value: "", label: t.ui.default }];
   }
 
   function effortsForSeat(seat: Seat): { value: string; label: string }[] {
     if (seat.transport === "http") {
       const m = allModels.find((x) => x.provider_id === seat.provider_id && x.id === seat.model);
-      return [{ value: "", label: "По умолчанию" }, ...(m?.efforts || []).map((e: string) => ({ value: e, label: e }))];
+      return [{ value: "", label: t.ui.default }, ...(m?.efforts || []).map((e: string) => ({ value: e, label: e }))];
     }
-    return agentsStatus?.cli?.[seat.app]?.efforts || [{ value: "", label: "По умолчанию" }];
+    return agentsStatus?.cli?.[seat.app]?.efforts || [{ value: "", label: t.ui.default }];
   }
 
   async function updateRoomField(body: Record<string, unknown>) {
@@ -75,7 +75,7 @@
       if (res.folder_warnings) folderWarnings = res.folder_warnings;
       onRoomChanged(res.room);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка обновления комнаты");
+      onToast(err?.message || t.ui.couldNotUpdateRoom);
     }
   }
 
@@ -84,7 +84,7 @@
       const res = await patch(`/api/rooms/${room.id}/seats/${seatId}`, body);
       onRoomChanged(res.room);
     } catch (err: any) {
-      onToast(err?.message || "Ошибка обновления участника");
+      onToast(err?.message || t.ui.couldNotUpdateMember);
     }
   }
 
@@ -93,7 +93,7 @@
       const res = await post(`/api/rooms/${room.id}/seats`, {});
       onRoomChanged(res.room);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось добавить участника");
+      onToast(err?.message || t.ui.couldNotAddMember);
     }
   }
 
@@ -102,7 +102,7 @@
       const res = await del(`/api/rooms/${room.id}/seats/${seatId}`);
       onRoomChanged(res.room);
     } catch (err: any) {
-      onToast(err?.message || "Не удалось убрать участника");
+      onToast(err?.message || t.ui.couldNotRemoveMember);
     }
   }
 
@@ -113,7 +113,7 @@
         await updateRoomField({ project_dir: res.path });
       }
     } catch (err: any) {
-      onToast(err?.message || "Не удалось открыть выбор папки");
+      onToast(err?.message || t.ui.couldNotOpenFolderPicker);
     }
   }
 
@@ -121,16 +121,16 @@
     const trimmed = budgetInput.trim();
     if (!trimmed) {
       await updateRoomField({ clear_budget_limit: true });
-      onToast("Лимит бюджета снят");
+      onToast(t.ui.budgetLimitRemoved);
       return;
     }
     const val = Number(trimmed);
     if (Number.isNaN(val) || val < 0) {
-      onToast("Введите число >= 0");
+      onToast(t.ui.enterANumber0);
       return;
     }
     await updateRoomField({ budget_limit_usd: val });
-    onToast(`Лимит бюджета: $${val.toFixed(2)}`);
+    onToast(`${t.ui.budgetLimit}${val.toFixed(2)}`);
   }
 </script>
 
@@ -165,7 +165,7 @@
               <select
                 class="px-2 py-1.5 rounded-lg border min-w-0"
                 style="background:var(--card);border-color:var(--line)"
-                title="Внешний вид персонажа в 3D-зале"
+                title={t.ui.appearanceInThe3DHall}
                 value={seat.avatar_id || "ywon"}
                 onchange={(e) => {
                   const id = (e.target as HTMLSelectElement).value;
@@ -174,14 +174,14 @@
                 }}
               >
                 {#each CHARACTER_CHOICES as ch}
-                  <option value={ch.id}>Персонаж: {ch.label}</option>
+                  <option value={ch.id}>{t.ui.character} {ch.label}</option>
                 {/each}
               </select>
               <input
                 type="color"
                 class="w-7 h-7 rounded-lg cursor-pointer border p-0.5"
                 style="background:var(--card);border-color:var(--line)"
-                title="Цвет участника"
+                title={t.ui.memberColor}
                 value={seat.color || "#9a7be0"}
                 onchange={(e) => updateSeat(seat.id, { color: (e.target as HTMLInputElement).value })}
               />
@@ -235,21 +235,21 @@
               <button
                 type="button"
                 class="ghost text-xs px-1.5 py-0.5"
-                onclick={() => post(`/api/rooms/${room.id}/seats/${seat.id}/reset-session`).then((r) => { onRoomChanged(r.room); onToast("Сессия сброшена"); })}
+                onclick={() => post(`/api/rooms/${room.id}/seats/${seat.id}/reset-session`).then((r) => { onRoomChanged(r.room); onToast(t.ui.sessionReset); })}
               >
-                Сброс сессии
+                {t.ui.resetSession}
               </button>
             </div>
 
             {#if seat.paused_reason}
               <div class="flex items-center justify-between text-xs p-1.5 rounded-lg" style="background:color-mix(in srgb, var(--risk) 12%, var(--card));color:var(--risk-text)">
-                <span class="truncate">Пауза: {seat.paused_reason}</span>
+                <span class="truncate">{t.ui.paused} {seat.paused_reason}</span>
                 <button
                   type="button"
                   class="underline shrink-0"
                   onclick={() => post(`/api/rooms/${room.id}/seats/${seat.id}/resume`).then((r) => onRoomChanged(r.room))}
                 >
-                  Вернуть
+                  {t.ui.restore}
                 </button>
               </div>
             {/if}
@@ -262,7 +262,7 @@
       {/if}
 
       <button type="button" class="btn-sec text-sm w-full" disabled={room.seats.length >= 5} onclick={addSeat}>
-        {room.seats.length >= 5 ? "За столом пятеро (максимум)" : `+ ${t.addMember}`}
+        {room.seats.length >= 5 ? t.ui.fiveMembersMaximum : `+ ${t.addMember}`}
       </button>
     </div>
 
@@ -273,7 +273,7 @@
         <button
           type="button"
           class="ghost p-0.5 rounded-full"
-          title="Справка по профилям обсуждения"
+          title={t.ui.discussionProfiles}
           onclick={() => (showProfileHelp = !showProfileHelp)}
         >
           <HelpCircle size={15} />
@@ -281,9 +281,9 @@
       </div>
       {#if showProfileHelp}
         <div class="p-2.5 rounded-xl border flex flex-col gap-1 text-xs" style="background:var(--card);border-color:var(--line);color:var(--soft)">
-          <div><strong style="color:var(--ink)">Эконом:</strong> 1 черновик + 1 проверка; остальные только при споре (минимум токенов).</div>
-          <div><strong style="color:var(--ink)">Баланс:</strong> независимый Раунд 1 → критика по сжатым позициям → вердикт.</div>
-          <div><strong style="color:var(--ink)">Глубокий:</strong> подробные многораундовые дебаты для критичных решений.</div>
+          <div><strong style="color:var(--ink)">{t.ui.economy}</strong> {t.ui.oneDraftAndOneReviewOthers}</div>
+          <div><strong style="color:var(--ink)">{t.ui.balanced}</strong> {t.ui.independentDraftsReviewOfSummariesThen}</div>
+          <div><strong style="color:var(--ink)">{t.ui.deep}</strong> {t.ui.multipleRoundsOfDebateForCritical}</div>
         </div>
       {/if}
       <div class="grid grid-cols-3 gap-1.5">
@@ -303,7 +303,7 @@
       </div>
 
       <!-- Folder & 2-level access -->
-      <div class="font-semibold text-sm pt-1 flex items-center gap-1.5"><FolderOpen size={15} /> Папка проекта и доступ</div>
+      <div class="font-semibold text-sm pt-1 flex items-center gap-1.5"><FolderOpen size={15} /> {t.ui.projectFolderAndAccess}</div>
       <div class="flex items-center gap-1.5">
         <input
           class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border text-xs"
@@ -312,7 +312,7 @@
           placeholder={t.folderNone}
           onchange={(e) => updateRoomField({ project_dir: (e.target as HTMLInputElement).value })}
         />
-        <button type="button" class="btn-sec text-xs" onclick={pickFolder}>Выбрать</button>
+        <button type="button" class="btn-sec text-xs" onclick={pickFolder}>{t.ui.choose}</button>
       </div>
       <div class="grid grid-cols-2 gap-1.5">
         <button
@@ -322,7 +322,7 @@
           style="border-color:var(--line)"
           onclick={() => updateRoomField({ access_mode: "readonly" })}
         >
-          Ур. 1: {t.readonly}
+          {t.ui.level1} {t.readonly}
         </button>
         <button
           type="button"
@@ -331,7 +331,7 @@
           style="border-color:var(--line)"
           onclick={() => updateRoomField({ access_mode: "full" })}
         >
-          Ур. 2: {t.fullAccess}
+          {t.ui.level2} {t.fullAccess}
         </button>
       </div>
       {#each folderWarnings as w}
@@ -348,15 +348,15 @@
           class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border text-xs"
           style="background:var(--field);border-color:var(--line)"
           bind:value={budgetInput}
-          placeholder="без лимита"
+          placeholder={t.ui.unlimited}
         />
-        <button type="button" class="btn-sec text-xs" onclick={saveBudget}>Задать</button>
+        <button type="button" class="btn-sec text-xs" onclick={saveBudget}>{t.ui.set}</button>
       </div>
-      <div style="color:var(--soft)">Потрачено API: ${(room.budget_spent_usd || 0).toFixed(4)}</div>
+      <div style="color:var(--soft)">{t.ui.apiSpend}{(room.budget_spent_usd || 0).toFixed(4)}</div>
 
       <!-- Input mode & Web search -->
       <div class="flex items-center justify-between pt-1">
-        <span class="flex items-center gap-1.5"><Globe size={14} /> Поиск в интернете</span>
+        <span class="flex items-center gap-1.5"><Globe size={14} /> {t.ui.webSearch}</span>
         <input
           type="checkbox"
           checked={room.web_search_enabled}
@@ -364,15 +364,15 @@
         />
       </div>
       <div class="flex items-center justify-between">
-        <span>Режим ввода</span>
+        <span>{t.ui.inputMode}</span>
         <select
           class="px-2 py-1 rounded-lg border"
           style="background:var(--field);border-color:var(--line)"
           value={room.input_mode}
           onchange={(e) => updateRoomField({ input_mode: (e.target as HTMLSelectElement).value })}
         >
-          <option value="council">Совет (буфер)</option>
-          <option value="live">Живой чат</option>
+          <option value="council">{t.ui.councilBuffer}</option>
+          <option value="live">{t.ui.liveChat}</option>
         </select>
       </div>
     </div>

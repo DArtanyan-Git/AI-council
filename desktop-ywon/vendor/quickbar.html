@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<title>Ywon — быстрое меню</title>
+<link rel="stylesheet" href="ywon://app/ui/tokens.css">
+<style>
+  html, body { background: transparent; overflow: hidden; user-select: none; }
+  body { position: relative; }
+  .glass { background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid var(--line);
+    box-shadow: 0 6px 16px rgba(10,10,16,.35), inset 1px 1px 1px rgba(255,255,255,.08); }
+  :root[data-theme="light"] .glass { box-shadow: 0 6px 16px rgba(80,86,120,.22), inset 1px 1px 1px rgba(255,255,255,.9); }
+
+  /* Кнопка у хвоста: маленькая, спокойная; при наведении — ярче. */
+  /* Цвет значка — цвет свечения Ywon (лицо и эмблема). Подложка всегда тёмная — любой цвет свечения на ней виден, и в светлой теме тоже. */
+  .toggle.glass { background: #2a2c34; border-color: rgba(255,255,255,.12); }
+  .toggle { position: absolute; border-radius: 50%; padding: 0; cursor: pointer; color: var(--glow, var(--accent-ink)); display: grid; place-items: center;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--glow, #8A78FF) 35%, transparent), 0 4px 10px rgba(10,10,16,.3);
+    opacity: 0; transition: opacity .2s ease, transform .2s ease, background var(--t); }
+  .toggle.ready { opacity: .82; }
+  .toggle:hover { opacity: 1; transform: scale(1.06); }
+  .toggle svg { position: absolute; width: 64%; height: 64%; transition: transform .25s cubic-bezier(.2,.8,.2,1), opacity .2s ease; }
+  .toggle .ico-close { opacity: 0; transform: rotate(-90deg) scale(.6); }
+  body.open .toggle { opacity: 1; }
+  body.open .toggle .ico-menu { opacity: 0; transform: rotate(90deg) scale(.6); }
+  body.open .toggle .ico-close { opacity: 1; transform: none; }
+
+  /* Плашка выезжает от кнопки в сторону середины экрана. */
+  .bar { position: absolute; display: flex; gap: 2px; padding: 4px; border-radius: 999px; pointer-events: none;
+    clip-path: inset(0 0 0 100% round 999px); opacity: 0; transform: translateX(10px);
+    transition: clip-path .28s cubic-bezier(.2,.8,.2,1), opacity .2s ease, transform .28s cubic-bezier(.2,.8,.2,1); }
+  body.right .bar { clip-path: inset(0 100% 0 0 round 999px); transform: translateX(-10px); }
+  body.open .bar { clip-path: inset(0 0 0 0 round 999px); opacity: 1; transform: none; pointer-events: auto; }
+  body.right .bar { flex-direction: row; }
+  body.left .bar { flex-direction: row-reverse; }
+  .bar button { width: var(--b); height: var(--b); padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted);
+    display: grid; place-items: center; cursor: pointer; flex: none; transition: background var(--t), color var(--t), transform var(--t); }
+  .bar button:hover { background: var(--accent-soft); color: var(--accent-ink); }
+  .bar button:active { transform: scale(.92); }
+  .bar button[aria-pressed="true"] { color: var(--accent-ink); }
+  .bar button.stop { color: var(--danger); }
+  .bar button.stop:hover { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+  .bar svg { width: 60%; height: 60%; overflow: visible; }
+
+  .tip { position: absolute; padding: 5px 11px; border-radius: 10px; background: var(--surface-raised); color: var(--ink); font-size: 12.5px;
+    white-space: nowrap; box-shadow: var(--raise-sm); border: 1px solid var(--line); pointer-events: none; opacity: 0; transition: opacity .12s ease; }
+  .tip.on { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .bar, .toggle, .toggle svg { transition: none; } }
+</style>
+</head>
+<body class="left">
+<div class="bar glass" id="bar" role="toolbar" aria-label="Быстрое меню Ywon">
+  <button id="q-bubble" data-act="bubble" aria-label="Облачко">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5.5 5h13a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.2 3.2c-.4.3-.8 0-.8-.4V17h-.5A2.5 2.5 0 0 1 3 14.5v-7A2.5 2.5 0 0 1 5.5 5z"/>
+      <path class="dots" d="M8.5 11h.01M12 11h.01M15.5 11h.01" stroke-width="2.4"/>
+      <path class="slash" d="M4 3.5l16.5 17" />
+    </svg>
+  </button>
+  <button data-act="write" aria-label="Написать Ywon">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14.5 5.5l4 4L9 19l-4.6.9.9-4.6z"/><path d="M12.5 7.5l4 4"/><path d="M13 20h7"/>
+    </svg>
+  </button>
+  <button data-act="view" aria-label="Вид и размер">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3.5" y="3.5" width="7" height="7" rx="2"/><circle cx="17" cy="7" r="3.5"/>
+      <path d="M4.5 20.5l5-5M4.5 15.5v5h5"/><path d="M14 14h6.5v6.5H14z" stroke-dasharray="2.2 2"/>
+    </svg>
+  </button>
+  <button data-act="home" aria-label="Панель Ywon">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 10.5L12 4l8 6.5"/><path d="M6 9v9.5A1.5 1.5 0 0 0 7.5 20H10v-5.5h4V20h2.5a1.5 1.5 0 0 0 1.5-1.5V9"/>
+    </svg>
+  </button>
+  <button class="stop" data-act="stop" aria-label="Стоп">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8.3 3.5h7.4l4.8 4.8v7.4l-4.8 4.8H8.3l-4.8-4.8V8.3z"/><rect x="9" y="9" width="6" height="6" rx="1.2" fill="currentColor" stroke="none"/>
+    </svg>
+  </button>
+</div>
+<button class="toggle glass" id="toggle" aria-label="Быстрое меню" aria-expanded="false">
+  <svg class="ico-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L12 11l7.5-4.5"/><path d="M7 14.5h10"/><path d="M9.5 19h5"/></svg>
+  <svg class="ico-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+</button>
+<div class="tip" id="tip" role="tooltip"></div>
+<script src="ywon://app/ui/theme.js"></script>
+<script type="module" src="quickbar.js"></script>
+</body>
+</html>

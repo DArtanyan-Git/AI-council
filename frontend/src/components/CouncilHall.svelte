@@ -51,20 +51,20 @@
   function sayText(st: LiveSeatState | undefined): string {
     if (!st) return "";
     if (st.status === "done" && st.verdict) {
-      return { propose: "предложение", disagree: "возражает", partial: "за, но есть риск", agree: "за" }[st.verdict] || "";
+      return { propose: t.ui.proposal, disagree: t.ui.objects, partial: t.ui.agreesWithReservations, agree: t.ui.for }[st.verdict] || "";
     }
     if (st.status === "reading") {
-      const prefix = { web: "ищет:", peers: "читает", code: "пишет", file: "читает" }[st.tool || "file"];
+      const prefix = { web: t.ui.searching, peers: t.ui.reading, code: t.ui.writingLabel, file: t.ui.reading }[st.tool || "file"];
       return `${prefix} ${st.detail}`.trim();
     }
     const map: Record<string, string> = {
-      idle: "слушает",
-      thinking: "думает",
-      speaking: "отвечает",
-      done: "ответ готов",
-      pass: "добавить нечего",
-      quota: "лимит",
-      handoff: "передаёт слово",
+      idle: t.ui.listening,
+      thinking: t.ui.thinkingLabel,
+      speaking: t.ui.replyingLabel,
+      done: t.ui.replyReady,
+      pass: t.ui.nothingToAdd,
+      quota: t.ui.limit,
+      handoff: t.ui.passesTheFloor,
     };
     return `${map[st.status] || ""} ${st.detail || ""}`.trim();
   }
@@ -190,7 +190,7 @@
   <div class="stage" bind:this={stageEl} hidden={compact || !has3d} aria-hidden="true">
     {#if loadingCast && has3d}
       <div class="absolute inset-0 grid place-items-center text-sm" style="color:var(--soft)">
-        Участники занимают места…
+        {t.ui.membersAreTakingTheirSeats}
       </div>
     {/if}
   </div>

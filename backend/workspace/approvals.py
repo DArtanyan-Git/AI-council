@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+import time
 from typing import Any, Awaitable, Callable
 
 from .tools import Verdict
@@ -24,6 +25,7 @@ class Approvals:
     ) -> Verdict:
         """`send`: not a command but a call that sends something through a connection. `command` is then the whole request."""
         card = {
+            "expires_at": int((time.time() + WAIT_SECONDS) * 1000),
             "id": uuid.uuid4().hex, "room_id": room_id, "seat_id": seat_id, "folder": folder, "command": command, "reason": reason, "send": send,
         }
         answer: asyncio.Future[Verdict] = asyncio.get_running_loop().create_future()
