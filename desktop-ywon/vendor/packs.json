@@ -145,7 +145,7 @@
     "url": "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m",
     "commercial": true
    },
-   "about": "Понимает английскую речь на этом компьютере, без интернета. Нужна, чтобы говорить с Ywon по-английски. Лицензия CC-BY-4.0 требует указать автора модели (NVIDIA): он назван здесь и в списке сторонних компонентов (docs/LICENSES.md).",
+   "about": "Понимает английскую речь на этом компьютере, без интернета. Нужна, чтобы говорить с Ywon по-английски. Лицензия CC-BY-4.0 требует указать автора модели (NVIDIA): он назван здесь и в списке сторонних компонентов (THIRD_PARTY_LICENSES.md).",
    "lang": "en"
   },
   {
@@ -182,7 +182,7 @@
    "bytes": 21104326,
    "sha256": "f7581d123ae977f64f3032bb247d4deeac8440e881d918d36fdd36d8f1030fb7",
    "license": {
-    "name": "Piper (MIT), данные Alba — CC-BY-4.0 (авторство указано в docs/LICENSES.md)",
+    "name": "Piper (MIT), данные Alba — CC-BY-4.0 (авторство указано в THIRD_PARTY_LICENSES.md)",
     "url": "https://huggingface.co/rhasspy/piper-voices",
     "commercial": true
    },

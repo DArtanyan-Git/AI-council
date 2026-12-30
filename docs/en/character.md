@@ -17,7 +17,7 @@ After attaching, restart the chosen program once so that it finds the connection
 
 ## What to download
 
-The setup wizard and Character → Packs offer the sets. Everything runs on your computer, and sound is never sent anywhere.
+The setup wizard and Character → Downloads offer the sets. Everything runs on your computer, and sound is never sent anywhere.
 
 - **Hearing and voice:** speech recognition, the wake name, one or several voices.
 - **Built-in model** (Qwen3 4B, 2.5 GB on the disk): answers and simple tasks without keys or subscriptions. It needs about 3 GB of free memory. On a slow two-core processor an answer takes 15–40 seconds and the first load several minutes. For hard questions connect a subscription or an API.

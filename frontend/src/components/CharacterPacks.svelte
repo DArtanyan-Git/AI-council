@@ -76,7 +76,7 @@
   {#if simple}
     <div class="grid gap-2 text-xs">
       <label class="flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer" style="background:var(--card);border-color:var(--line)">
-        <input type="checkbox" bind:checked={hearing} />
+        <input type="checkbox" class="shrink-0" bind:checked={hearing} />
         <span><strong>{c.packHearing}</strong> · {size(bytes(bundle("hearing").map(id => data!.items.find(p => p.id === id)!)))}<br /><span style="color:var(--soft)">{c.packHearingHint}</span></span>
       </label>
       <label class="flex items-center gap-2.5 p-3 rounded-xl border flex-wrap" style="background:var(--card);border-color:var(--line)">
@@ -88,7 +88,7 @@
         </select>
       </label>
       <label class="flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer" style="background:var(--card);border-color:var(--line)">
-        <input type="checkbox" checked={wantBrain} onchange={(e) => (brain = (e.target as HTMLInputElement).checked)} />
+        <input type="checkbox" class="shrink-0" checked={wantBrain} onchange={(e) => (brain = (e.target as HTMLInputElement).checked)} />
         <span><strong>{c.packBrain}</strong> · {size(bytes(bundle("brain").map(id => data!.items.find(p => p.id === id)!)))}<br /><span style="color:var(--soft)">{c.packBrainHint}</span></span>
       </label>
       {#if active.length}

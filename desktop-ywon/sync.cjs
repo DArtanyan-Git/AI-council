@@ -71,7 +71,7 @@ await build({...node,outfile:join(out,'rules.cjs'),stdin:{resolveDir:join(root,'
   `export {ttsStateOf,canSpeak,wakeReplies,cleanReply,glowHex,PTT_VK} from '@ywon/shared';`}});
 const catalog=require(join(out,'catalog.tmp.cjs'));
 fs.rmSync(join(out,'catalog.tmp.cjs'));
-fs.writeFileSync(join(out,'packs.json'),JSON.stringify({voice:catalog.VOICE_MODEL_CATALOG,brain:catalog.MODEL_CATALOG,glow:catalog.GLOW_PRESETS},null,1)+'\n');
+fs.writeFileSync(join(out,'packs.json'),JSON.stringify({voice:catalog.VOICE_MODEL_CATALOG,brain:catalog.MODEL_CATALOG,glow:catalog.GLOW_PRESETS},null,1).replaceAll('docs/LICENSES.md','THIRD_PARTY_LICENSES.md')+'\n');
 })();
 // Computer control and push-to-talk: C# sources and the programs built from them by the original project
 const hands=join(__dirname,'hands');

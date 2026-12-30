@@ -11,6 +11,7 @@ DATAS = [
      "frontend/dist" if (ROOT / "frontend" / "dist" / "index.html").is_file() else "frontend"),
     (str(ROOT / "docs" / "ru"), "docs/ru"),
     (str(ROOT / "docs" / "en"), "docs/en"),
+    (str(ROOT / "assets" / "ai-council.ico"), "assets"),  # the window and the tray icon of desktop-ywon
 ]
 if (ROOT / "characters").is_dir():
     DATAS.append((str(ROOT / "characters"), "characters"))

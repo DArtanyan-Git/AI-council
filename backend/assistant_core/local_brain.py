@@ -53,7 +53,7 @@ class Engine:
                 return self.url
             model, runtime = packs.find(PACK), _runtime()
             if not model or not runtime or not SCRIPT.is_file():
-                raise ApiError("встроенная модель ещё не скачана. Она в «Настройки → Персонаж → Пакеты».")
+                raise ApiError("встроенная модель ещё не скачана. Она в «Настройки → Персонаж → Загрузки».")
             self.key = secrets.token_urlsafe(24)
             log = config.logs_dir() / "brain.log"
             log.parent.mkdir(parents=True, exist_ok=True)
