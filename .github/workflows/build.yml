@@ -5,6 +5,12 @@ on:
     branches: [main, v2-dev]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "character: only the live check of the character, a few minutes"
+        type: choice
+        options: [everything, character]
+        default: everything
 
 permissions:
   contents: read
@@ -14,7 +20,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The character on a real desktop: hands, windows, hearing and voice. There is nobody to press the buttons on a build machine
+  character:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      AI_COUNCIL_MODELS_DIR: ${{ github.workspace }}/models-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: |
+          npm ci --prefix desktop-ywon --no-audit --no-fund
+          python -m pip install . psutil
+      - name: Hands on the desktop
+        run: python desktop-ywon/smoke-hands.py --take-the-desktop
+      - name: Character
+        if: ${{ !cancelled() }}
+        run: python desktop-ywon/smoke.py character pictures
+      # The spoken question is made by the voice of the system, and only a Mac has a Russian one here
+      - name: Hearing and voice
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          python - <<'E'
+          import time
+          from backend.assistant_core import packs
+          d = packs.Downloads()
+          d.start(packs.BUNDLES["hearing"]["ru"] + packs.BUNDLES["voice"]["ru"])
+          while d._thread.is_alive(): time.sleep(1)
+          bad = [i for i in d.status()["items"] if i["state"] == "error"]
+          assert not bad, bad
+          E
+          say -v '?' | grep ru_RU
+          say -v Milena --data-format=LEI16@16000 -o question.wav "[[slnc 2000]] Ювон! [[slnc 700]] Который час? [[slnc 9000]]"
+          COUNCIL_MODELS="$AI_COUNCIL_MODELS_DIR" COUNCIL_SMOKE_WAV="$PWD/question.wav" python desktop-ywon/smoke.py voice pictures/voice
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: character-${{ matrix.os }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            pictures/**/*.png
+            pictures/**/*.log
+
   desktop:
+    if: ${{ inputs.only != 'character' }}
     strategy:
       fail-fast: false
       matrix:
