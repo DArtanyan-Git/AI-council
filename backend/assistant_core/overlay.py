@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,6 +19,11 @@ ROOT = config.RESOURCE_ROOT / "desktop-ywon"
 DIST = ROOT / "node_modules" / "electron" / "dist"
 ELECTRON = DIST / ("electron.exe" if sys.platform == "win32" else
                    "Electron.app/Contents/MacOS/Electron" if sys.platform == "darwin" else "electron")
+
+
+def _log_file() -> Path:
+    """A file and not a pipe: the shell lives for days, and a pipe nobody reads would stop it once full."""
+    return config.data_dir() / "youWon" / "shell.log"
 
 
 def should_autostart_overlay() -> bool:
@@ -31,7 +37,7 @@ def should_autostart_overlay() -> bool:
 
 class OverlayManager:
     def __init__(self) -> None:
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
         self._lock = threading.RLock()
         self._last_error: str = ""
         self.visible = True  # the character; the window and the tray live without it
@@ -47,15 +53,12 @@ class OverlayManager:
         rc = self._proc.poll()
         if rc is None:
             return True
-        # Process exited (cleanly or crashed) — harvest stderr and clear stale handle
-        err_text = ""
-        if self._proc.stderr is not None:
+        # Process exited (cleanly or crashed) — read its log and clear the stale handle
+        if rc != 0:
             try:
-                err_text = (self._proc.stderr.read() or "").strip()
-            except Exception:
-                pass
-        if rc != 0 and err_text:
-            self._last_error = err_text[-400:]
+                self._last_error = _log_file().read_text(encoding="utf-8", errors="replace").strip()[-400:] or f"Код {rc}"
+            except OSError:
+                self._last_error = f"Код {rc}"
         self._proc = None
         return False
 
@@ -109,13 +112,12 @@ class OverlayManager:
                 "env": env,
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.PIPE,
-                "text": True,
             }
             if sys.platform == "win32":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             try:
-                self._proc = subprocess.Popen(cmd, **kwargs)
+                with _log_file().open("wb") as log:
+                    self._proc = subprocess.Popen(cmd, stderr=log, **kwargs)
                 (config.data_dir() / "youWon" / f"stop-{self._proc.pid}").unlink(missing_ok=True)
             except Exception as exc:
                 self._last_error = str(exc)

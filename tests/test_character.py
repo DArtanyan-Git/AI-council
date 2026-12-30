@@ -145,7 +145,7 @@ def test_agent_asks_and_the_next_phrase_of_the_user_is_the_answer(user, events):
 
     answer, delivered = asyncio.run(talk())
     assert answer == "Синий" and delivered["command"] == "delivered"
-    assert [e["command"] for e in events if e["type"] == "desktop_command"] == ["say", "listen"]
+    assert [(e["command"], e["on"]) for e in events if e["type"] == "desktop_command"] == [("listen", True), ("listen", False)]
 
 
 def test_bridge_starts_the_character_once_per_opening_of_the_app(monkeypatch, isolated_dirs):

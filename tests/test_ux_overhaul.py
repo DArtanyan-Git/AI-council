@@ -186,6 +186,7 @@ def test_desktop_overlay_status_and_bootstrap_widget_redirect(user):
 def test_p0_overlay_manager_no_deadlock_and_crash_recovery():
     """Verify repeated start() never deadlocks (RLock) and crashed child process is cleaned up."""
     from unittest.mock import MagicMock
+    from backend import config
     from backend.assistant_core.overlay import OverlayManager
 
     import subprocess
@@ -206,8 +207,7 @@ def test_p0_overlay_manager_no_deadlock_and_crash_recovery():
 
     # Simulate process crash
     fake_proc.poll.return_value = 1
-    fake_proc.stderr = MagicMock()
-    fake_proc.stderr.read.return_value = "Electron crashed"
+    (config.data_dir() / "youWon" / "shell.log").write_text("Electron crashed", encoding="utf-8")
     st = mgr.status()
     assert st["running"] is False
     assert "Electron crashed" in st["error"]

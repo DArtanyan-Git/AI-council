@@ -14,7 +14,7 @@
     Volume2,
     VolumeX,
   } from "@lucide/svelte";
-  import { assistantStore } from "../lib/assistantStore.svelte";
+  import { assistantStore, type SettingsTab } from "../lib/assistantStore.svelte";
   import MarkdownView from "./MarkdownView.svelte";
   import type { Dict } from "../lib/i18n";
   import type { Lang, Room } from "../lib/types";
@@ -24,7 +24,7 @@
     lang?: Lang;
     t: Dict;
     onSummonCouncil: () => void;
-    onOpenSettings: (tab: "connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help") => void;
+    onOpenSettings: (tab: SettingsTab) => void;
     onSelectRoom: (roomId: string) => void;
     onToast: (msg: string) => void;
   }
@@ -76,6 +76,7 @@
   onMount(() => {
     assistantStore.loadHistory().then(scrollBottom);
     assistantStore.refreshOverlayStatus();
+    assistantStore.loadCharacter().catch(() => {});
   });
 </script>
 
@@ -126,13 +127,11 @@
         class="px-2 py-1.5 rounded-lg border"
         style="background:var(--field);border-color:var(--line)"
         value={assistantStore.permissions.target_mode || "ai_council"}
-        onchange={(e) => assistantStore.setPermissions({ target_mode: (e.target as HTMLSelectElement).value as any }, onToast)}
-        title={t.ui.assistantRouting}
+        onchange={(e) => assistantStore.attach((e.target as HTMLSelectElement).value).then(onToast, (err) => onToast(err.message))}
+        title={t.character.target}
       >
         <option value="ai_council">{t.ui.aiCouncilSelectedModel}</option>
-        <option value="antigravity">{t.ui.antigravityCLI}</option>
-        <option value="codex">{t.ui.codexCLI}</option>
-        <option value="claude">{t.ui.claudeCLI}</option>
+        {#each assistantStore.characterInfo?.targets || [] as target (target.id)}<option value={target.id}>{target.name}</option>{/each}
       </select>
 
       <button
@@ -148,6 +147,9 @@
 
       <button type="button" class="btn-sec text-xs flex items-center gap-1" onclick={() => onOpenSettings("security")}>
         <Shield size={14} /> {t.ui.pcPermissions}
+      </button>
+      <button type="button" class="btn-sec text-xs flex items-center gap-1" onclick={() => onOpenSettings("character")}>
+        <Bot size={14} /> {t.character.tab}
       </button>
     </div>
   </header>

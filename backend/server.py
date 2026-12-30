@@ -1918,10 +1918,16 @@ async def api_packs_remove(part_id: str) -> dict[str, Any]:
 async def api_brain_warm() -> dict[str, Any]:
     """The first reading of the rules takes a slow processor a minute, so it is done before the first question."""
     core = assistant_core
-    if not core.local_brain.ready():
+    if not core.local_brain.ready() or not core.dialog.local_brain_answers():
         return {"ok": False}
     box = core.toolbox.AssistantToolBox(storage.ensure_assistant_room()["id"], core.dialog.ask_user, short=True)
     orchestrator._in_background(core.local_brain.warm(box))
+    return {"ok": True}
+
+
+@app.post("/api/assistant/stop", dependencies=[Depends(_only_local_pc)])
+async def api_assistant_stop() -> dict[str, Any]:
+    await assistant_core.dialog.stop()
     return {"ok": True}
 
 

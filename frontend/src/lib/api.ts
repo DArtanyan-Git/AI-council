@@ -43,7 +43,10 @@ export function connectWs(onEvent: (ev: any) => void, onStatus?: (connected: boo
     if (closed) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws`);
-    ws.onopen = () => onStatus?.(true);
+    ws.onopen = () => {
+      if (!("councilDesktop" in window)) ws?.send("window"); // a page the user can see: the server need not open another
+      onStatus?.(true);
+    };
     ws.onmessage = (e) => {
       try {
         onEvent(JSON.parse(e.data));

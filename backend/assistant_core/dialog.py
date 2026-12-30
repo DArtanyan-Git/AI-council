@@ -165,6 +165,16 @@ def _choose(source: dict[str, Any], own: dict[str, Any], seat_id: str, target: s
             or next(iter(pool), None))
 
 
+def local_brain_answers() -> bool:
+    """Would the next phrase go to the built-in model?"""
+    brain = character.get_settings()["brain"]
+    if brain != "auto":
+        return brain == "local"
+    own = storage.ensure_assistant_room()
+    seat = _choose(own, own, "", "")
+    return not seat or seat["provider_id"] == f"http_{local_brain.APP}"
+
+
 async def _by_model(own: dict[str, Any], room_id: str, seat_id: str, text: str, target: str, local: bool, asked_id: int) -> Answer:
     source = (storage.get_room(room_id) if room_id else None) or own
     brain = character.get_settings()["brain"]
@@ -241,7 +251,6 @@ async def say(agent: str, text: str) -> None:
     name = companion.TARGETS[agent].name
     saved = storage.add_message(room["id"], agent, name, text, via="assistant", round_num=0)
     await _broadcast({"type": "assistant_message_created", "message": saved})
-    await _broadcast({"type": "desktop_command", "command": "say", "text": text, "speech": speech_ru.prepare_speech_ru(text)})
 
 
 async def ask(agent: str, text: str, seconds: int) -> str:
@@ -252,9 +261,10 @@ async def ask(agent: str, text: str, seconds: int) -> str:
     _expected = asyncio.get_running_loop().create_future()
     try:
         await say(agent, text)
-        await _broadcast({"type": "desktop_command", "command": "listen"})
+        await _broadcast({"type": "desktop_command", "command": "listen", "on": True})
         return await asyncio.wait_for(_expected, seconds)
     except asyncio.TimeoutError:
         return ""
     finally:
         _expected = None
+        await _broadcast({"type": "desktop_command", "command": "listen", "on": False})

@@ -1,5 +1,6 @@
 // The desktop session and full chat share messages and voice preferences via WebSocket.
 import { get, post, put } from "./api";
+import { shellDictating, shellDictation } from "./shell";
 import { buildTextMouthTrack } from "./ywonLipsync";
 import type { CharacterState } from "../ywon-engine/shared-types.ts";
 import type { MouthTrack } from "../ywon-engine/lipsync.ts";
@@ -11,11 +12,14 @@ export interface AssistantPermissions {
   input_control: boolean;
   app_control: boolean;
   overlay_autostart: boolean;
-  target_mode: "ai_council" | "antigravity" | "codex" | "claude";
+  shell: boolean;
+  target_mode: string;
 }
 
+export type SettingsTab = "connections" | "character" | "memory" | "voice" | "remote" | "security" | "doctor" | "help";
+
 export interface AssistantCallbacks {
-  onOpenSettings?: (tab: "connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help") => void;
+  onOpenSettings?: (tab: SettingsTab) => void;
   onSelectRoom?: (roomId: string) => void;
   onSummonCouncil?: () => void;
   onHideWidget?: () => void;
@@ -32,6 +36,7 @@ class AssistantStore {
     input_control: false,
     app_control: true,
     overlay_autostart: true,
+    shell: false,
     target_mode: "ai_council",
   });
   seatId = $state("");
@@ -52,6 +57,10 @@ class AssistantStore {
 
   overlayRunning = $state(false);
   overlaySupported = $state(false);
+
+  /** Settings of the screen character and what they can be (voices, apps to attach to). */
+  character = $state<any>(null);
+  characterInfo = $state<any>(null);
 
   private mediaRecorder: MediaRecorder | null = null;
   private audioChunks: Blob[] = [];
@@ -92,6 +101,27 @@ class AssistantStore {
     } catch {
       /* ignore */
     }
+  }
+
+  async loadCharacter() {
+    this.characterInfo = await get("/api/assistant/character");
+    this.character = this.characterInfo.settings;
+  }
+
+  async setCharacter(changes: Record<string, unknown>, onToast?: (m: string) => void) {
+    try {
+      this.character = (await put("/api/assistant/character", changes)).settings;
+    } catch (err: any) {
+      onToast?.(err?.message || "Не удалось сохранить");
+      await this.loadCharacter().catch(() => {}); // the control shows what is really saved
+    }
+  }
+
+  /** Attach the character to an AI app: the server also connects that app through MCP. */
+  async attach(target: string): Promise<string> {
+    const res = await post("/api/assistant/attach", { target });
+    this.permissions = { ...this.permissions, ...res.permissions };
+    return res.message;
   }
 
   async setPermissions(partial: Partial<AssistantPermissions>, onToast?: (m: string) => void) {
@@ -141,6 +171,10 @@ class AssistantStore {
       }
     } else if (ev.type === "assistant_permissions_updated" && ev.permissions) {
       this.permissions = { ...this.permissions, ...ev.permissions };
+    } else if (ev.type === "character_settings" && ev.settings) {
+      this.character = ev.settings;
+    } else if (ev.type === "desktop_command" && ev.command === "character") {
+      this.overlayRunning = !!ev.on;
     }
   }
 
@@ -250,6 +284,11 @@ class AssistantStore {
         cb.onToast?.("Озвучка остановлена");
         return;
       }
+      if (res.command === "delivered" || res.command === "stopped") {
+        this.charState = "idle";
+        await this.loadHistory();
+        return;
+      }
       if (res.command === "hide_assistant") {
         this.stopAll();
         this.messages = this.messages.filter((m) => m.id !== tempId);
@@ -317,6 +356,7 @@ class AssistantStore {
   ) {
     if (this.recording) {
       this.recording = false;
+      if (shellDictating()) { await shellDictation(() => {}, () => {}); this.charState = "idle"; return; }
       try { this.mediaRecorder?.stop(); } catch { /* ignore */ }
       try { this.speechRec?.stop(); } catch { /* ignore */ }
       if (this.charState === "listening") this.charState = "idle";
@@ -327,6 +367,10 @@ class AssistantStore {
     const generation = ++this.recordingGeneration;
     const vs = await get("/api/voice/status").catch(() => null);
     if (generation !== this.recordingGeneration) return;
+    if (["auto", "browser"].includes(vs?.engine ?? "auto") && await shellDictation(onTranscript, (on) => {
+      this.recording = on;
+      this.charState = on ? "listening" : "idle";
+    }, true)) return;
     const useBackend =
       vs && (vs.local_ready || vs.cloud_ready?.groq || vs.cloud_ready?.openai) && vs.engine !== "browser";
 

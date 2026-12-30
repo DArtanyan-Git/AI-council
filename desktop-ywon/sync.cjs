@@ -66,6 +66,9 @@ export {parseAgentArgs,appQueryVariants,cleanAppName,windowMatches,wakeReplies} 
 `}});
 await build({...node,outfile:join(out,'catalog.tmp.cjs'),stdin:{resolveDir:join(root,'src/main'),loader:'ts',contents:
   `export {VOICE_MODEL_CATALOG,MODEL_CATALOG,GLOW_PRESETS} from '@ywon/shared';`}});
+// Small rules shared by the voice and the look: what can speak now, what to answer to the name, colours
+await build({...node,outfile:join(out,'rules.cjs'),stdin:{resolveDir:join(root,'src/main'),loader:'ts',contents:
+  `export {ttsStateOf,canSpeak,wakeReplies,cleanReply,glowHex,PTT_VK} from '@ywon/shared';`}});
 const catalog=require(join(out,'catalog.tmp.cjs'));
 fs.rmSync(join(out,'catalog.tmp.cjs'));
 fs.writeFileSync(join(out,'packs.json'),JSON.stringify({voice:catalog.VOICE_MODEL_CATALOG,brain:catalog.MODEL_CATALOG,glow:catalog.GLOW_PRESETS},null,1)+'\n');

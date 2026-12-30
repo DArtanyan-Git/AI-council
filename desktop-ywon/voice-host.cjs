@@ -1,0 +1,271 @@
+// Hearing and voice of the character: the original voice process (vendor/voice.cjs) and its hidden sound window.
+// This file only decides when to listen and to whom the heard phrase goes. Sound never leaves the computer.
+const {BrowserWindow,MessageChannelMain,utilityProcess}=require('electron');
+const {spawn}=require('node:child_process');
+const fs=require('node:fs');
+const {join}=require('node:path');
+const rules=require('./vendor/rules.cjs');
+const vendor=join(__dirname,'vendor');
+const ANSWER=60000,SILENCE=12000,DICTATION_SILENCE=30000,FOLLOW_UP=8000,ACK_AFTER=1500;
+
+class VoiceHost{
+  // deps: profile, folders, settings(), language(), lock(window), heard(text), mic({open,speaking,wake}),
+  //       speaking(on,text), listening(on), failed(text), notice(text), noVoice(), ready(status)
+  constructor(deps){
+    this.deps=deps;
+    this.proc=null;this.audio=null;this.caps=null;this.crashes=0;this.closed=false;
+    this.mode='off';this.shownMode='answer';this.micState='';this.open=false;
+    this.turn=null; // {id,kind:'talk'|'dict',to,hold,timer}
+    this.lines=new Map();this.seq=0;this.wakeSent=null;this.sent={};
+    this.locked=false;this.enabled=false;this.fromVoice=false;this.flushed=null;
+    this.ptt={proc:null,key:null,held:false};
+  }
+  log(text){try{fs.appendFileSync(join(this.deps.profile,'voice.log'),text)}catch{}}
+  voiceId(){const s=this.deps.settings();return this.deps.language()==='en'?s.voiceIdEn:s.voiceId}
+  hears(){return !!(this.proc&&this.caps?.vad&&this.caps.stt)}
+  speaks(){return rules.canSpeak(this.deps.settings().voiceEnabled,rules.ttsStateOf(this.caps,this.voiceId(),!!this.proc))}
+  status(){return {running:!!this.proc,caps:this.caps,hears:this.hears(),speaks:this.speaks(),wake:!!this.wakeSent?.startsWith('true'),
+    open:this.open,mode:this.mode,listening:this.turn?.kind??null}}
+  // Follow the settings: `on` is whether the character is here at all
+  sync(on=this.enabled){
+    this.enabled=on;
+    const s=this.deps.settings();
+    if(!on||!s.voiceEnabled)this.stopProcess();
+    else if(!this.proc)this.start();
+    else this.sendChoice();
+    this.syncWake();
+    this.syncPtt(on&&s.voiceEnabled);
+  }
+  post(message,ports){try{this.proc?.postMessage(message,ports)}catch{}}
+  sendChoice(){
+    const s=this.deps.settings(),next={language:this.deps.language(),punct:s.punctuation,voice:this.voiceId()};
+    if(next.language!==this.sent.language)this.post({t:'set-language',language:next.language});
+    if(next.punct!==this.sent.punct)this.post({t:'set-punct',on:next.punct});
+    if(next.voice!==this.sent.voice||next.language!==this.sent.language)this.post({t:'set-voice',voice:next.voice});
+    this.sent=next;
+  }
+  start(){
+    const [own,second]=this.deps.folders,s=this.deps.settings();
+    if(!own&&!second)return;
+    const p=utilityProcess.fork(join(vendor,'voice.cjs'),[],{serviceName:'Ywon Voice',stdio:'pipe'});
+    p.stdout?.on('data',d=>this.log(d));p.stderr?.on('data',d=>this.log(d));
+    this.proc=p;this.caps=null;this.wakeSent=null;this.mode='off';
+    this.sent={language:this.deps.language(),punct:s.punctuation,voice:this.voiceId()};
+    p.on('message',m=>{if(p===this.proc)this.onMessage(m)});
+    p.on('exit',code=>{
+      this.log(`[${new Date().toISOString()}] voice process exit code ${code}\n`);
+      if(p!==this.proc)return;
+      this.forget();
+      if(this.closed||!this.enabled)return;
+      if(++this.crashes>5){this.deps.notice('Голос не запускается, подробности в voice.log. Ответы будут текстом.');return}
+      setTimeout(()=>{if(!this.closed&&!this.proc)this.sync()},2000*this.crashes);
+    });
+    this.post({t:'init',modelsDir:own??second,bundledDir:own?second??null:null,voice:this.sent.voice,language:this.sent.language,punctuation:s.punctuation,
+      voskWorker:join(vendor,'vosk-worker.cjs'),supertonicWorker:join(vendor,'supertonic-worker.cjs'),cacheDir:join(this.deps.profile,'cache','vosk-tts')});
+    this.openAudio();
+  }
+  stopProcess(){
+    const p=this.proc;
+    this.endTurn();
+    this.forget();
+    p?.kill();
+  }
+  forget(){
+    this.proc=null;this.caps=null;this.wakeSent=null;this.mode='off';
+    for(const text of this.lines.values())this.deps.failed(text);
+    this.lines.clear();
+    // Chromium surely closes the microphone together with the window
+    if(this.audio&&!this.audio.isDestroyed())this.audio.destroy();
+    this.audio=null;
+    this.setMic(false,false);
+    this.deps.speaking(false);
+  }
+  openAudio(){
+    if(this.audio&&!this.audio.isDestroyed())return;
+    const w=new BrowserWindow({show:false,width:200,height:100,skipTaskbar:true,focusable:false,title:'AI Council — звук',
+      webPreferences:{preload:join(vendor,'preload-audio.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,backgroundThrottling:false}});
+    this.audio=w;
+    this.deps.lock(w);
+    w.webContents.on('render-process-gone',()=>{if(this.audio===w){this.audio=null;w.destroy();this.setMic(false,false);if(this.proc)this.openAudio()}});
+    w.webContents.once('did-finish-load',()=>{
+      if(!this.proc||this.audio!==w)return;
+      const {port1,port2}=new MessageChannelMain();
+      this.post({t:'audio-port'},[port1]);
+      w.webContents.postMessage('audio:port',null,[port2]);
+    });
+    void w.loadURL('ywon://app/audio.html'+(process.env.COUNCIL_MUTE==='1'?'?mute=1':''));
+  }
+  isAudio(wc){return !!wc&&!!this.audio&&!this.audio.isDestroyed()&&wc.id===this.audio.webContents.id}
+  setMic(open,speaking){
+    if(this.mode!=='off')this.shownMode=this.mode;
+    this.open=open;
+    const now={open,speaking:open&&speaking,wake:open&&this.shownMode==='wake'},key=JSON.stringify(now);
+    if(key===this.micState)return;
+    this.micState=key;
+    this.deps.mic(now);
+  }
+  // ---------- The name ----------
+  wakeAllowed(){const s=this.deps.settings();return this.enabled&&s.wakeName&&s.voiceEnabled&&s.mode!=='quiet'&&!this.locked&&!!this.caps?.kws}
+  syncWake(){
+    if(!this.proc||!this.caps)return;
+    const s=this.deps.settings(),on=this.wakeAllowed();
+    const reply=s.wakeReply?rules.wakeReplies({language:this.deps.language(),address:s.address,userName:s.userName}):[];
+    const key=`${on}:${s.wakeSensitivity}:${s.listenPauseMs}:${reply.join('|')}:${Object.values(s.sayStress).join(',')}`;
+    if(key===this.wakeSent)return;
+    this.wakeSent=key;
+    this.post({t:'stress',words:s.sayStress});
+    this.post({t:'wake',on,sensitivity:s.wakeSensitivity,reply});
+    this.post({t:'set-pause',ms:s.listenPauseMs});
+  }
+  // ---------- Listening ----------
+  listen(kind,{to=null,wake=false,hold=false,silence=SILENCE}={}){
+    this.endTurn(false);
+    const id=(kind==='dict'?'d':'t')+(++this.seq).toString(36);
+    this.turn={id,kind,to,hold,silence,timer:null};
+    this.post({t:'listen',on:true,id,wake,hold});
+    this.alive();
+    this.deps.listening(true);
+  }
+  alive(){
+    const t=this.turn;
+    if(!t)return;
+    clearTimeout(t.timer);
+    if(!t.hold)t.timer=setTimeout(()=>{if(this.turn===t)this.endTurn()},t.silence);
+  }
+  endTurn(tell=true){
+    const t=this.turn;
+    if(!t)return;
+    this.turn=null;
+    clearTimeout(t.timer);
+    if(tell)this.post({t:'listen',on:false,id:null});
+    if(t.kind==='dict')t.to({on:false,text:null});
+    this.deps.listening(false);
+  }
+  // "Talk": one phrase to the character. False: there is nothing to hear with
+  talk(options={}){
+    if(!this.hears())return false;
+    if(this.turn&&!options.hold){this.endTurn();return true}
+    this.quiet();
+    this.listen('talk',options);
+    return true;
+  }
+  // The attached app has asked: listen as soon as the question has been said
+  expect(){
+    this.fromVoice=true;
+    if(!this.hears())return;
+    if(this.lines.size)this.asked=true;
+    else this.listen('talk',{silence:ANSWER});
+  }
+  // Text into a field: phrase after phrase until it is stopped or 30 seconds of silence
+  dictate(to){
+    if(this.turn?.kind==='dict'){this.endTurn();return {ok:false,reason:'stopped'}}
+    if(!this.hears())return {ok:false,reason:'voice'};
+    this.quiet();
+    this.listen('dict',{to,silence:DICTATION_SILENCE});
+    to({on:true});
+    return {ok:true};
+  }
+  // ---------- Speech ----------
+  say(text){
+    const clean=text.replace(/```[\s\S]*?```/g,' ').replace(/https?:\/\/\S+/g,' ').replace(/[*_`#>|]+/g,'').trim();
+    if(!clean||!this.speaks())return false;
+    clearTimeout(this.ack);
+    const id='s'+(++this.seq).toString(36);
+    this.lines.set(id,text);
+    this.post({t:'speak',id,text:clean});
+    return true;
+  }
+  // The answer takes long: a short word, so that the person knows they were heard
+  waiting(){
+    clearTimeout(this.ack);
+    if(this.fromVoice&&this.speaks())this.ack=setTimeout(()=>this.post({t:'ack'}),ACK_AFTER);
+  }
+  quiet(){
+    clearTimeout(this.ack);
+    this.lines.clear();this.asked=false;
+    this.post({t:'cancel'});
+    if(this.audio&&!this.audio.isDestroyed())this.audio.webContents.send('audio:stop');
+    this.deps.speaking(false);
+  }
+  stop(){this.fromVoice=false;this.endTurn();this.quiet()}
+  rescan(){if(this.proc)this.post({t:'rescan'});else{this.crashes=0;this.sync()}}
+  onMessage(m){
+    const s=this.deps.settings();
+    if(m.t==='ready'){
+      this.caps=m.caps;this.crashes=0;
+      this.syncWake();
+      this.deps.ready?.(this.status());
+    }else if(m.t==='wake-heard'){
+      if(!this.wakeAllowed()||this.turn?.kind==='dict'){this.post({t:'wake-cancel'});return}
+      this.lines.clear();clearTimeout(this.ack);this.deps.speaking(false);
+      this.listen('talk',{wake:true});
+    }else if(m.t==='mic-mode'){
+      this.mode=m.mode;
+      try{this.setMic(this.open,JSON.parse(this.micState||'{}').speaking===true)}catch{}
+    }else if(m.t==='error'){
+      this.log(`[${new Date().toISOString()}] ${m.text}\n`);
+      this.deps.notice(String(m.text).slice(0,300));
+    }else if(m.t==='vad'){
+      this.setMic(this.open,m.speaking);
+      if(m.speaking)this.alive();
+    }else if(m.t==='heard'){
+      const t=this.turn;
+      if(!t||m.id!==t.id)return;
+      if(!m.text){
+        // The key was released and nothing was said: the conversation is over. Otherwise it was a noise
+        if(this.flushed===m.id){this.flushed=null;this.endTurn()}
+        else this.post({t:'listen',on:true,id:t.id,wake:false});
+        return;
+      }
+      this.flushed=null;
+      if(t.kind==='dict'){t.to({on:true,text:m.text});this.alive();this.post({t:'listen',on:true,id:t.id});return}
+      this.turn=null;clearTimeout(t.timer);
+      this.fromVoice=true;
+      this.deps.listening(false);
+      this.deps.heard(m.text);
+    }else if(m.t==='speak-start')this.deps.speaking(true,this.lines.get(m.id));
+    else if(m.t==='speak-done'){
+      const text=this.lines.get(m.id);
+      this.lines.delete(m.id);
+      if(text&&!m.interrupted&&m.played===false)this.deps.failed(text);
+      else if(text&&!m.interrupted&&m.remainder)this.deps.failed(m.remainder);
+      if(this.lines.size)return;
+      this.deps.speaking(false);
+      if(this.asked){this.asked=false;if(this.hears())this.listen('talk',{silence:ANSWER});return}
+      // A conversation goes on without the name
+      if(text&&!m.interrupted&&this.fromVoice&&s.keepListening&&this.hears()&&!this.turn)this.listen('talk',{silence:FOLLOW_UP});
+    }
+  }
+  // ---------- Hold a key and talk ----------
+  syncPtt(on){
+    const key=this.deps.settings().pttKey,want=on&&key!=='off'&&process.platform==='win32'&&process.env.COUNCIL_SMOKE!=='1'?key:null;
+    if(want===this.ptt.key&&(this.ptt.proc||!want))return;
+    this.ptt.proc?.kill();
+    this.ptt={proc:null,key:want,held:false};
+    const exe=join(__dirname,'hands','ywon-keys.exe');
+    if(!want||!fs.existsSync(exe))return;
+    const p=spawn(exe,[String(rules.PTT_VK[want])],{stdio:['pipe','pipe','ignore'],windowsHide:true}),ptt=this.ptt;
+    ptt.proc=p;
+    let buffer='';
+    p.stdout.on('data',d=>{
+      buffer+=d;
+      for(let i;(i=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,i).trim();buffer=buffer.slice(i+1);if(ptt===this.ptt)this.onKey(line)}
+    });
+    p.on('error',()=>{});
+    p.on('exit',()=>{if(ptt===this.ptt)this.ptt={proc:null,key:null,held:false}});
+  }
+  onKey(line){
+    if(line==='down'&&!this.ptt.held){
+      this.ptt.held=true;
+      if(this.turn?.kind==='dict')return;
+      if(!this.talk({hold:true}))this.deps.noVoice();
+    }else if(line==='up'&&this.ptt.held){
+      this.ptt.held=false;
+      const t=this.turn;
+      if(t?.hold){t.hold=false;this.flushed=t.id;this.post({t:'flush',id:t.id});this.alive()}
+    }
+  }
+  setLocked(on){this.locked=on;if(on)this.endTurn();this.syncWake()}
+  dispose(){this.closed=true;this.enabled=false;this.ptt.proc?.kill();this.ptt.proc=null;this.stopProcess()}
+}
+module.exports={VoiceHost};

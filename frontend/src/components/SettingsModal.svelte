@@ -3,6 +3,7 @@
   import {
     AlertTriangle,
     Bell,
+    Bot,
     Brain,
     CheckCircle2,
     ChevronDown,
@@ -25,11 +26,13 @@
     XCircle,
   } from "@lucide/svelte";
   import { del, get, patch, post, put } from "../lib/api";
+  import { assistantStore } from "../lib/assistantStore.svelte";
+  import CharacterSettings from "./CharacterSettings.svelte";
   import MarkdownView from "./MarkdownView.svelte";
   import type { Dict } from "../lib/i18n";
   import type { Lang, Theme } from "../lib/types";
 
-  type Tab = "connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help";
+  type Tab = "connections" | "character" | "memory" | "voice" | "remote" | "security" | "doctor" | "help";
 
   interface Props {
     initialTab?: Tab;
@@ -610,7 +613,7 @@
   }
 
   const loaders: Record<Tab, () => Promise<void>> = {
-    connections: loadConnections, memory: loadMemoryAndReminders, voice: loadVoice,
+    connections: loadConnections, character: () => assistantStore.loadCharacter(), memory: loadMemoryAndReminders, voice: loadVoice,
     remote: loadRemote, security: loadPerms, doctor: loadDoctor, help: loadDocs,
   };
   const states = $state<Partial<Record<Tab, "loading" | "ready" | "error">>>({});
@@ -681,6 +684,9 @@
     <div class="settings-tabs" role="group" aria-label={t.settings}>
       <button type="button" class="settings-tab-btn" class:active={tab === "connections"} aria-pressed={tab === "connections"} onclick={() => (tab = "connections")}>
         <Plug size={14} /> {t.ui.connections}
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "character"} aria-pressed={tab === "character"} onclick={() => (tab = "character")}>
+        <Bot size={14} /> {t.character.tab}
       </button>
       <button type="button" class="settings-tab-btn" class:active={tab === "memory"} aria-pressed={tab === "memory"} onclick={() => (tab = "memory")}>
         <Brain size={14} /> {t.ui.memoryAndReminders}
@@ -1350,22 +1356,16 @@
               <span><strong>{t.ui.showYouWonOnTheDesktopWhen}</strong> {t.ui.staysVisibleWhenMinimized}</span>
             </label>
 
-            <div class="flex items-center gap-2 pt-2 mt-1 border-t flex-wrap" style="border-color:var(--line)">
-              <span class="font-semibold">{t.ui.assistantMode}</span>
-              <select
-                class="px-2.5 py-1.5 rounded-xl border text-xs"
-                style="background:var(--field);border-color:var(--line)"
-                value={assistantPerms.target_mode || "ai_council"}
-                onchange={(e) => saveAssistantPerms({ target_mode: (e.target as HTMLSelectElement).value })}
-              >
-                <option value="ai_council">{t.ui.aiCouncilAppAndPCControls}</option>
-                <option value="antigravity">{t.ui.useAntigravity}</option>
-                <option value="codex">{t.ui.useCodex}</option>
-                <option value="claude">{t.ui.useClaudeCode}</option>
-              </select>
-            </div>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={assistantPerms.shell} onchange={(e) => saveAssistantPerms({ shell: (e.target as HTMLInputElement).checked })} />
+              <span><strong>{t.character.shell}</strong> {t.character.shellHint}</span>
+            </label>
+            <button type="button" class="btn-sec text-xs justify-self-start inline-flex items-center gap-1.5" onclick={() => (tab = "character")}><Bot size={13} /> {t.character.openSettings}</button>
           </div>
         </section>
+
+      {:else if tab === "character"}
+        <CharacterSettings {t} {lang} {onToast} />
 
       {:else if tab === "doctor"}
         <section class="flex flex-col gap-3 text-xs">

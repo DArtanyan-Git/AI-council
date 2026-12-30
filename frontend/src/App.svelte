@@ -30,7 +30,8 @@
     X,
   } from "@lucide/svelte";
   import { connectWs, del, get, patch, post, put } from "./lib/api";
-  import { assistantStore } from "./lib/assistantStore.svelte";
+  import { assistantStore, type SettingsTab } from "./lib/assistantStore.svelte";
+  import { shellDictating, shellDictation } from "./lib/shell";
   import { detectOsLang, STRINGS } from "./lib/i18n";
   import type {
     ApprovalCard,
@@ -73,7 +74,8 @@
   let workInitialTab = $state<"tasks" | "chat" | "files" | "changes" | "terminal" | "preview">("tasks");
   let workInitialFile = $state("");
   let showDrawer = $state(false);
-  let settingsTab = $state<"connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help" | null>(null);
+  const SETTINGS_TABS: SettingsTab[] = ["connections", "character", "memory", "voice", "remote", "security", "doctor", "help"];
+  let settingsTab = $state<SettingsTab | null>(null);
   let showWizard = $state(false);
   let showPalette = $state(false);
 
@@ -247,6 +249,14 @@
   function handleWsEvent(ev: any) {
     if (!ev) return;
     assistantStore.handleWsEvent(ev);
+    if (ev.type === "desktop_command" && ev.command === "open" && ["localhost", "127.0.0.1"].includes(location.hostname)) {
+      if (ev.section) void openSection(ev.section, ev.room_id);
+      return;
+    }
+    if (ev.type === "ui_prefs" && ev.prefs) {
+      applyPrefs(ev.prefs);
+      return;
+    }
     if (!activeRoom) return;
     if (ev.type === "rooms_updated") {
       get("/api/rooms").then((r) => (rooms = r.rooms || []));
@@ -276,7 +286,7 @@
     }
 
     if (ev.type === "room_updated" || ev.type === "round_state") {
-      if (ev.room) activeRoom = ev.room;
+      if (ev.room?.id === activeRoom.id) activeRoom = ev.room;
     } else if (ev.type === "room_cleared") {
       if (ev.room) activeRoom = ev.room;
       messages = [];
@@ -623,6 +633,28 @@
     await refreshAll();
   }
 
+  function applyPrefs(prefs: any) {
+    applyTheme(prefs.theme === "light" ? "light" : "dark", false);
+    applyLang(prefs.lang === "en" ? "en" : "ru", false);
+    hallCompact = !!prefs.hall_compact;
+    feedView = prefs.feed_view === "feed" ? "feed" : "columns";
+  }
+
+  /** A section by the name the character and the tray use: council, work, members, settings:character… */
+  async function openSection(section: string, roomId = "") {
+    const [name, tab] = section.split(":");
+    if (name === "settings") {
+      settingsTab = SETTINGS_TABS.includes(tab as SettingsTab) ? (tab as SettingsTab) : "connections";
+      return;
+    }
+    settingsTab = null;
+    if (roomId) {
+      rooms = (await get("/api/rooms")).rooms || [];
+      if (rooms.some((r) => r.id === roomId)) await loadRoom(roomId, true);
+    } else if (name === "council" || name === "work" || name === "assistant") await switchSection(name);
+    if (name === "members") showDrawer = true;
+  }
+
   async function switchSection(sec: "council" | "work" | "assistant") {
     sideSection = sec;
     chooseProject = false;
@@ -691,11 +723,14 @@
   async function toggleDictation() {
     if (recording) {
       recording = false;
+      if (shellDictating()) { await shellDictation(() => {}, () => {}); return; }
       mediaRecorder?.stop();
       speechRec?.stop();
       return;
     }
     const vs = await get("/api/voice/status").catch(() => null);
+    if (["auto", "browser"].includes(vs?.engine ?? "auto")
+      && await shellDictation((txt) => (draft = draft ? `${draft} ${txt}` : txt), (on) => (recording = on))) return;
     const useBackend = vs && (vs.local_ready || vs.cloud_ready?.groq || vs.cloud_ready?.openai) && vs.engine !== "browser";
 
     if (useBackend && navigator.mediaDevices?.getUserMedia) {
@@ -878,10 +913,7 @@
     (async () => {
       const prefs = await get("/api/ui/prefs").catch(() => null);
       if (prefs) {
-        applyTheme(prefs.theme === "light" ? "light" : "dark", false);
-        applyLang(prefs.lang === "en" ? "en" : "ru", false);
-        hallCompact = !!prefs.hall_compact;
-        feedView = prefs.feed_view === "feed" ? "feed" : "columns";
+        applyPrefs(prefs);
         if (!prefs.wizard_done) showWizard = true;
       } else {
         applyTheme("dark", false);
@@ -890,9 +922,9 @@
       await assistantStore.loadHistory();
       await assistantStore.refreshOverlayStatus();
       disconnectWs = connectWs(handleWsEvent, (ok) => (wsConnected = ok));
-      const section = new URLSearchParams(location.search).get("open");
-      if (section === "council" || section === "assistant") await switchSection(section);
-      if (section === "settings") settingsTab = "security";
+      const query = new URLSearchParams(location.search);
+      const section = query.get("open");
+      if (section) await openSection(section, query.get("room") || "");
       if (section) history.replaceState(null, "", location.pathname);
       post("/api/agents/refresh").then((st) => (agentsStatus = st)).catch(() => {});
     })();
@@ -1560,6 +1592,7 @@
 {/if}
 
 {#if settingsTab && activeRoom}
+  {#key settingsTab}
   <SettingsModal
     initialTab={settingsTab}
     {toastText}
@@ -1574,6 +1607,7 @@
     onRefreshApp={refreshAll}
     onToast={toast}
   />
+  {/key}
 {/if}
 
 {#if showWizard && activeRoom}

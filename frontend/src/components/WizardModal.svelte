@@ -2,6 +2,7 @@
 
   import { CheckCircle2, Circle } from "@lucide/svelte";
   import { get, patch, post } from "../lib/api";
+  import CharacterPacks from "./CharacterPacks.svelte";
   import type { Dict } from "../lib/i18n";
   import type { Lang, Room, Theme } from "../lib/types";
 
@@ -24,6 +25,9 @@
   let busy = $state(false);
   let selectedDir = $state(room.project_dir || "");
   let error = $state("");
+
+  // Something that can answer is already connected: then the built-in model is offered, but not chosen
+  const canThink = $derived((Object.values(status?.cli || {}) as any[]).some((c) => c.cli_available) || !!status?.connections?.connected?.length);
 
   async function scanPc() {
     error = "";
@@ -91,7 +95,7 @@
 <div class="backdrop">
   <div class="modal-card wizard" role="dialog" aria-modal="true" aria-labelledby="wizard-title" style="width:min(680px, 100%)">
     <header class="flex items-center justify-between px-5 py-3.5 border-b" style="border-color:var(--line)">
-      <h2 id="wizard-title" style="font:var(--h2)">{t.wizardTitle} {t.ui.step} {step}/4</h2>
+      <h2 id="wizard-title" style="font:var(--h2)">{t.wizardTitle} {t.ui.step} {step}/5</h2>
       <button type="button" class="ghost text-xs" disabled={busy} onclick={onDone}>{t.ui.skip}</button>
     </header>
 
@@ -154,6 +158,11 @@
         </div>
 
       {:else if step === 4}
+        <strong>{t.character.wizardTitle}</strong>
+        <p class="text-xs" style="color:var(--soft)">{t.character.wizardHint}</p>
+        <CharacterPacks {t} {lang} {onToast} simple needBrain={!canThink} />
+
+      {:else if step === 5}
         <strong>{t.ui.firstProjectFolderOptional}</strong>
         <p class="text-xs" style="color:var(--soft)">
           {t.ui.theFolderOpensInReadOnly}
@@ -167,7 +176,7 @@
 
     <footer class="flex items-center justify-between px-5 py-3.5 border-t" style="border-color:var(--line)">
       <button type="button" class="btn-sec text-xs" disabled={step === 1 || busy} onclick={() => go(step - 1)}>{t.ui.back}</button>
-      {#if step < 4}
+      {#if step < 5}
         <button type="button" class="btn-main text-xs" disabled={busy} onclick={() => go(step + 1)}>{t.ui.next}</button>
       {:else}
         <button type="button" class="btn-main text-xs" disabled={busy} onclick={onDone}>{t.ui.openCouncilHall}</button>
