@@ -40,9 +40,13 @@ export interface DiscussionBoard {
   rounds_covered?: number;
 }
 
+export type RoomKind = "council" | "work" | "chat" | "assistant";
+
 export interface Room {
   id: string;
   title: string;
+  room_kind?: RoomKind;
+  busy?: boolean;
   project_dir: string;
   pinned_files: string[];
   discussion_mode: string;
@@ -146,9 +150,12 @@ export interface TaskCard {
   project_dir: string;
   file_path: string;
   title: string;
+  goal?: string;
   status: "draft" | "approved" | "running" | "reviewing" | "done" | "error";
   status_label: string;
   executor_seat_id: string;
+  reviewer_seat_id?: string;
+  review_mode?: "peer" | "self" | "none";
   launch_path: string;
   iteration: number;
   max_iterations: number;

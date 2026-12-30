@@ -1,7 +1,15 @@
 <script lang="ts">
+  import { FolderOpen, Globe, HelpCircle, Plus, RotateCcw, Trash2, X } from "@lucide/svelte";
   import { del, patch, post } from "../lib/api";
   import type { Dict } from "../lib/i18n";
   import type { DiscussionProfile, Room, Seat } from "../lib/types";
+
+  let showProfileHelp = $state(false);
+  const PROFILE_TIPS: Record<string, string> = {
+    economy: "Эконом: 1 участник пишет черновик, 2-й проверяет тезисы; остальные подключаются только при разногласии. Минимум токенов.",
+    balance: "Баланс (рекомендуется): независимые черновики в Раунде 1 → перекрёстная критика по сжатым позициям в Раунде 2 → вердикт с защитой рисков меньшинства.",
+    deep: "Глубокий: развёрнутые дебаты на 3–5 раундов с детальными аргументами и перекрёстной проверкой. Для сложных архитектурных решений.",
+  };
 
   interface Props {
     room: Room;
@@ -260,12 +268,30 @@
 
     <!-- Discussion Profile & Mode -->
     <div class="grid gap-2.5 pt-2 border-t text-xs" style="border-color:var(--line)">
-      <div class="font-semibold text-sm">{t.profile}</div>
+      <div class="flex items-center gap-1.5">
+        <span class="font-semibold text-sm">{t.profile}</span>
+        <button
+          type="button"
+          class="ghost p-0.5 rounded-full"
+          title="Справка по профилям обсуждения"
+          onclick={() => (showProfileHelp = !showProfileHelp)}
+        >
+          <HelpCircle size={15} />
+        </button>
+      </div>
+      {#if showProfileHelp}
+        <div class="p-2.5 rounded-xl border flex flex-col gap-1 text-xs" style="background:var(--card);border-color:var(--line);color:var(--soft)">
+          <div><strong style="color:var(--ink)">Эконом:</strong> 1 черновик + 1 проверка; остальные только при споре (минимум токенов).</div>
+          <div><strong style="color:var(--ink)">Баланс:</strong> независимый Раунд 1 → критика по сжатым позициям → вердикт.</div>
+          <div><strong style="color:var(--ink)">Глубокий:</strong> подробные многораундовые дебаты для критичных решений.</div>
+        </div>
+      {/if}
       <div class="grid grid-cols-3 gap-1.5">
         {#each [["economy", t.profileEconomy], ["balance", t.profileBalance], ["deep", t.profileDeep]] as [val, label]}
           <button
             type="button"
             class="py-1.5 px-2 rounded-xl border text-center"
+            title={PROFILE_TIPS[val]}
             style:background={room.discussion_profile === val ? "var(--main)" : "var(--field)"}
             style:color={room.discussion_profile === val ? "var(--on-main)" : "var(--ink)"}
             style="border-color:var(--line)"
@@ -277,7 +303,7 @@
       </div>
 
       <!-- Folder & 2-level access -->
-      <div class="font-semibold text-sm pt-1">Папка проекта и доступ</div>
+      <div class="font-semibold text-sm pt-1 flex items-center gap-1.5"><FolderOpen size={15} /> Папка проекта и доступ</div>
       <div class="flex items-center gap-1.5">
         <input
           class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border text-xs"
@@ -330,7 +356,7 @@
 
       <!-- Input mode & Web search -->
       <div class="flex items-center justify-between pt-1">
-        <span>🌐 Поиск в интернете</span>
+        <span class="flex items-center gap-1.5"><Globe size={14} /> Поиск в интернете</span>
         <input
           type="checkbox"
           checked={room.web_search_enabled}

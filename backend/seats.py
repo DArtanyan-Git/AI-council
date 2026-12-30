@@ -15,7 +15,9 @@ from typing import Any, Iterable
 from .providers import REGISTRY
 
 MIN_SEATS, MAX_SEATS, NAME_LIMIT = 2, 5, 18
-STANDARD_NAMES = ["Нокс", "Люмен", "Квант", "Эхо", "Призма", "Вектор", "Тензор", "Фотон", "Сигма", "Дельта"]
+STANDARD_NAMES_RU = ["Нокс", "Люмен", "Квант", "Эхо", "Призма", "Вектор", "Тензор", "Фотон", "Сигма", "Дельта"]
+STANDARD_NAMES_EN = ["Nox", "Lumen", "Quant", "Echo", "Prism", "Vector", "Tensor", "Photon", "Sigma", "Delta"]
+STANDARD_NAMES = STANDARD_NAMES_RU
 # The five bodies and colours of the approved hall design.
 AVATARS = ["ywon", "ignis", "sunny", "frost", "rose"]
 COLORS = ["#9a7be0", "#f0773f", "#f2b632", "#35b3a6", "#e86a9c"]
@@ -147,7 +149,7 @@ def _check_provider(conn: sqlite3.Connection, provider_id: str, others: list[dic
     return transport, app, row["default_model"]
 
 
-def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str = "") -> str:
+def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str = "", lang: str = "ru") -> str:
     seats = load(conn, room_id).get(room_id, [])
     if len(seats) >= MAX_SEATS:
         raise SeatError(f"За столом не больше {MAX_SEATS} участников.")
@@ -157,7 +159,8 @@ def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str
     _, app, model = _check_provider(conn, provider_id, seats)
     if not name:
         taken = {s["mention_handle"].casefold() for s in seats}
-        name = next(n for n in STANDARD_NAMES if handle_of(n).casefold() not in taken)
+        pool = STANDARD_NAMES_EN if str(lang).lower().startswith("en") else STANDARD_NAMES_RU
+        name = next((n for n in pool if handle_of(n).casefold() not in taken), f"Agent {len(seats) + 1}")
     name = clean_name(name, seats)
     seat_id = str(uuid.uuid4())
     conn.execute(

@@ -133,19 +133,37 @@ def init_db() -> None:
             )
 
 
-def _insert_room(conn: sqlite3.Connection, title: str, project_dir: str, discussion_mode: str) -> str:
-    """A room starts with three members, one on each CLI."""
+def _ui_lang(conn: sqlite3.Connection) -> str:
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = 'ui_prefs'").fetchone()
+        if row and row["value"]:
+            return str(json.loads(row["value"]).get("lang", "ru"))
+    except Exception:
+        pass
+    return "ru"
+
+
+def _insert_room(
+    conn: sqlite3.Connection,
+    title: str,
+    project_dir: str,
+    discussion_mode: str,
+    room_kind: str = "council",
+) -> str:
+    """A room starts with three members, one on each CLI (names follow UI language, starting with Ywon/Ювон)."""
     now = utc_now()
     room_id = uuid.uuid4().hex[:10]
+    kind = room_kind if room_kind in ("council", "work", "chat", "assistant") else "council"
+    lang = _ui_lang(conn)
     conn.execute(
         """
-        INSERT INTO rooms (id, title, project_dir, discussion_mode, access_mode, summary_agent, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'readonly', '', ?, ?)
+        INSERT INTO rooms (id, title, project_dir, discussion_mode, room_kind, access_mode, summary_agent, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'readonly', '', ?, ?)
         """,
-        (room_id, title, project_dir, discussion_mode, now, now),
+        (room_id, title, project_dir, discussion_mode, kind, now, now),
     )
     for app in seats.REGISTRY:
-        seats.add(conn, room_id, f"cli_{app}")
+        seats.add(conn, room_id, f"cli_{app}", lang=lang)
     return room_id
 
 
@@ -173,6 +191,7 @@ def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, A
     return {
         "id": row["id"],
         "title": row["title"],
+        "room_kind": str(row["room_kind"] or "council") if "room_kind" in keys else "council",
         "project_dir": row["project_dir"],
         "pinned_files": json.loads(row["pinned_files"] or "[]"),
         "discussion_mode": row["discussion_mode"],
@@ -270,13 +289,27 @@ def create_room(
     title: str = "Новая дискуссия",
     project_dir: str = "",
     discussion_mode: str = "sync_round",
+    room_kind: str = "council",
 ) -> dict[str, Any]:
     with get_conn() as conn:
-        room_id = _insert_room(conn, title.strip() or "Новая дискуссия", project_dir.strip(), discussion_mode)
+        room_id = _insert_room(conn, title.strip() or "Новая дискуссия", project_dir.strip(), discussion_mode, room_kind=room_kind)
     if project_dir.strip():
         add_recent_project(project_dir.strip())
-    set_active_room_id(room_id)
+    if room_kind != "assistant":
+        set_active_room_id(room_id)
     return get_room(room_id)  # type: ignore[return-value]
+
+
+def ensure_assistant_room() -> dict[str, Any]:
+    """Return (or create) the single persistent unified Assistant chat room (room_kind='assistant')."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM rooms WHERE room_kind = 'assistant' ORDER BY created_at ASC LIMIT 1").fetchone()
+        if row:
+            rid = row["id"]
+        else:
+            rid = _insert_room(conn, "Помощник Ювон", "", "live", room_kind="assistant")
+            conn.execute("UPDATE rooms SET input_mode = 'live' WHERE id = ?", (rid,))
+    return get_room(rid)  # type: ignore[return-value]
 
 
 def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
@@ -286,7 +319,7 @@ def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
     updates: list[str] = []
     params: list[Any] = []
     allowed_scalar = {
-        "title", "project_dir", "discussion_mode", "discussion_profile", "round_status",
+        "title", "room_kind", "project_dir", "discussion_mode", "discussion_profile", "round_status",
         "input_mode", "summary_digest", "access_mode",
     }
     allowed_int = {"current_round", "max_handoffs", "web_search_enabled", "yolo_mode", "round1_snapshot_id"}

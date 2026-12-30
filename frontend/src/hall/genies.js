@@ -131,8 +131,12 @@ function reach(arm, target, pole, k) {
   at(arm.lower, b); at(arm.hand, c); swing(arm.lower, c.sub(b), end.sub(b), k);
 }
 
-export function makeGenie(id) {
-  const look = LOOKS[id] || LOOKS.ywon, src = models[look.model], root = new THREE.Group(), color = new THREE.Color(look.glow), light = color.clone().lerp(new THREE.Color("#fff"), 0.3), own = [], mats = [], bone = {};
+export function makeGenie(id, customColor = "") {
+  const look = LOOKS[id] || LOOKS.ywon, src = models[look.model], root = new THREE.Group();
+  const baseHex = customColor || look.glow;
+  const color = new THREE.Color(baseHex), light = color.clone().lerp(new THREE.Color("#fff"), 0.3), own = [], mats = [], bone = {};
+  const hasCustomTint = !!customColor && customColor.toLowerCase() !== (look.glow || "").toLowerCase();
+  const tintMix = hasCustomTint ? new THREE.Color("#ffffff").lerp(color, 0.28) : new THREE.Color("#ffffff");
   const model = clone(src.scene); model.scale.setScalar(S); root.add(model);
   model.traverse((o) => { if (o.isBone) bone[o.name] = o; });
   const canvas = document.createElement("canvas"); canvas.width = canvas.height = FACE;
@@ -148,7 +152,7 @@ export function makeGenie(id) {
     if (look.recipe) own.push(...dress(m, look.recipe));
   }
   if (!visor) {
-    const i = meshes[0].skeleton.bones.indexOf(bone.head), geo = new THREE.BoxGeometry(0.04, 0.008, 0.014), mat = new THREE.MeshStandardMaterial({ color: "#120a06", emissive: "#ff7a2f" }); emblem = mat; own.push(geo, mat);
+    const i = meshes[0].skeleton.bones.indexOf(bone.head), geo = new THREE.BoxGeometry(0.04, 0.008, 0.014), mat = new THREE.MeshStandardMaterial({ color: "#120a06", emissive: baseHex }); emblem = mat; own.push(geo, mat);
     const base = meshes[0].skeleton.boneInverses[i].clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.915, 0.066)), grille = new THREE.Mesh(geo, mat); grille.matrixAutoUpdate = false; grille.matrix.copy(base); bone.head.add(grille); emblem.userData = { base, grille };
   }
   const brain = mind(light); brain.scale.setScalar(0.001); root.add(brain);
@@ -162,7 +166,7 @@ export function makeGenie(id) {
   const body = {
     genie: true, id, root, color, light, canvas, tex, brain, bone, faceMap: visor && atlas ? tint("#" + color.clone().lerp(new THREE.Color("#fff"), 0.12).getHexString()) : null,
     headAt: () => at(bone.head, V()).add(V(0, up * S, 0)),
-    power(p) { for (const m of mats) m.color.set("#fff").lerp(grey, 1 - p); if (emblem && visor) emblem.emissiveIntensity = 0.08 + 0.75 * p; },
+    power(p) { for (const m of mats) m.color.copy(tintMix).lerp(grey, 1 - p); if (emblem && visor) emblem.emissiveIntensity = 0.08 + 0.75 * p; },
     move({ x, st, state, T, t, dt, hands, listening }) {
       for (const k of touched) k.b.quaternion.copy(k.q);
       play(clipFor(st, state, T, listening)); mixer.update(dt); for (const k of touched) k.q.copy(k.b.quaternion);

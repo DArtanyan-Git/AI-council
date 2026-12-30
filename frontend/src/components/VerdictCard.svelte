@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Check, Copy, Flag, Play, Save } from "@lucide/svelte";
   import MarkdownView from "./MarkdownView.svelte";
   import type { Dict } from "../lib/i18n";
   import type { Seat } from "../lib/types";
@@ -61,7 +62,7 @@
 
     {#if minorityRisks.length}
       <div class="p-3 rounded-xl text-sm flex flex-col gap-1" style="background:color-mix(in srgb, var(--risk) 10%, var(--field));color:var(--risk-text)">
-        <strong>⚑ {t.minorityRisk}:</strong>
+        <strong class="inline-flex items-center gap-1.5"><Flag size={14} /> {t.minorityRisk}:</strong>
         {#each minorityRisks as risk}
           <div>• {risk}</div>
         {/each}
@@ -69,9 +70,12 @@
     {/if}
 
     <div class="flex flex-wrap gap-2 pt-1">
-      <button type="button" class="btn-main text-sm" onclick={onRunWork}>{t.runWork}</button>
-      <button type="button" class="btn-sec text-sm" onclick={copyVerdict}>{copied ? t.copied : t.copyAll}</button>
-      <button type="button" class="btn-sec text-sm" onclick={onSaveBrief}>{t.saveToFile}</button>
+      <button type="button" class="btn-main text-sm inline-flex items-center gap-1.5" onclick={onRunWork}><Play size={14} /> {t.runWork}</button>
+      <button type="button" class="btn-sec text-sm inline-flex items-center gap-1.5" onclick={copyVerdict}>
+        {#if copied}<Check size={14} />{:else}<Copy size={14} />{/if}
+        {copied ? t.copied : t.copyAll}
+      </button>
+      <button type="button" class="btn-sec text-sm inline-flex items-center gap-1.5" onclick={onSaveBrief}><Save size={14} /> {t.saveToFile}</button>
     </div>
   </div>
 </section>

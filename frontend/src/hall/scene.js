@@ -41,6 +41,14 @@ export function createHall(stage, onAnchor) {
   const table = new THREE.Group(), topMesh = new THREE.Mesh(loft(3), topMat), edgeMesh = new THREE.Mesh(new THREE.BufferGeometry(), edgeMat), dividers = new THREE.Mesh(new THREE.BufferGeometry(), lum("#fff", 0.22));
   topMesh.frustumCulled = false; topMesh.receiveShadow = edgeMesh.receiveShadow = true; table.position.copy(TABLE); table.add(topMesh, edgeMesh, dividers, bowl.group); scene.add(table);
   const blob = (parent, y) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), flat("#000", 0, { map: soft })); m.rotation.x = -Math.PI / 2; m.position.y = y; m.renderOrder = -2; parent.add(m); return m; };
+  // Grounded studio floor plane (no walls): adds spatial depth and catches soft ambient shadows under table & figures.
+  const floorMat = new THREE.MeshStandardMaterial({ color: "#15191d", roughness: 0.92, metalness: 0.02, transparent: true, opacity: 0.55, map: soft });
+  const floorDisc = new THREE.Mesh(new THREE.CircleGeometry(10.5, 64), floorMat);
+  floorDisc.rotation.x = -Math.PI / 2;
+  floorDisc.position.set(0, FLOOR - 0.02, TABLE.z - 0.4);
+  floorDisc.receiveShadow = true;
+  floorDisc.renderOrder = -4;
+  scene.add(floorDisc);
   const under = blob(scene, FLOOR);
   const oneS = spring({ unity: 0, sealed: 0 }, 30); let rim = []; // rim: outer edge of the stone, the inner one follows the bowl
   const fitTop = () => topMesh.geometry.userData.set((i, j) => { const [x, z] = bowl.column(i, GROOVE), o = rim[i], k = j / 2; return [x + (o[0] - x) * k, 0, z + (o[2] - z) * k]; });
@@ -61,7 +69,7 @@ export function createHall(stage, onAnchor) {
     for (const s of seats) { scene.remove(s.body.root); s.body.genie ? s.body.dispose() : dispose(s.body.root); for (const o of [s.card.mesh, s.inlay, s.blob]) { o.removeFromParent(); dispose(o); } }
     const n = list.length;
     seats = list.map((cfg, i) => {
-      const body = cfg.hero && castReady() ? makeGenie(cfg.hero) : makeBody(cfg.shape, cfg.color), mid = (i - (n - 1) / 2) * TAU / n, half = Math.PI / n;
+      const body = cfg.hero && castReady() ? makeGenie(cfg.hero, cfg.color) : makeBody(cfg.shape, cfg.color), mid = (i - (n - 1) / 2) * TAU / n, half = Math.PI / n;
       const s = { id: cfg.id, hero: cfg.hero, i, mid, half, u: n === 1 ? 0 : i / (n - 1) * 2 - 1, side: 1, body, sp: spring(REST, 60), blink: 2 + Math.random() * 3, glance: 0, gaze: null, st: { status: "idle", verdict: "", progress: 0 }, since: 0, t0: Math.random() * 9 };
       s.out = V(Math.sin(mid), 0, -Math.cos(mid)); s.home = V();
       s.part = spring({ len: 0, pull: 0, hole: 0 }, 40); s.colour = body.color.clone();
@@ -263,7 +271,7 @@ export function createHall(stage, onAnchor) {
   function setTheme(name) {
     dark = name === "dark"; tone = THEMES[name]; const css = getComputedStyle(document.documentElement), hex = (n) => css.getPropertyValue("--" + n).trim(), col = (n) => new THREE.Color(hex(n));
     ink = { main: col("main"), ok: col("ok"), risk: col("risk"), mark: col("risk-text"), card: hex("card"), ink: hex("ink") };
-    topMat.color.copy(col("stone")); edgeMat.color.copy(col("stone-edge")); bowl.setTheme(dark, { lens: col("lens"), groove: col("groove") }); topMat.roughness = dark ? 0.72 : 0.9; topMat.metalness = 0; topMat.envMapIntensity = dark ? 0.4 : 0.8; key.shadow.intensity = dark ? 0.9 : 0.55; edgeMat.metalness = dark ? 0.45 : 0; edgeMat.roughness = dark ? 0.38 : 0.7;
+    topMat.color.copy(col("stone")); edgeMat.color.copy(col("stone-edge")); floorMat.color.copy(dark ? col("air") : col("stone")); floorMat.opacity = dark ? 0.52 : 0.36; bowl.setTheme(dark, { lens: col("lens"), groove: col("groove") }); topMat.roughness = dark ? 0.72 : 0.9; topMat.metalness = 0; topMat.envMapIntensity = dark ? 0.4 : 0.8; key.shadow.intensity = dark ? 0.9 : 0.55; edgeMat.metalness = dark ? 0.45 : 0; edgeMat.roughness = dark ? 0.38 : 0.7;
     hemi.intensity = tone.hemi; key.intensity = tone.key; key.color.set(dark ? "#fff6ea" : "#ffffff"); rimL.intensity = tone.rim; rimR.intensity = tone.rim * 0.7; rimL.visible = rimR.visible = dark; scene.environmentIntensity = tone.env; dividers.material.color.copy(dark ? ink.main : col("ink")); dividers.material.opacity = dark ? 0.2 : 0.16;
     paintLum(scene); for (const s of seats) tuneMind(s.body); if (calm && state) frame(clock, 0);
   }

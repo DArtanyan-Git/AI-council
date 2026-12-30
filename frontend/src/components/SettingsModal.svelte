@@ -1,5 +1,29 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import {
+    AlertTriangle,
+    Bell,
+    Brain,
+    CheckCircle2,
+    ChevronDown,
+    Download,
+    FolderPlus,
+    HelpCircle,
+    KeyRound,
+    LogIn,
+    Mic,
+    MicOff,
+    Monitor,
+    Plug,
+    RefreshCw,
+    Shield,
+    Smartphone,
+    Stethoscope,
+    Trash2,
+    Volume2,
+    X,
+    XCircle,
+  } from "@lucide/svelte";
   import { del, get, patch, post, put } from "../lib/api";
   import MarkdownView from "./MarkdownView.svelte";
   import type { Dict } from "../lib/i18n";
@@ -111,8 +135,19 @@
   let idleMinutes = $state(60);
   let remoteBusy = $state(false);
 
-  // Security permissions
+  // Security permissions & Assistant PC control permissions
   let perms = $state<any[]>([]);
+  let assistantPerms = $state<any>({
+    open_links_apps: true,
+    read_screen: false,
+    input_control: false,
+    app_control: true,
+    target_mode: "ai_council",
+  });
+
+  // Voice dictation inside Settings inputs (Memory & Reminders)
+  let activeMicField = $state<"pref" | "rem" | null>(null);
+  let fieldSpeechRec: any = null;
 
   // Doctor
   let diag = $state<any>(null);
@@ -418,8 +453,110 @@
     onToast("Таймер пробуждения ПК сохранён");
   }
 
+  async function signInMcp(it: any) {
+    mcpBusy = `Открываем окно входа для ${it.name}…`;
+    try {
+      const res = await post(`/api/integrations/${it.id}/sign-in`);
+      integrations = res.integrations || integrations;
+      onToast(res.message || `Вход для ${it.name} выполнен`);
+    } catch (err: any) {
+      onToast(err?.message || `Не удалось выполнить вход для ${it.name}`);
+    } finally {
+      mcpBusy = "";
+    }
+  }
+
+  async function refreshMcp(it: any) {
+    mcpBusy = `Проверяем инструменты ${it.name}…`;
+    try {
+      const res = await post(`/api/integrations/${it.id}/refresh`);
+      integrations = res.integrations || integrations;
+      onToast(`Список инструментов ${it.name} обновлён`);
+    } catch (err: any) {
+      onToast(err?.message || `Ошибка обновления ${it.name}`);
+    } finally {
+      mcpBusy = "";
+    }
+  }
+
+  function dictateIntoField(target: "pref" | "rem") {
+    if (activeMicField === target) {
+      fieldSpeechRec?.stop();
+      activeMicField = null;
+      return;
+    }
+    if (fieldSpeechRec) {
+      try { fieldSpeechRec.stop(); } catch { /* ignore */ }
+    }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      onToast("Голосовой ввод в этом окне использует микрофон браузера. Настройте микрофон в Chrome/Edge.");
+      return;
+    }
+    fieldSpeechRec = new SR();
+    fieldSpeechRec.lang = lang === "ru" ? "ru-RU" : "en-US";
+    fieldSpeechRec.interimResults = false;
+    fieldSpeechRec.onresult = (ev: any) => {
+      const raw = ev.results?.[0]?.[0]?.transcript || "";
+      if (!raw) return;
+      if (target === "pref") {
+        prefVal = prefVal ? `${prefVal} ${raw}` : raw;
+        if (!prefKey.trim()) prefKey = "Предпочтение";
+      } else {
+        remTitle = remTitle ? `${remTitle} ${raw}` : raw;
+      }
+    };
+    fieldSpeechRec.onend = () => (activeMicField = null);
+    fieldSpeechRec.onerror = () => {
+      activeMicField = null;
+      onToast("Не удалось получить доступ к микрофону");
+    };
+    activeMicField = target;
+    fieldSpeechRec.start();
+  }
+
   async function loadPerms() {
-    perms = (await get("/api/permissions")).permissions || [];
+    const [pRes, aRes] = await Promise.all([
+      get("/api/permissions"),
+      get("/api/assistant/permissions").catch(() => ({ permissions: assistantPerms })),
+    ]);
+    perms = pRes.permissions || [];
+    if (aRes?.permissions) assistantPerms = aRes.permissions;
+  }
+
+  async function addFolderPermission() {
+    try {
+      const pick = await post("/api/project/pick-folder", {});
+      if (!pick?.path) return;
+      const res = await post("/api/permissions", { path: pick.path, trust_level: 1 });
+      perms = res.permissions || [];
+      await onRefreshApp();
+      onToast("Папка добавлена (только чтение)");
+    } catch (err: any) {
+      onToast(err?.message || "Не удалось добавить папку");
+    }
+  }
+
+  async function changeFolderLevel(path: string, trust_level: number) {
+    try {
+      const res = await post("/api/permissions", { path, trust_level });
+      perms = res.permissions || [];
+      await onRefreshApp();
+      onToast(trust_level === 2 ? "Уровень изменён: чтение и изменение" : "Уровень изменён: только чтение");
+    } catch (err: any) {
+      onToast(err?.message || "Не удалось обновить права папки");
+    }
+  }
+
+  async function saveAssistantPerms(partial: Record<string, unknown>) {
+    try {
+      const next = { ...assistantPerms, ...partial };
+      const res = await put("/api/assistant/permissions", next);
+      assistantPerms = res.permissions || next;
+      onToast("Разрешения помощника обновлены");
+    } catch (err: any) {
+      onToast(err?.message || "Ошибка сохранения разрешений");
+    }
   }
 
   async function loadDoctor() {
@@ -474,6 +611,7 @@
 
   onDestroy(() => {
     if (voicePollTimer) clearInterval(voicePollTimer);
+    try { fieldSpeechRec?.stop(); } catch { /* ignore */ }
   });
 
   $effect(() => {
@@ -483,9 +621,9 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
+<div class="backdrop modal-top" onclick={(e) => e.target === e.currentTarget && onClose()}>
   <div class="modal-card">
-    <header class="flex items-center justify-between px-5 py-3.5 border-b" style="border-color:var(--line)">
+    <header class="flex items-center justify-between px-5 py-3.5 border-b shrink-0" style="border-color:var(--line)">
       <div class="flex items-center gap-3 flex-wrap">
         <h2 style="font:var(--h2)">{t.settings}</h2>
         <div class="flex gap-1 text-xs">
@@ -498,21 +636,33 @@
           <button type="button" class="btn-sec text-xs" onclick={() => { onClose(); onOpenWizard(); }}>{t.runWizard}</button>
         </div>
       </div>
-      <button type="button" class="ghost text-sm" onclick={onClose}>{t.close}</button>
+      <button type="button" class="ghost text-sm inline-flex items-center gap-1" onclick={onClose}>
+        <X size={15} /> {t.close}
+      </button>
     </header>
 
-    <div class="flex gap-1 px-4 py-2 border-b overflow-x-auto text-xs" style="border-color:var(--line)">
-      {#each [["connections", "Подключения"], ["memory", "Память и напоминания"], ["voice", "Голос"], ["remote", "Телефон и Telegram"], ["security", "Безопасность"], ["doctor", "Доктор"], ["help", "Помощь"]] as [id, label]}
-        <button
-          type="button"
-          class="px-3 py-1.5 rounded-xl whitespace-nowrap"
-          style:background={tab === id ? "var(--main)" : "transparent"}
-          style:color={tab === id ? "var(--on-main)" : "var(--soft)"}
-          onclick={() => (tab = id as Tab)}
-        >
-          {label}
-        </button>
-      {/each}
+    <div class="settings-tabs">
+      <button type="button" class="settings-tab-btn" class:active={tab === "connections"} onclick={() => (tab = "connections")}>
+        <Plug size={14} /> Подключения
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "memory"} onclick={() => (tab = "memory")}>
+        <Brain size={14} /> Память и напоминания
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "voice"} onclick={() => (tab = "voice")}>
+        <Mic size={14} /> Голос
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "remote"} onclick={() => (tab = "remote")}>
+        <Smartphone size={14} /> Телефон и Telegram
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "security"} onclick={() => (tab = "security")}>
+        <Shield size={14} /> Безопасность
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "doctor"} onclick={() => (tab = "doctor")}>
+        <Stethoscope size={14} /> Доктор
+      </button>
+      <button type="button" class="settings-tab-btn" class:active={tab === "help"} onclick={() => (tab = "help")}>
+        <HelpCircle size={14} /> Помощь
+      </button>
     </div>
 
     <div class="flex-1 overflow-y-auto p-5 flex flex-col gap-5">
@@ -538,9 +688,9 @@
                   {#if !c.cli_available}
                     <div style="color:var(--soft)">Не установлен на ПК</div>
                   {:else if c.cli_authenticated}
-                    <div style="color:var(--ok)">✅ Готов к работе (вход выполнен)</div>
+                    <div class="inline-flex items-center gap-1" style="color:var(--ok)"><CheckCircle2 size={13} /> Готов к работе (вход выполнен)</div>
                   {:else}
-                    <div style="color:var(--risk-text)">🔑 Установлен, нужен вход</div>
+                    <div class="inline-flex items-center gap-1" style="color:var(--risk-text)"><KeyRound size={13} /> Установлен, нужен вход</div>
                   {/if}
                 </div>
                 {#if c.cli_available}
@@ -661,38 +811,57 @@
             </div>
           {/if}
 
-          <div class="grid md:grid-cols-[140px_90px_1fr_1fr_auto] gap-1.5 text-xs">
-            <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={mcpName} placeholder="Свой сервис" />
-            <select class="px-2 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={mcpTransport}>
-              <option value="stdio">stdio</option>
-              <option value="http">http</option>
-              <option value="sse">sse</option>
-            </select>
-            <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={mcpTarget} placeholder="Команда или https://…" />
-            <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={mcpArgs} placeholder="Аргументы через пробел" />
-            <button
-              type="button"
-              class="btn-sec text-xs"
-              disabled={!!mcpBusy}
-              onclick={() => addMcpPreset(mcpName, mcpTransport, mcpTarget, mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [])}
-            >
-              Добавить
-            </button>
-          </div>
+          <details class="rounded-xl border p-2.5 text-xs" style="background:var(--field);border-color:var(--line)">
+            <summary class="cursor-pointer font-medium inline-flex items-center gap-1.5" style="color:var(--soft)">
+              <ChevronDown size={13} /> Для продвинутых: добавить свой MCP-сервер вручную
+            </summary>
+            <div class="grid md:grid-cols-[140px_90px_1fr_1fr_auto] gap-1.5 pt-2.5">
+              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpName} placeholder="Название" />
+              <select class="px-2 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpTransport}>
+                <option value="stdio">stdio</option>
+                <option value="http">http</option>
+                <option value="sse">sse</option>
+              </select>
+              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpTarget} placeholder="Команда (npx) или https://…" />
+              <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--bg);border-color:var(--line)" bind:value={mcpArgs} placeholder="Аргументы через пробел" />
+              <button
+                type="button"
+                class="btn-sec text-xs"
+                disabled={!!mcpBusy}
+                onclick={() => addMcpPreset(mcpName, mcpTransport, mcpTarget, mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [])}
+              >
+                Добавить
+              </button>
+            </div>
+            <p class="mt-1.5 text-[11px]" style="color:var(--soft)">
+              Совет: если не знаете команду — просто попросите помощника Ювона в чате подключить нужный MCP-сервер, он подскажет параметры.
+            </p>
+          </details>
 
           <div class="grid gap-2">
             {#each integrations as it (it.id)}
-              <div class="flex items-center justify-between gap-2 p-3 rounded-xl border text-xs" style="background:var(--card);border-color:var(--line)">
-                <div class="min-w-0">
+              {@const needsAuth = /вход|auth|401|token|oauth|sign/i.test(String(it.error || "")) || (it.transport !== "stdio" && !it.tools?.length)}
+              <div class="flex items-center justify-between gap-2 p-3 rounded-xl border text-xs flex-wrap" style="background:var(--card);border-color:var(--line)">
+                <div class="min-w-0 flex-1">
                   <strong>{it.name}</strong> ({it.transport}) ·
                   {#if it.tools?.length}
                     <span style="color:var(--ok)">инструментов: {it.tools.length}</span>
+                  {:else if it.error}
+                    <span style="color:var(--risk-text)">требуется действие</span>
                   {:else}
                     <span style="color:var(--soft)">проверка инструментов…</span>
                   {/if}
                   {#if it.error}<div style="color:var(--risk-text)">{it.error}</div>{/if}
                 </div>
-                <div class="flex items-center gap-1.5 shrink-0">
+                <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  {#if needsAuth && it.transport !== "stdio"}
+                    <button type="button" class="btn-main text-xs inline-flex items-center gap-1" disabled={!!mcpBusy} onclick={() => signInMcp(it)}>
+                      <LogIn size={13} /> Войти
+                    </button>
+                  {/if}
+                  <button type="button" class="btn-sec text-xs inline-flex items-center gap-1" disabled={!!mcpBusy} onclick={() => refreshMcp(it)} title="Перепроверить инструменты">
+                    <RefreshCw size={12} />
+                  </button>
                   <select
                     class="px-2 py-1 rounded-lg border"
                     style="background:var(--field);border-color:var(--line)"
@@ -702,7 +871,9 @@
                     <option value="read">Читать</option>
                     <option value="send">Читать и отправлять</option>
                   </select>
-                  <button type="button" class="btn-risk text-xs" onclick={async () => { integrations = (await del(`/api/integrations/${it.id}`)).integrations; }}>Удалить</button>
+                  <button type="button" class="btn-risk text-xs inline-flex items-center gap-1" onclick={async () => { integrations = (await del(`/api/integrations/${it.id}`)).integrations; }}>
+                    <Trash2 size={12} /> Удалить
+                  </button>
                 </div>
               </div>
             {/each}
@@ -717,9 +888,19 @@
               Ваши постоянные предпочтения (стек, стиль кода, правила общения). Вы можете добавлять их здесь или просто написать в чате или помощнику: <em>«Запомни, что я пишу на FastAPI»</em> — они сохранятся автоматически.
             </p>
           </div>
-          <div class="grid md:grid-cols-[180px_1fr_auto] gap-2 text-xs">
+          <div class="grid md:grid-cols-[170px_1fr_auto_auto] gap-2 text-xs items-center">
             <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={prefKey} placeholder="Тема (например: Стек)" />
             <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={prefVal} placeholder="Python 3.12 + FastAPI + Svelte 5" />
+            <button
+              type="button"
+              class="btn-sec px-2.5 py-2 inline-flex items-center justify-center"
+              style:background={activeMicField === "pref" ? "var(--main)" : undefined}
+              style:color={activeMicField === "pref" ? "var(--on-main)" : undefined}
+              title="Надиктовать правило голосом"
+              onclick={() => dictateIntoField("pref")}
+            >
+              {#if activeMicField === "pref"}<MicOff size={15} />{:else}<Mic size={15} />{/if}
+            </button>
             <button type="button" class="btn-main text-xs" onclick={addPref}>Запомнить</button>
           </div>
           <div class="grid gap-1.5">
@@ -741,8 +922,18 @@
               Создавайте напоминания вручную или упоминайте их в чате/помощнику (например: <em>«Напомни через неделю к зубному»</em> или <em>«Напомни завтра в 10:00 позвонить»</em>). В нужное время появится уведомление в приложении и в Telegram.
             </p>
           </div>
-          <div class="grid md:grid-cols-[1fr_200px_auto] gap-2 text-xs">
+          <div class="grid md:grid-cols-[1fr_auto_190px_auto] gap-2 text-xs items-center">
             <input class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={remTitle} placeholder="О чём напомнить?" />
+            <button
+              type="button"
+              class="btn-sec px-2.5 py-2 inline-flex items-center justify-center"
+              style:background={activeMicField === "rem" ? "var(--main)" : undefined}
+              style:color={activeMicField === "rem" ? "var(--on-main)" : undefined}
+              title="Надиктовать напоминание голосом"
+              onclick={() => dictateIntoField("rem")}
+            >
+              {#if activeMicField === "rem"}<MicOff size={15} />{:else}<Mic size={15} />{/if}
+            </button>
             <input type="datetime-local" class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={remWhen} />
             <button type="button" class="btn-main text-xs" onclick={addReminder}>Добавить</button>
           </div>
@@ -862,11 +1053,11 @@
             </div>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={voice.polish_enabled} onchange={(e) => updateVoice({ polish_enabled: (e.target as HTMLInputElement).checked })} />
-              <span>✨ Автоматически «причёсывать» диктовку (расставлять пунктуацию и поправлять термины)</span>
+              <span>Автоматически исправлять пунктуацию и технические термины после диктовки</span>
             </label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={voice.tts_enabled} onchange={(e) => updateVoice({ tts_enabled: (e.target as HTMLInputElement).checked })} />
-              <span>🔊 Озвучивать ответы в чате один на один с помощником</span>
+              <span class="inline-flex items-center gap-1.5"><Volume2 size={14} /> Озвучивать ответы помощника Ювона (с расстановкой ударений и чтением чисел по-русски)</span>
             </label>
           </section>
         {/if}
@@ -1043,27 +1234,89 @@
       {:else if tab === "security"}
         <section class="flex flex-col gap-3 text-xs">
           <div class="flex items-center justify-between flex-wrap gap-2">
-            <h3 class="font-semibold text-sm">Доступы к папкам</h3>
-            <button type="button" class="btn-risk text-xs" onclick={async () => { perms = (await post("/api/permissions/revoke-all")).permissions; await onRefreshApp(); onToast("Все права отозваны"); }}>
-              Отозвать всё в 1 клик
-            </button>
+            <div>
+              <h3 class="font-semibold text-sm">Доступы к папкам проектов</h3>
+              <p style="color:var(--soft)">Добавляйте папки заранее и гибко переключайте между «Только чтение» и «Чтение и изменение».</p>
+            </div>
+            <div class="flex gap-2">
+              <button type="button" class="btn-main text-xs inline-flex items-center gap-1.5" onclick={addFolderPermission}>
+                <FolderPlus size={14} /> Добавить папку
+              </button>
+              {#if perms.length}
+                <button type="button" class="btn-risk text-xs" onclick={async () => { perms = (await post("/api/permissions/revoke-all")).permissions; await onRefreshApp(); onToast("Все права отозваны"); }}>
+                  Отозвать всё
+                </button>
+              {/if}
+            </div>
           </div>
-          {#each perms as p}
-            <div class="flex items-center justify-between gap-2 p-3 rounded-xl border" style="background:var(--card);border-color:var(--line)">
-              <div class="min-w-0">
+          {#each perms as p (p.path)}
+            <div class="flex items-center justify-between gap-2 p-3 rounded-xl border flex-wrap" style="background:var(--card);border-color:var(--line)">
+              <div class="min-w-0 flex-1">
                 <div class="font-semibold truncate">{p.path}</div>
-                <div style="color:var(--soft)">{p.trust_level === 2 ? "Чтение и изменение" : "Только чтение"}</div>
                 {#each p.warnings || [] as w}
-                  <div style="color:var(--risk-text)">⚠ {w}</div>
+                  <div class="inline-flex items-center gap-1" style="color:var(--risk-text)"><AlertTriangle size={12} /> {w}</div>
                 {/each}
               </div>
-              <button type="button" class="btn-risk text-xs shrink-0" onclick={async () => { perms = (await post("/api/permissions/revoke", { path: p.path })).permissions; await onRefreshApp(); }}>
-                Отозвать
-              </button>
+              <div class="flex items-center gap-2 shrink-0">
+                <select
+                  class="px-2 py-1 rounded-lg border text-xs"
+                  style="background:var(--field);border-color:var(--line)"
+                  value={String(p.trust_level)}
+                  onchange={(e) => changeFolderLevel(p.path, Number((e.target as HTMLSelectElement).value))}
+                >
+                  <option value="1">Только чтение</option>
+                  <option value="2">Чтение и изменение</option>
+                </select>
+                <button type="button" class="btn-risk text-xs shrink-0" onclick={async () => { perms = (await post("/api/permissions/revoke", { path: p.path })).permissions; await onRefreshApp(); }}>
+                  Отозвать
+                </button>
+              </div>
             </div>
           {:else}
-            <p style="color:var(--soft)">Нет активных выданных прав на папки.</p>
+            <p style="color:var(--soft)">Нет активных выданных прав на папки. Нажмите «Добавить папку», чтобы разрешить доступ.</p>
           {/each}
+        </section>
+
+        <section class="flex flex-col gap-3 pt-4 border-t text-xs" style="border-color:var(--line)">
+          <div>
+            <h3 class="font-semibold text-sm inline-flex items-center gap-1.5"><Monitor size={15} /> Разрешения экранного помощника (Ювон)</h3>
+            <p style="color:var(--soft)">
+              Управляйте тем, что встроенный помощник может делать на вашем компьютере. Вы можете включить или выключить любое право в 1 клик.
+            </p>
+          </div>
+          <div class="grid gap-2 p-3.5 rounded-xl border" style="background:var(--card);border-color:var(--line)">
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={assistantPerms.open_links_apps} onchange={(e) => saveAssistantPerms({ open_links_apps: (e.target as HTMLInputElement).checked })} />
+              <span><strong>Открывать сайты и программы</strong> (YouTube, браузер, Telegram, VS Code, локальные приложения)</span>
+            </label>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={assistantPerms.read_screen} onchange={(e) => saveAssistantPerms({ read_screen: (e.target as HTMLInputElement).checked })} />
+              <span><strong>Читать экран и список окон</strong> (делать скриншот экрана по вашей просьбе, подсказывать в приложениях)</span>
+            </label>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={assistantPerms.input_control} onchange={(e) => saveAssistantPerms({ input_control: (e.target as HTMLInputElement).checked })} />
+              <span><strong>Громкость, медиа и ввод</strong> (громче/тише, выключить звук, пауза/воспроизведение)</span>
+            </label>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={assistantPerms.app_control} onchange={(e) => saveAssistantPerms({ app_control: (e.target as HTMLInputElement).checked })} />
+              <span><strong>Управлять AI Council</strong> (создавать советы, отправлять вопросы в нужный совет, открывать настройки)</span>
+            </label>
+
+            <div class="flex items-center gap-2 pt-2 mt-1 border-t flex-wrap" style="border-color:var(--line)">
+              <span class="font-semibold">Режим надстройки помощника:</span>
+              <select
+                class="px-2.5 py-1.5 rounded-xl border text-xs"
+                style="background:var(--field);border-color:var(--line)"
+                value={assistantPerms.target_mode || "ai_council"}
+                onchange={(e) => saveAssistantPerms({ target_mode: (e.target as HTMLSelectElement).value })}
+              >
+                <option value="ai_council">AI Council (полное управление программой + ПК)</option>
+                <option value="antigravity">Надстройка над Antigravity</option>
+                <option value="codex">Надстройка над Codex</option>
+                <option value="claude">Надстройка над Claude Code</option>
+              </select>
+            </div>
+          </div>
         </section>
 
       {:else if tab === "doctor"}
@@ -1080,8 +1333,15 @@
               {#each diag.checks as c}
                 <div class="flex items-center justify-between gap-2 p-3 rounded-xl border" style="background:var(--card);border-color:var(--line)">
                   <div>
-                    <div class="font-semibold">
-                      {c.status === "ok" ? "✅" : c.status === "warn" ? "⚠️" : "❌"} {c.title}
+                    <div class="font-semibold inline-flex items-center gap-1.5">
+                      {#if c.status === "ok"}
+                        <CheckCircle2 size={14} style="color:var(--ok)" />
+                      {:else if c.status === "warn"}
+                        <AlertTriangle size={14} style="color:var(--risk-text)" />
+                      {:else}
+                        <XCircle size={14} style="color:var(--risk-text)" />
+                      {/if}
+                      {c.title}
                     </div>
                     <div style="color:var(--soft)">{c.detail}</div>
                   </div>

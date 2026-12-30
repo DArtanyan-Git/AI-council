@@ -332,8 +332,30 @@ CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, remind_at);
 """)
 
 
+def _migration_9(conn: sqlite3.Connection) -> None:
+    """Room kinds (council/work/chat/assistant), flexible task editing/reviewers, and persistent rolling assistant state."""
+    _add_columns(conn, "rooms", {
+        "room_kind": "TEXT NOT NULL DEFAULT 'council'",
+    })
+    _add_columns(conn, "tasks", {
+        "reviewer_seat_id": "TEXT NOT NULL DEFAULT ''",
+        "review_mode": "TEXT NOT NULL DEFAULT 'peer'",
+        "goal": "TEXT NOT NULL DEFAULT ''",
+        "content_md": "TEXT NOT NULL DEFAULT ''",
+    })
+    _exec_script(conn, """
+CREATE TABLE IF NOT EXISTS assistant_memory (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    rolling_summary TEXT NOT NULL DEFAULT '',
+    summarized_up_to_id INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+""")
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
-    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5, 6: _migration_6, 7: _migration_7, 8: _migration_8,
+    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5,
+    6: _migration_6, 7: _migration_7, 8: _migration_8, 9: _migration_9,
 }
 LATEST = max(MIGRATIONS)
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { CheckCircle2, Circle } from "@lucide/svelte";
   import { get, patch, post } from "../lib/api";
   import type { Dict } from "../lib/i18n";
   import type { Lang, Room, Theme } from "../lib/types";
@@ -104,7 +105,10 @@
         <div class="grid gap-2 text-xs">
           {#each (Object.values(status?.cli || {}) as any[]) as c}
             <div class="flex items-center justify-between p-3 rounded-xl border" style="background:var(--card);border-color:var(--line)">
-              <span>{c.cli_available ? "✅" : "○"} <strong>{c.name}</strong> — {c.cli_available ? "установлен" : "не найден"}</span>
+              <span class="inline-flex items-center gap-2">
+                {#if c.cli_available}<CheckCircle2 size={14} style="color:var(--ok)" />{:else}<Circle size={14} style="color:var(--soft)" />{/if}
+                <strong>{c.name}</strong> — {c.cli_available ? "установлен" : "не найден"}
+              </span>
               {#if c.cli_available}
                 <button type="button" class="btn-sec text-xs" onclick={() => post(`/api/agents/${c.id}/login`)}>Войти</button>
               {/if}
@@ -112,7 +116,7 @@
           {/each}
           {#each Object.entries(localFound) as [app, count]}
             <div class="flex items-center justify-between p-3 rounded-xl border" style="background:var(--card);border-color:var(--line)">
-              <span>✅ Найден локальный <strong>{app}</strong> ({count} моделей)</span>
+              <span class="inline-flex items-center gap-2"><CheckCircle2 size={14} style="color:var(--ok)" /> Найден локальный <strong>{app}</strong> ({count} моделей)</span>
               <button type="button" class="btn-main text-xs" onclick={async () => { await post("/api/connections", { app }); await scanPc(); onToast(`${app} подключён`); }}>Подключить</button>
             </div>
           {/each}

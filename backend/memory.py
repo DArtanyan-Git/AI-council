@@ -514,16 +514,31 @@ def auto_capture_from_message(text: str, source: str = "chat") -> dict[str, Any]
         except ValueError:
             pass
 
-    # 2. Reminder request or casual dated commitment: "напомни ..." or "через неделю к зубному"
-    has_remind_word = bool(re.search(r"\b(?:напомни|напомнить|напоминание|remind\s+me)\b", raw, re.I))
-    when_iso, _ = _parse_relative_time_ru(raw)
-    if when_iso and (has_remind_word or re.search(r"\b(?:к\s+зубному|к\s+врачу|встреч|созвон|позвонить|оплатить|сдать|купить|день\s+рождения)\b", raw, re.I)):
-        title = re.sub(r"^\s*(?:пожалуйста,?\s*)?(?:напомни(?:те)?(?:\s+мне)?|remind\s+me(?:\s+to)?)\s*", "", raw, flags=re.I).strip()
-        title = title[:180] or raw[:180]
+    # 2. Natural Russian/English commitment & reminder capture (ported from Ywon's commitment-detect)
+    from .assistant_core.commitments import detect_commitment
+
+    detected = detect_commitment(raw)
+    if detected:
         try:
-            rem = create_reminder(title=title, remind_at=when_iso, note=raw[:300], source=source)
+            rem = create_reminder(
+                title=detected["title"],
+                remind_at=detected["remind_at"],
+                note=detected["note"],
+                source=source,
+            )
             captured["reminders"].append(rem)
         except ValueError:
             pass
+    else:
+        has_remind_word = bool(re.search(r"\b(?:напомни|напомнить|напоминание|remind\s+me)\b", raw, re.I))
+        when_iso, _ = _parse_relative_time_ru(raw)
+        if when_iso and has_remind_word:
+            title = re.sub(r"^\s*(?:пожалуйста,?\s*)?(?:напомни(?:те)?(?:\s+мне)?|remind\s+me(?:\s+to)?)\s*", "", raw, flags=re.I).strip()
+            title = title[:180] or raw[:180]
+            try:
+                rem = create_reminder(title=title, remind_at=when_iso, note=raw[:300], source=source)
+                captured["reminders"].append(rem)
+            except ValueError:
+                pass
 
     return captured

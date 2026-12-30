@@ -7,6 +7,7 @@ import base64
 import json
 import re
 import subprocess
+import sys
 import uuid
 import webbrowser
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agents, config, connections, doctor, mcp_installer, memory, project_context, remote, seats, storage, tasks, voice, web_tools
+from . import agents, assistant_core, config, connections, doctor, mcp_installer, memory, project_context, remote, seats, storage, tasks, voice, web_tools
 from .config import DEFAULT_PORT
 from .integrations import importer, store as integrations
 from .integrations.hub import SignInNeeded
@@ -196,6 +197,7 @@ class CreateRoomReq(BaseModel):
     title: str = "Новая дискуссия"
     project_dir: str = ""
     discussion_mode: str = "sync_round"
+    room_kind: Literal["council", "work", "chat", "assistant"] = "council"
 
 
 class UpdateRoomReq(BaseModel):
@@ -630,9 +632,14 @@ def _room_attachments(room_id: str, items: list[dict[str, str]]) -> list[dict[st
 
 @app.get("/api/rooms")
 async def api_list_rooms() -> dict[str, Any]:
+    asst = storage.ensure_assistant_room()
+    all_rooms = storage.list_rooms()
+    for r in all_rooms:
+        r["busy"] = orchestrator.is_room_busy(r["id"])
     return {
-        "rooms": storage.list_rooms(),
+        "rooms": all_rooms,
         "active_room_id": storage.get_active_room_id(),
+        "assistant_room_id": asst["id"],
         "recent_projects": storage.get_recent_projects(),
     }
 
@@ -643,7 +650,11 @@ async def api_create_room(req: CreateRoomReq) -> dict[str, Any]:
         title=req.title,
         project_dir=req.project_dir,
         discussion_mode=req.discussion_mode,
+        room_kind=req.room_kind,
     )
+    if req.room_kind in ("chat", "assistant", "work"):
+        storage.update_room(room["id"], input_mode="live")
+        room = storage.get_room(room["id"]) or room
     await ws_manager.broadcast({"type": "rooms_updated"})
     return {"room": room}
 
@@ -1224,6 +1235,9 @@ class CreateTaskReq(BaseModel):
     acceptance_criteria: list[str] = []
     minority_risks: list[str] | None = None
     executor_seat_id: str = ""
+    reviewer_seat_id: str = ""
+    review_mode: Literal["peer", "self", "none"] = "peer"
+    source_room_id: str = ""
     launch_path: Literal["internal", "external"] = "internal"
     max_iterations: int = 3
     budget_limit_usd: float | None = None
@@ -1234,7 +1248,16 @@ class ApproveTaskReq(BaseModel):
 
 
 class UpdateTaskReq(BaseModel):
+    title: str | None = None
+    goal: str | None = None
+    content: str | None = None
     status: str | None = None
+    executor_seat_id: str | None = None
+    reviewer_seat_id: str | None = None
+    review_mode: Literal["peer", "self", "none"] | None = None
+    max_iterations: int | None = None
+    budget_limit_usd: float | None = None
+    clear_budget_limit: bool = False
     log_entry: str = ""
     error: str | None = None
 
@@ -1255,6 +1278,9 @@ async def api_create_task(room_id: str, req: CreateTaskReq) -> dict[str, Any]:
         acceptance_criteria=req.acceptance_criteria,
         minority_risks=req.minority_risks,
         executor_seat_id=req.executor_seat_id,
+        reviewer_seat_id=req.reviewer_seat_id,
+        review_mode=req.review_mode,
+        source_room_id=req.source_room_id,
         launch_path=req.launch_path,
         max_iterations=req.max_iterations,
         budget_limit_usd=req.budget_limit_usd,
@@ -1293,9 +1319,65 @@ async def api_run_task(task_id: str) -> dict[str, Any]:
 
 @app.patch("/api/tasks/{task_id}")
 async def api_update_task(task_id: str, req: UpdateTaskReq) -> dict[str, Any]:
-    item = tasks.update_task(task_id, status=req.status, error=req.error, log_entry=req.log_entry)
+    item = tasks.update_task(
+        task_id,
+        title=req.title,
+        goal=req.goal,
+        content=req.content,
+        status=req.status,
+        executor_seat_id=req.executor_seat_id,
+        reviewer_seat_id=req.reviewer_seat_id,
+        review_mode=req.review_mode,
+        max_iterations=req.max_iterations,
+        budget_limit_usd=req.budget_limit_usd,
+        clear_budget_limit=req.clear_budget_limit,
+        error=req.error,
+        log_entry=req.log_entry,
+    )
     await ws_manager.broadcast({"type": "task_updated", "room_id": item["room_id"], "task": item})
     return {"task": item}
+
+
+class TerminalExecReq(BaseModel):
+    command: str
+
+
+@app.post("/api/rooms/{room_id}/terminal/exec", dependencies=[Depends(_only_local_pc)])
+async def api_terminal_exec(room_id: str, req: TerminalExecReq) -> dict[str, Any]:
+    """Run an interactive shell command in the room's project folder for Work Mode Terminal."""
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    cmd = (req.command or "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Пустая команда")
+    cwd = room.get("project_dir") or str(Path.home())
+    if not Path(cwd).is_dir():
+        cwd = str(Path.home())
+
+    def _run() -> dict[str, Any]:
+        shell_cmd = ["powershell.exe", "-NoProfile", "-Command", cmd] if sys.platform == "win32" else ["/bin/sh", "-lc", cmd]
+        proc = subprocess.run(
+            shell_cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout[:30000],
+            "stderr": proc.stderr[:15000],
+            "cwd": cwd,
+        }
+
+    try:
+        return await asyncio.to_thread(_run)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "returncode": -1, "stdout": "", "stderr": "Команда превысила лимит 60 секунд.", "cwd": cwd}
 
 
 # ---------- The member that writes: approvals and changes ----------
@@ -1566,58 +1648,142 @@ async def api_voice_command(req: PolishReq) -> dict[str, Any]:
     return {"command": cmd, "zero_tokens": True}
 
 
+@app.post("/api/voice/speech-text")
+async def api_voice_speech_text(req: PolishReq) -> dict[str, str]:
+    """Normalize text for natural Russian TTS pronunciation (Ywon speech-text + stress rules)."""
+    return {
+        "speech": assistant_core.speech_ru.prepare_speech_ru(req.text, keep_stress_marks=False),
+        "speech_stressed": assistant_core.speech_ru.prepare_speech_ru(req.text, keep_stress_marks=True),
+    }
+
+
+class AssistantPermsReq(BaseModel):
+    open_links_apps: bool | None = None
+    read_screen: bool | None = None
+    input_control: bool | None = None
+    app_control: bool | None = None
+    target_mode: Literal["ai_council", "antigravity", "codex", "claude"] | None = None
+
+
+@app.get("/api/assistant/permissions")
+async def api_get_assistant_perms() -> dict[str, Any]:
+    return {"permissions": assistant_core.computer.get_permissions()}
+
+
+@app.put("/api/assistant/permissions", dependencies=[Depends(_only_local_pc)])
+async def api_set_assistant_perms(req: AssistantPermsReq) -> dict[str, Any]:
+    return {"permissions": assistant_core.computer.set_permissions(req.model_dump(exclude_none=True))}
+
+
+@app.get("/api/assistant/history")
+async def api_assistant_history() -> dict[str, Any]:
+    asst_room = storage.ensure_assistant_room()
+    summary, _ = assistant_core.awareness.get_rolling_summary()
+    return {
+        "room": asst_room,
+        "messages": storage.get_messages(asst_room["id"], limit=100),
+        "rolling_summary": summary,
+        "permissions": assistant_core.computer.get_permissions(),
+    }
+
+
 @app.post("/api/assistant/chat")
 async def api_assistant_chat(req: AssistantChatReq) -> dict[str, Any]:
-    """1-on-1 chat with one chosen character; intercepts local 0-token voice commands before calling any model (SPEC §8.6)."""
+    """Persistent unified Assistant chat with rolling compression, PC control, reminders, and AI Council self-awareness."""
     text = req.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Пустое сообщение")
     if local_cmd := voice.detect_local_command(text):
         return {"reply": "", "command": local_cmd, "zero_tokens": True}
 
+    asst_room = storage.ensure_assistant_room()
+    rid = asst_room["id"]
+    storage.add_message(rid, "user", "Вы", text, via="assistant", round_num=0)
+
     captured = memory.auto_capture_from_message(text, source="assistant")
     if captured["preferences"] or captured["reminders"]:
         await ws_manager.broadcast({"type": "memory_captured", **captured})
 
-    rid = req.room_id or storage.get_active_room_id()
-    room = storage.get_room(rid)
-    if not room:
-        raise HTTPException(status_code=404, detail="Комната не найдена")
-    seat = next((s for s in room["seats"] if s["id"] == req.seat_id), None) or next(
-        (s for s in room["seats"] if seats.is_available(s) and s["transport"] != "mcp"),
+    # Fast 0-token embedded PC control ("открой YouTube", "запусти блокнот", "сделай тише", "скриншот", "окна")
+    direct = assistant_core.computer.try_direct_pc_action(text)
+    if direct is not None:
+        reply_text = direct.get("message") or direct.get("error") or "Готово."
+        meta: dict[str, Any] = {}
+        if direct.get("url"):
+            meta["images"] = [{"name": "screenshot.png", "path": direct.get("path", ""), "url": direct["url"]}]
+        saved = storage.add_message(rid, "assistant", "Ювон", reply_text, via="assistant", round_num=0, meta=meta)
+        return {
+            "reply": reply_text,
+            "speech": assistant_core.speech_ru.prepare_speech_ru(reply_text),
+            "seat_id": "assistant",
+            "seat_name": "Ювон",
+            "command": None,
+            "captured": captured,
+            "pc_action": direct,
+            "message": saved,
+            "zero_tokens": True,
+        }
+
+    # Resolve seat from active room or assistant room
+    source_room = storage.get_room(req.room_id) if req.room_id else asst_room
+    source_room = source_room or asst_room
+    seat = next((s for s in source_room["seats"] if s["id"] == req.seat_id), None) or next(
+        (s for s in source_room["seats"] if seats.is_available(s) and s["transport"] != "mcp"),
         None,
     )
     if not seat:
         raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
 
-    hist_lines = [
-        f"{'Пользователь' if m.get('role') == 'user' else seat['name']}: {m.get('content', '')}"
-        for m in req.history[-10:]
-    ]
-    hist_block = ("\n".join(hist_lines) + "\n") if hist_lines else ""
-    prompt = (
-        f"Ты личный помощник {seat['name']} в чате один на один (AI Council). "
-        "Отвечай коротко, ясно и по делу, удобно для чтения вслух.\n\n"
-        f"{hist_block}Пользователь: {text}\n{seat['name']}:"
-    )
+    prompt, sys_parts = assistant_core.awareness.build_assistant_prompt(rid, seat["name"], text)
     turn_req = agents.TurnRequest(
         prompt=prompt,
-        project_dir=room.get("project_dir", ""),
+        project_dir=source_room.get("project_dir", ""),
         model=seat["model"],
         effort=seat["effort"],
-        web=room["web_search_enabled"],
-        system=[f"Ты личный помощник {seat['name']}. Отвечай кратко и ясно на языке пользователя."],
+        web=source_room["web_search_enabled"],
+        system=sys_parts,
     )
     res = await orchestrator._run_turn(rid, seat, turn_req, title=f"Помощник {seat['name']}")
     orchestrator._record_usage(rid, seat, [res])
     if res.is_error:
         raise HTTPException(status_code=400, detail=res.content)
+
+    clean_reply, actions = assistant_core.awareness.extract_and_strip_actions(res.content)
+    executed_actions: list[dict[str, Any]] = []
+    perms = assistant_core.computer.get_permissions()
+    for act in actions:
+        kind = act.get("action")
+        if kind == "open_url" and act.get("url"):
+            executed_actions.append({"action": kind, **assistant_core.computer.open_url(str(act["url"]))})
+        elif kind == "open_settings" and act.get("tab"):
+            executed_actions.append({"action": kind, "ok": True, "tab": str(act["tab"])})
+        elif kind == "create_council" and perms.get("app_control"):
+            new_room = storage.create_room(title=str(act.get("title") or "Новый совет"), room_kind="council")
+            q = str(act.get("question") or "").strip()
+            if q:
+                storage.add_message(new_room["id"], "user", "Вы", q, via="assistant", round_num=1)
+                orchestrator.start_next_round(new_room["id"], user_text=q, advance_round_counter=True)
+            await ws_manager.broadcast({"type": "rooms_updated"})
+            executed_actions.append({"action": kind, "ok": True, "room_id": new_room["id"]})
+        elif kind == "send_to_council" and perms.get("app_control") and act.get("room_id") and act.get("question"):
+            trid = str(act["room_id"])
+            if storage.get_room(trid):
+                q = str(act["question"]).strip()
+                storage.add_message(trid, "user", "Вы", q, via="assistant", round_num=1)
+                orchestrator.start_next_round(trid, user_text=q, advance_round_counter=True)
+                executed_actions.append({"action": kind, "ok": True, "room_id": trid})
+
+    saved = storage.add_message(rid, seat["id"], seat["name"], clean_reply, via="assistant", round_num=0)
+    await ws_manager.broadcast({"type": "rooms_updated"})
     return {
-        "reply": res.content,
+        "reply": clean_reply,
+        "speech": assistant_core.speech_ru.prepare_speech_ru(clean_reply),
         "seat_id": seat["id"],
         "seat_name": seat["name"],
         "command": None,
         "captured": captured,
+        "actions": executed_actions,
+        "message": saved,
     }
 
 

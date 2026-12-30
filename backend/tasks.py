@@ -40,6 +40,7 @@ class TaskError(ValueError):
 
 
 def _row_to_task(row: Any) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "room_id": row["room_id"],
@@ -49,9 +50,12 @@ def _row_to_task(row: Any) -> dict[str, Any]:
         "status": row["status"],
         "status_label": STATUS_RU.get(row["status"], row["status"]),
         "executor_seat_id": row["executor_seat_id"],
+        "reviewer_seat_id": row["reviewer_seat_id"] if "reviewer_seat_id" in keys else "",
+        "review_mode": (row["review_mode"] or "peer") if "review_mode" in keys else "peer",
+        "goal": (row["goal"] or "") if "goal" in keys else "",
         "launch_path": row["launch_path"],
         "iteration": int(row["iteration"] or 0),
-        "max_iterations": int(row["max_iterations"] or 3),
+        "max_iterations": int(row["max_iterations"]) if row["max_iterations"] is not None else 3,
         "budget_limit_usd": row["budget_limit_usd"],
         "budget_spent_usd": float(row["budget_spent_usd"] or 0.0),
         "snapshot_id": row["snapshot_id"],
@@ -150,24 +154,29 @@ def create_task(
     acceptance_criteria: list[str] | None = None,
     minority_risks: list[str] | None = None,
     executor_seat_id: str = "",
+    reviewer_seat_id: str = "",
+    review_mode: str = "peer",
+    source_room_id: str = "",
     launch_path: str = "internal",
     max_iterations: int = 3,
     budget_limit_usd: float | None = None,
 ) -> dict[str, Any]:
-    """Create a task card in draft status from a council verdict or room discussion (SPEC §18.1)."""
+    """Create a task card in draft status from a chosen council verdict or manually (SPEC §18.1)."""
     room = storage.get_room(room_id)
     if not room:
         raise TaskError("Комната не найдена.")
+    src_room = storage.get_room(source_room_id) if source_room_id else room
+    src_room = src_room or room
 
-    board = room.get("summary_board") or {}
+    board = src_room.get("summary_board") or {}
     task_id = f"task-{uuid.uuid4().hex[:8]}"
-    resolved_title = (title or room["title"] or "Задание совета").strip()[:120]
+    resolved_title = (title or src_room["title"] or "Новое задание").strip()[:120]
     resolved_goal = (goal or board.get("goal") or "").strip()
     if not resolved_goal:
-        msgs = storage.get_messages(room_id, limit=50)
+        msgs = storage.get_messages(src_room["id"], limit=50)
         first_user = next((m["content"] for m in msgs if m["sender"] == "user"), "")
         resolved_goal = first_user[:400]
-    resolved_decision = (decision or room.get("summary_digest") or "").strip()
+    resolved_decision = (decision or src_room.get("summary_digest") or "").strip()
     resolved_risks = list(minority_risks if minority_risks is not None else (board.get("minority_risks") or []))
 
     # Pick executor: explicit > room's current executor > first available seat
@@ -179,8 +188,9 @@ def create_task(
     exec_id = exec_seat["id"] if exec_seat else ""
     exec_name = exec_seat["name"] if exec_seat else ""
 
-    max_iter = max(1, min(10, int(max_iterations)))
-    proj = (room.get("project_dir") or "").strip()
+    rev_mode = review_mode if review_mode in ("peer", "self", "none") else "peer"
+    max_iter = 0 if int(max_iterations) <= 0 else min(20, int(max_iterations))
+    proj = (room.get("project_dir") or src_room.get("project_dir") or "").strip()
     file_path = ""
     md = render_task_markdown(
         task_id=task_id,
@@ -194,7 +204,7 @@ def create_task(
         executor_name=exec_name,
         max_iterations=max_iter,
         budget_limit_usd=budget_limit_usd,
-        log_entries=[f"[{storage.utc_now()[:19]}Z] Карточка создана из комнаты «{room['title']}» (черновик)."],
+        log_entries=[f"[{storage.utc_now()[:19]}Z] Карточка создана ({'из совета «' + src_room['title'] + '»' if source_room_id else 'вручную'})."],
     )
     if proj and Path(proj).is_dir():
         target = _task_file(proj, task_id)
@@ -205,11 +215,13 @@ def create_task(
     with storage.get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, room_id, project_dir, file_path, title, status, executor_seat_id, launch_path,
+            INSERT INTO tasks (id, room_id, project_dir, file_path, title, status, executor_seat_id,
+                               reviewer_seat_id, review_mode, goal, content_md, launch_path,
                                iteration, max_iterations, budget_limit_usd, budget_spent_usd, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, 0, ?, ?, 0, ?, ?)
+            VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)
             """,
-            (task_id, room_id, proj, file_path, resolved_title, exec_id, launch_path, max_iter, budget_limit_usd, now, now),
+            (task_id, room_id, proj, file_path, resolved_title, exec_id,
+             reviewer_seat_id, rev_mode, resolved_goal, md, launch_path, max_iter, budget_limit_usd, now, now),
         )
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return {**_row_to_task(row), "content": md}
@@ -224,6 +236,8 @@ def get_task(task_id: str) -> dict[str, Any] | None:
     content = ""
     if item["file_path"] and Path(item["file_path"]).is_file():
         content = Path(item["file_path"]).read_text(encoding="utf-8", errors="replace")
+    elif "content_md" in row.keys() and row["content_md"]:
+        content = str(row["content_md"])
     return {**item, "content": content}
 
 
@@ -239,8 +253,16 @@ def list_tasks(room_id: str = "") -> list[dict[str, Any]]:
 def update_task(
     task_id: str,
     *,
+    title: str | None = None,
+    goal: str | None = None,
+    content: str | None = None,
     status: str | None = None,
     executor_seat_id: str | None = None,
+    reviewer_seat_id: str | None = None,
+    review_mode: str | None = None,
+    max_iterations: int | None = None,
+    budget_limit_usd: float | None = None,
+    clear_budget_limit: bool = False,
     iteration: int | None = None,
     budget_spent_usd: float | None = None,
     snapshot_id: int | None = None,
@@ -253,6 +275,20 @@ def update_task(
 
     updates: list[str] = []
     params: list[Any] = []
+    if title is not None and title.strip():
+        updates.append("title = ?")
+        params.append(title.strip()[:120])
+    if goal is not None:
+        updates.append("goal = ?")
+        params.append(goal.strip()[:4000])
+    if content is not None:
+        updates.append("content_md = ?")
+        params.append(content)
+        if task["file_path"]:
+            try:
+                Path(task["file_path"]).write_text(content, encoding="utf-8")
+            except OSError:
+                pass
     if status is not None and status != task["status"]:
         if status not in STATUS_RU:
             raise TaskError(f"Неизвестный статус задания: {status}")
@@ -263,6 +299,20 @@ def update_task(
     if executor_seat_id is not None:
         updates.append("executor_seat_id = ?")
         params.append(executor_seat_id)
+    if reviewer_seat_id is not None:
+        updates.append("reviewer_seat_id = ?")
+        params.append(reviewer_seat_id)
+    if review_mode is not None and review_mode in ("peer", "self", "none"):
+        updates.append("review_mode = ?")
+        params.append(review_mode)
+    if max_iterations is not None:
+        updates.append("max_iterations = ?")
+        params.append(0 if int(max_iterations) <= 0 else min(20, int(max_iterations)))
+    if clear_budget_limit:
+        updates.append("budget_limit_usd = NULL")
+    elif budget_limit_usd is not None:
+        updates.append("budget_limit_usd = ?")
+        params.append(float(budget_limit_usd))
     if iteration is not None:
         updates.append("iteration = ?")
         params.append(int(iteration))
@@ -331,17 +381,25 @@ async def run_task_loop(
     if not exec_seat or exec_seat["transport"] == "mcp":
         raise TaskError("Выберите исполнителем участника с CLI или моделью по API.")
 
-    # Reviewers are strictly OTHER available seats (executor NEVER approves its own work!)
-    reviewers = [
-        s for s in room["seats"]
-        if s["id"] != exec_id and seats.is_available(s) and s["transport"] != "mcp"
-    ]
-    if not reviewers:
-        raise TaskError("Для независимой проверки нужен хотя бы ещё один активный участник кроме исполнителя.")
+    review_mode = task.get("review_mode") or "peer"
+    reviewer_id = task.get("reviewer_seat_id") or ""
+    if review_mode == "none":
+        reviewers: list[dict[str, Any]] = []
+    elif review_mode == "self":
+        reviewers = [exec_seat]
+    else:
+        chosen = [s for s in room["seats"] if s["id"] == reviewer_id and s["id"] != exec_id and seats.is_available(s) and s["transport"] != "mcp"]
+        reviewers = chosen or [
+            s for s in room["seats"]
+            if s["id"] != exec_id and seats.is_available(s) and s["transport"] != "mcp"
+        ]
+        if not reviewers:
+            raise TaskError("Для независимой проверки нужен хотя бы ещё один активный участник кроме исполнителя.")
 
     # Ensure only the task's executor has is_executor=True while running
     storage.update_seat(room_id, exec_id, is_executor=True)
-    max_iterations = int(task["max_iterations"] or 3)
+    raw_max = int(task["max_iterations"]) if task["max_iterations"] is not None else 3
+    max_iterations = 50 if raw_max <= 0 else raw_max
     budget_limit = task.get("budget_limit_usd")
     spent_start = float((storage.get_room(room_id) or {}).get("budget_spent_usd") or 0.0)
 
@@ -415,7 +473,20 @@ async def run_task_loop(
             await broadcast({"type": "task_updated", "room_id": room_id, "task": updated})
             return updated
 
-        # Step 2: Independent review by OTHER seats (read-only!)
+        if not reviewers:
+            updated = update_task(
+                task_id,
+                status="done",
+                iteration=iteration,
+                budget_spent_usd=spent_now,
+                error="",
+                log_entry=f"Итерация {iteration}: выполнено (без этапа внешней проверки).",
+            )
+            storage.update_room(room_id, round_status="waiting_gate")
+            await broadcast({"type": "task_updated", "room_id": room_id, "task": updated})
+            return updated
+
+        # Step 2: Review (peer or self)
         updated = update_task(
             task_id,
             status="reviewing",

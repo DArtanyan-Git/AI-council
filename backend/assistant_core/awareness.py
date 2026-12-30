@@ -1,0 +1,126 @@
+"""AI Council self-awareness prompt & rolling compression for the unified Assistant chat (Block 6 & 7)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .. import memory, storage
+from . import computer
+
+APP_SELF_AWARENESS_PROMPT = """Ты встроен в приложение AI Council 2.0 и отлично знаешь его устройство и настройки.
+Если пользователь спрашивает, как что-то сделать, подключить или настроить в AI Council — давай точный, короткий путь по интерфейсу:
+- Левое меню: 3 раздела — «Консилиум» (совет 2–5 моделей в 3D-зале), «Работа» (проекты, карточки задач, живой чат с исполнителем, файлы CodeMirror, diff/откат, интерактивный терминал, предпросмотр), «Помощник» (единый постоянный чат с тобой + обычные чаты).
+- «Настроить совет» (справа сверху): участники (2–5), выбор персонажа (Ювон, Игнис, Санни, Фрост, Роуз) и цвета, провайдер (CLI / API / Ollama / LM Studio / MCP), модель, профиль (Эконом / Баланс / Глубокий), папка проекта и уровень доступа (Чтение / Чтение и изменение), бюджет.
+- «Настройки» (в левом меню):
+  1. «Подключения» — подписки CLI (Claude, Codex, Antigravity), API-ключи (OpenRouter с :free, Anthropic, OpenAI, DeepSeek, Groq) и локальные модели (Ollama, LM Studio), а также внешние сервисы MCP (GitHub, Notion, Linear, Playwright, импорт из Claude/Codex/Antigravity/Cursor, кнопка «Войти» для OAuth).
+  2. «Память и напоминания» — личные правила (автосохраняются по «запомни…») и напоминания (автосохраняются по дате/делу).
+  3. «Голос» — локальный Whisper (скачивается в 1 клик), облачный Groq/OpenAI Whisper, браузерная диктовка, озвучка и исправление пунктуации.
+  4. «Телефон и Telegram» — QR-вход (Cloudflare Tunnel / Tailscale), Telegram-бот без домена (приватный режим по умолчанию), запрет сна ПК.
+  5. «Безопасность» — добавление папок и переключение Чтение ↔ Запись, отзыв прав, а также «Разрешения помощника» (открытие сайтов/программ, чтение экрана/окон, управление вводом/медиа, управление AI Council, режим работы помощника: AI Council или надстройка над Antigravity/Codex/Claude).
+  6. «Доктор» — автопроверка и починка в 1 клик.
+  7. «Помощь» — встроенные инструкции.
+
+Если нужно выполнить действие прямо в AI Council, можешь в конце ответа добавить один тег:
+<council_action>{"action": "open_url", "url": "https://..."}</council_action>
+или {"action": "create_council", "title": "...", "question": "..."}
+или {"action": "send_to_council", "room_id": "...", "question": "..."}
+или {"action": "open_settings", "tab": "connections|memory|voice|remote|security|doctor|help"}
+Тег скрывается от пользователя, а действие выполняется автоматически (если разрешено в Безопасности)."""
+
+_ACTION_RE = re.compile(r"<council_action>\s*(\{[\s\S]*?\})\s*</council_action>", re.I)
+
+
+def get_rolling_summary() -> tuple[str, int]:
+    with storage.get_conn() as conn:
+        row = conn.execute("SELECT rolling_summary, summarized_up_to_id FROM assistant_memory WHERE id = 1").fetchone()
+    if not row:
+        return "", 0
+    return str(row["rolling_summary"] or ""), int(row["summarized_up_to_id"] or 0)
+
+
+def compress_assistant_history(room_id: str, keep_recent: int = 12) -> str:
+    """Deterministic low-token rolling compaction for the unified Assistant chat so history never bloats."""
+    msgs = storage.get_messages(room_id, limit=200)
+    if len(msgs) <= keep_recent + 6:
+        return get_rolling_summary()[0]
+
+    summary, up_to = get_rolling_summary()
+    older = [m for m in msgs[:-keep_recent] if int(m["id"]) > up_to and m["sender"] != "system"]
+    if not older:
+        return summary
+
+    bullets: list[str] = [ln for ln in summary.splitlines() if ln.strip()][-14:]
+    for m in older:
+        who = "Пользователь" if m["sender"] == "user" else m["sender_label"]
+        line = re.sub(r"\s+", " ", (m.get("content") or "")).strip()[:140]
+        if line:
+            bullets.append(f"- {who}: {line}")
+    new_summary = "\n".join(bullets[-18:])[:2200]
+    new_up_to = int(older[-1]["id"])
+    with storage.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO assistant_memory (id, rolling_summary, summarized_up_to_id, updated_at)
+            VALUES (1, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                rolling_summary = excluded.rolling_summary,
+                summarized_up_to_id = excluded.summarized_up_to_id,
+                updated_at = excluded.updated_at
+            """,
+            (new_summary, new_up_to, storage.utc_now()),
+        )
+    return new_summary
+
+
+def build_assistant_prompt(room_id: str, seat_name: str, user_text: str) -> tuple[str, list[str]]:
+    """Build compact prompt for the unified Assistant chat using rolling summary + last 12 messages + preferences."""
+    rolling = compress_assistant_history(room_id, keep_recent=12)
+    recent = storage.get_messages(room_id, limit=12)
+    perms = computer.get_permissions()
+    prefs_block = memory.format_preferences_block()
+    rems = memory.list_reminders(include_done=False)[:6]
+    rem_block = ""
+    if rems:
+        rem_block = "=== АКТИВНЫЕ НАПОМИНАНИЯ ===\n" + "\n".join(f"- {r['title']} ({r['remind_at'][:16]})" for r in rems)
+
+    rooms_brief = ", ".join(f"{r['title']} (id={r['id']}, {r.get('room_kind', 'council')})" for r in storage.list_rooms()[:8])
+    system_parts = [
+        f"Ты личный помощник {seat_name} в AI Council 2.0. Отвечай живо, коротко и по делу (удобно для озвучки).",
+        APP_SELF_AWARENESS_PROMPT,
+        f"Текущие разрешения ПК: {json.dumps(perms, ensure_ascii=False)}. Доступные комнаты: {rooms_brief}.",
+    ]
+    if perms.get("target_mode") and perms["target_mode"] != "ai_council":
+        system_parts.append(f"Режим надстройки активен: приоритетная внешняя среда — {perms['target_mode']}.")
+    if prefs_block:
+        system_parts.append(prefs_block)
+    if rem_block:
+        system_parts.append(rem_block)
+
+    parts: list[str] = []
+    if rolling:
+        parts.append(f"=== СЖАТАЯ ИСТОРИЯ ПРОШЛЫХ ДЕЛ ===\n{rolling}\n")
+    if recent:
+        hist = "\n".join(
+            f"{'Пользователь' if m['sender'] == 'user' else m['sender_label']}: {(m['content'] or '')[:500]}"
+            for m in recent
+            if m["sender"] != "system"
+        )
+        if hist:
+            parts.append(f"=== ПОСЛЕДНИЕ СООБЩЕНИЯ ===\n{hist}\n")
+    parts.append(f"Пользователь: {user_text}\n{seat_name}:")
+    return "\n".join(parts), system_parts
+
+
+def extract_and_strip_actions(reply: str) -> tuple[str, list[dict[str, Any]]]:
+    actions: list[dict[str, Any]] = []
+    for m in _ACTION_RE.finditer(reply or ""):
+        try:
+            obj = json.loads(m.group(1))
+            if isinstance(obj, dict) and obj.get("action"):
+                actions.append(obj)
+        except ValueError:
+            pass
+    cleaned = _ACTION_RE.sub("", reply or "").strip()
+    return cleaned, actions

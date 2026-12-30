@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { FileText, Search } from "@lucide/svelte";
   import { get } from "../lib/api";
 
   interface Props {
@@ -36,7 +37,7 @@
 <div class="backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
   <div class="modal-card" style="width:min(680px, 100%)">
     <div class="flex items-center gap-2 px-4 py-3 border-b" style="border-color:var(--line)">
-      <span>🔍</span>
+      <Search size={16} style="color:var(--soft)" />
       <input
         class="flex-1 bg-transparent border-0 outline-none text-base"
         placeholder="Поиск по комнатам, решениям (FTS5) и файлам проекта…"
@@ -80,8 +81,8 @@
         <div>
           <div class="text-xs font-semibold px-2 pb-1" style="color:var(--soft)">Файлы проекта</div>
           {#each result.files as f}
-            <button type="button" class="w-full text-left px-3 py-1.5 rounded-xl hover:bg-black/10 text-sm" onclick={() => { onOpenFile(f.path); onClose(); }}>
-              📄 {f.path}
+            <button type="button" class="w-full text-left px-3 py-1.5 rounded-xl hover:bg-black/10 text-sm inline-flex items-center gap-2" onclick={() => { onOpenFile(f.path); onClose(); }}>
+              <FileText size={14} style="color:var(--soft)" /> {f.path}
             </button>
           {/each}
         </div>

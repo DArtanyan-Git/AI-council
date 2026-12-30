@@ -1,15 +1,44 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
+  import {
+    AlertTriangle,
+    AlignJustify,
+    ArrowDown,
+    ArrowUp,
+    AtSign,
+    Bot,
+    Briefcase,
+    Columns2,
+    Globe,
+    Menu,
+    MessageSquare,
+    Mic,
+    MicOff,
+    Moon,
+    Paperclip,
+    Plus,
+    Search,
+    Send,
+    Settings,
+    SlidersHorizontal,
+    Smartphone,
+    Sparkles,
+    Stethoscope,
+    Sun,
+    Users,
+    Wand2,
+    X,
+  } from "@lucide/svelte";
   import { connectWs, del, get, patch, post, put } from "./lib/api";
   import { detectOsLang, STRINGS } from "./lib/i18n";
   import type {
     ApprovalCard,
-    DiscussionProfile,
     FeedView,
     Lang,
     LiveSeatState,
     Message,
     Room,
+    RoomKind,
     Theme,
   } from "./lib/types";
   import CouncilHall from "./components/CouncilHall.svelte";
@@ -21,8 +50,10 @@
   import SettingsModal from "./components/SettingsModal.svelte";
   import WizardModal from "./components/WizardModal.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
-  import AssistantModal from "./components/AssistantModal.svelte";
+  import AssistantView from "./components/AssistantView.svelte";
   import MarkdownView from "./components/MarkdownView.svelte";
+
+  type MainMode = "council" | "work" | "assistant" | "chat";
 
   // Global UI state
   let theme = $state<Theme>("dark");
@@ -34,14 +65,14 @@
   let peekTimer: number | null = null;
 
   // App modes & overlays
-  let mode = $state<"council" | "work">("council");
-  let workInitialTab = $state<"chat" | "files" | "changes" | "terminal" | "tasks" | "preview">("tasks");
+  let mode = $state<MainMode>("council");
+  let sideSection = $state<"council" | "work" | "assistant">("council");
+  let workInitialTab = $state<"tasks" | "chat" | "files" | "changes" | "terminal" | "preview">("tasks");
   let workInitialFile = $state("");
   let showDrawer = $state(false);
   let settingsTab = $state<"connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help" | null>(null);
   let showWizard = $state(false);
   let showPalette = $state(false);
-  let showAssistant = $state(false);
 
   // Data
   let rooms = $state<Room[]>([]);
@@ -59,6 +90,13 @@
   let hallStep = $state<"idle" | "run" | "split" | "agree" | "merge" | "verdict">("idle");
   let handoff = $state<[string, string] | null>(null);
 
+  // Council UX: collapsed/expanded cards in "Рядом", Verdict seat choice, scroll-synced rail
+  let expandedByRound = $state<Record<string, number | null>>({});
+  let verdictSeatId = $state("");
+  let feedWrapEl: HTMLDivElement | null = null;
+  let activeMarkId = $state("");
+  let scrollRaf: number | null = null;
+
   // Composer & Voice
   let draft = $state("");
   let attachments = $state<{ name: string; path: string; url: string }[]>([]);
@@ -68,8 +106,19 @@
   let audioChunks: Blob[] = [];
   let speechRec: any = null;
   let mentionPrefix = $state("");
-  let feedWrapEl: HTMLDivElement | null = null;
-  let activeMarkId = $state("");
+  let forceMentionMenu = $state(false);
+  let composerEl: HTMLTextAreaElement | null = null;
+
+  // Free Chat mode (ordinary 1-on-1 chat)
+  let freeChatSeatId = $state("");
+
+  // Floating Screen Assistant Quick Widget (Block 7)
+  let widgetOpen = $state(false);
+  let widgetInput = $state("");
+  let widgetSending = $state(false);
+  let widgetReply = $state("");
+  let widgetRecording = $state(false);
+  let widgetSpeechRec: any = null;
 
   // Toast
   let toastText = $state("");
@@ -77,10 +126,19 @@
 
   const t = $derived(STRINGS[lang]);
 
+  // Sorted room lists per section (freshest updated_at on top!)
+  function sortByFreshness(list: Room[]): Room[] {
+    return [...list].sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+  }
+
+  const councilRooms = $derived(sortByFreshness(rooms.filter((r) => !r.room_kind || r.room_kind === "council")));
+  const workRooms = $derived(sortByFreshness(rooms.filter((r) => r.room_kind === "work")));
+  const chatRooms = $derived(sortByFreshness(rooms.filter((r) => r.room_kind === "chat")));
+
   function toast(msg: string) {
     toastText = msg;
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => (toastText = ""), 3400);
+    toastTimer = window.setTimeout(() => (toastText = ""), 3600);
   }
 
   function freshSeatState(): LiveSeatState {
@@ -115,14 +173,36 @@
     if (persist) saveUiPrefs({ lang: next });
   }
 
-  async function loadRoom(roomId: string) {
+  async function loadRoom(roomId: string, switchMode = true) {
     const res = await get(`/api/rooms/${roomId}`);
     activeRoom = res.room;
     messages = res.messages || [];
     busy = !!res.busy;
     approvals = res.approvals || [];
+    expandedByRound = {};
+    verdictSeatId = res.room?.summary_seat_id || res.room?.seats?.[0]?.id || "";
+    freeChatSeatId = res.room?.seats?.[0]?.id || "";
     resetLiveSeats(res.room);
     syncHallFromHistory(res.room, messages);
+    if (switchMode && res.room) {
+      const k: RoomKind = res.room.room_kind || "council";
+      if (k === "work") {
+        mode = "work";
+        sideSection = "work";
+      } else if (k === "chat") {
+        mode = "chat";
+        sideSection = "assistant";
+      } else if (k === "assistant") {
+        mode = "assistant";
+        sideSection = "assistant";
+      } else {
+        mode = "council";
+        sideSection = "council";
+      }
+    }
+    await tick();
+    scrollToBottom(true);
+    updateActiveMarkFromScroll();
   }
 
   function syncHallFromHistory(room: Room, msgs: Message[]) {
@@ -163,7 +243,7 @@
     allModels = mData.models || [];
     const targetId = activeRoom?.id && rooms.some((r) => r.id === activeRoom!.id) ? activeRoom.id : rData.active_room_id;
     if (targetId) {
-      await loadRoom(targetId);
+      await loadRoom(targetId, !activeRoom);
     }
   }
 
@@ -178,17 +258,23 @@
       return;
     }
     if (ev.type === "reminder_due" && ev.reminder) {
-      toast(`⏰ Напоминание: ${ev.reminder.title}`);
+      toast(`Напоминание: ${ev.reminder.title}`);
       return;
     }
     if (ev.type === "memory_captured") {
       const parts: string[] = [];
       if (ev.preferences?.length) parts.push(`запомнил (${ev.preferences.length})`);
       if (ev.reminders?.length) parts.push(`напоминание: «${ev.reminders[0].title}»`);
-      if (parts.length) toast(`🧠 ${parts.join(", ")}`);
+      if (parts.length) toast(parts.join(", "));
       return;
     }
-    if (ev.room_id && ev.room_id !== activeRoom.id) return;
+    if (ev.room_id && ev.room_id !== activeRoom.id) {
+      // Update busy badge in sidebar for background rooms
+      if (ev.type === "round_started" || ev.type === "room_idle") {
+        rooms = rooms.map((r) => (r.id === ev.room_id ? { ...r, busy: ev.type === "round_started" } : r));
+      }
+      return;
+    }
 
     if (ev.type === "room_updated" || ev.type === "round_state") {
       if (ev.room) activeRoom = ev.room;
@@ -199,6 +285,7 @@
       hallStep = "idle";
     } else if (ev.type === "round_started") {
       busy = true;
+      rooms = rooms.map((r) => (r.id === activeRoom!.id ? { ...r, busy: true } : r));
       hallStep = "run";
       handoff = null;
       const next = { ...liveSeats };
@@ -269,6 +356,7 @@
       toast(ev.message || "Превышен бюджет комнаты");
     } else if (ev.type === "room_idle") {
       busy = false;
+      rooms = rooms.map((r) => (r.id === activeRoom!.id ? { ...r, busy: false } : r));
       if (activeRoom) syncHallFromHistory(activeRoom, messages);
     } else if (ev.type === "approval_requested" && ev.approval) {
       approvals = [...approvals.filter((a) => a.id !== ev.approval.id), ev.approval];
@@ -277,10 +365,54 @@
     }
   }
 
-  function scrollToBottom() {
+  function scrollToBottom(instant = false) {
     requestAnimationFrame(() => {
-      if (feedWrapEl) feedWrapEl.scrollTop = feedWrapEl.scrollHeight;
+      if (!feedWrapEl) return;
+      feedWrapEl.scrollTo({ top: feedWrapEl.scrollHeight, behavior: instant ? "auto" : "smooth" });
     });
+  }
+
+  function scrollToTop() {
+    if (!feedWrapEl) return;
+    feedWrapEl.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function updateActiveMarkFromScroll() {
+    if (!feedWrapEl || !timelineMarks.length) return;
+    const containerTop = feedWrapEl.getBoundingClientRect().top;
+    let bestId = timelineMarks[0].id;
+    let bestDist = Infinity;
+    for (const m of timelineMarks) {
+      const el = document.getElementById(m.id);
+      if (!el) continue;
+      const top = el.getBoundingClientRect().top - containerTop;
+      if (top <= 140) {
+        bestId = m.id;
+        bestDist = Math.abs(top);
+      } else if (bestDist === Infinity && top < bestDist) {
+        bestId = m.id;
+        bestDist = top;
+      }
+    }
+    if (feedWrapEl.scrollTop + feedWrapEl.clientHeight >= feedWrapEl.scrollHeight - 24) {
+      bestId = timelineMarks[timelineMarks.length - 1].id;
+    }
+    activeMarkId = bestId;
+  }
+
+  function onFeedScroll() {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      updateActiveMarkFromScroll();
+    });
+  }
+
+  function toggleExpandCard(blockId: string, msgId: number) {
+    expandedByRound = {
+      ...expandedByRound,
+      [blockId]: expandedByRound[blockId] === msgId ? null : msgId,
+    };
   }
 
   // Group messages into clean visual blocks (user asks + round groups)
@@ -374,7 +506,6 @@
     return { cachePct, spent: activeRoom?.budget_spent_usd || 0 };
   });
 
-  // Contextual single primary action button (SPEC §10.1)
   const primaryAction = $derived.by(() => {
     if (!activeRoom) return { label: t.startRound1, fn: () => {} };
     if (busy) return { label: t.stop, fn: stopRoom };
@@ -394,12 +525,21 @@
 
   async function sendComposer(sendMode: "smart" | "round" = "smart") {
     if (!activeRoom) return;
-    const text = draft.trim();
+    let text = draft.trim();
     if (!text && !attachments.length) return;
+    // In ordinary free chat mode, automatically route to the selected single model via @handle
+    if (mode === "chat" && freeChatSeatId) {
+      const seat = activeRoom.seats.find((s) => s.id === freeChatSeatId);
+      if (seat && !text.includes("@")) {
+        text = `${seat.mention_handle} ${text}`;
+      }
+      sendMode = "smart";
+    }
     const reqId = crypto.randomUUID();
     const imgs = [...attachments];
     draft = "";
     attachments = [];
+    forceMentionMenu = false;
     try {
       await post(`/api/rooms/${activeRoom.id}/messages`, {
         content: text,
@@ -450,9 +590,9 @@
     busy = true;
     hallStep = "merge";
     try {
-      const seatId = activeRoom.summary_seat_id || activeRoom.seats[0]?.id;
+      const seatId = verdictSeatId || activeRoom.summary_seat_id || activeRoom.seats[0]?.id;
       await post(`/api/rooms/${activeRoom.id}/verdict`, { seat_id: seatId });
-      await loadRoom(activeRoom.id);
+      await loadRoom(activeRoom.id, false);
       hallStep = "verdict";
       toast("Итоговый вердикт готов");
     } catch (err: any) {
@@ -462,13 +602,20 @@
     }
   }
 
-  async function createNewRoom() {
-    const title = window.prompt("Название нового совета:", "Новая дискуссия");
+  async function createNewRoom(kind: RoomKind = "council") {
+    const defaults: Record<RoomKind, [string, string]> = {
+      council: ["Название нового совета:", "Новая дискуссия"],
+      work: ["Название рабочего проекта:", "Новый проект"],
+      chat: ["Название обычного чата:", "Свободный чат"],
+      assistant: ["Помощник:", "Помощник Ювон"],
+    };
+    const [promptText, fallback] = defaults[kind];
+    const title = window.prompt(promptText, fallback);
     if (title === null) return;
-    const res = await post("/api/rooms", { title: title.trim() || "Новая дискуссия" });
+    const res = await post("/api/rooms", { title: title.trim() || fallback, room_kind: kind });
     await refreshAll();
-    await loadRoom(res.room.id);
-    mode = "council";
+    await loadRoom(res.room.id, true);
+    sidePeek = false;
   }
 
   async function deleteRoom(rid: string) {
@@ -477,13 +624,30 @@
     await refreshAll();
   }
 
-  async function renameSeatInline(seatId: string, name: string) {
-    if (!activeRoom) return;
-    try {
-      const res = await patch(`/api/rooms/${activeRoom.id}/seats/${seatId}`, { name });
-      activeRoom = res.room;
-    } catch (err: any) {
-      toast(err?.message || "Не удалось переименовать");
+  async function switchSection(sec: "council" | "work" | "assistant") {
+    sideSection = sec;
+    if (sec === "assistant") {
+      mode = "assistant";
+      return;
+    }
+    if (sec === "work") {
+      if (workRooms.length) {
+        if (activeRoom?.room_kind !== "work") {
+          await loadRoom(workRooms[0].id, true);
+        } else {
+          mode = "work";
+        }
+      } else {
+        // Stay on active room in WorkMode (user can create a dedicated work project anytime)
+        mode = "work";
+      }
+      return;
+    }
+    // Council
+    if (councilRooms.length && activeRoom?.room_kind !== "council") {
+      await loadRoom(councilRooms[0].id, true);
+    } else {
+      mode = "council";
     }
   }
 
@@ -521,7 +685,6 @@
     }
   }
 
-  // Dictation: tries backend Whisper (local or cloud), falls back cleanly to browser Web Speech API
   async function toggleDictation() {
     if (recording) {
       recording = false;
@@ -568,7 +731,7 @@
 
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) {
-      toast("Диктовка недоступна: подключите whisper.cpp или ключ Groq/OpenAI в Настройках → Голос.");
+      toast("Диктовка недоступна: установите Whisper или ключ Groq/OpenAI в Настройках → Голос.");
       return;
     }
     speechRec = new SR();
@@ -593,35 +756,66 @@
     if (!draft.trim()) return;
     const res = await post("/api/voice/polish", { text: draft });
     draft = res.polished || draft;
+    toast("Пунктуация и термины исправлены");
   }
 
   function updateMentionHint() {
     const m = draft.match(/@([^\s@]*)$/);
     mentionPrefix = m ? m[1].toLowerCase() : "";
+    if (!m) forceMentionMenu = false;
   }
 
   const mentionCandidates = $derived.by(() => {
-    if (!activeRoom || !draft.match(/@([^\s@]*)$/)) return [];
+    if (!activeRoom) return [];
+    if (forceMentionMenu) return activeRoom.seats;
+    if (!draft.match(/@([^\s@]*)$/)) return [];
     return activeRoom.seats.filter((s) => s.name.toLowerCase().includes(mentionPrefix) || s.mention_handle.toLowerCase().includes(mentionPrefix));
   });
 
-  function applyMention(handle: string) {
-    draft = draft.replace(/@([^\s@]*)$/, `${handle} `);
+  function triggerAtButton() {
+    if (forceMentionMenu) {
+      forceMentionMenu = false;
+      return;
+    }
+    if (!draft.endsWith("@")) {
+      draft = draft && !draft.endsWith(" ") ? `${draft} @` : `${draft}@`;
+    }
     mentionPrefix = "";
+    forceMentionMenu = true;
+    composerEl?.focus();
+  }
+
+  function applyMention(handle: string) {
+    if (draft.match(/@([^\s@]*)$/)) {
+      draft = draft.replace(/@([^\s@]*)$/, `${handle} `);
+    } else {
+      draft = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${handle} `;
+    }
+    mentionPrefix = "";
+    forceMentionMenu = false;
+    composerEl?.focus();
   }
 
   function openWork(tab: typeof workInitialTab = "tasks", file = "") {
     workInitialTab = tab;
     workInitialFile = file;
     mode = "work";
+    sideSection = "work";
   }
 
   async function launchWorkFromVerdict() {
     if (!activeRoom) return;
     try {
-      await post(`/api/rooms/${activeRoom.id}/tasks`, { title: activeRoom.title });
+      const targetRoomId = workRooms[0]?.id || activeRoom.id;
+      await post(`/api/rooms/${targetRoomId}/tasks`, {
+        title: activeRoom.title,
+        source_room_id: activeRoom.id,
+      });
+      if (targetRoomId !== activeRoom.id) {
+        await loadRoom(targetRoomId, true);
+      }
       openWork("tasks");
-      toast("Создана карточка задания (.council/tasks/)");
+      toast("Создана карточка задания из совета");
     } catch (err: any) {
       toast(err?.message || "Не удалось создать задание");
     }
@@ -652,6 +846,61 @@
     }, delay);
   }
 
+  // Floating Quick Assistant Widget (works from ANY mode)
+  async function sendWidgetCommand() {
+    const text = widgetInput.trim();
+    if (!text || widgetSending) return;
+    widgetSending = true;
+    widgetInput = "";
+    try {
+      const res = await post("/api/assistant/chat", {
+        message: text,
+        active_room_id: activeRoom?.id,
+      });
+      widgetReply = res.reply || "Готово";
+      if (res.actions?.length) {
+        for (const a of res.actions) {
+          if (a.action === "open_settings") settingsTab = a.tab || "connections";
+          else if (a.action === "create_council" || a.action === "send_to_council") {
+            await refreshAll();
+            if (a.room_id) await loadRoom(a.room_id, true);
+          }
+        }
+      }
+    } catch (err: any) {
+      widgetReply = err?.message || "Ошибка помощника";
+    } finally {
+      widgetSending = false;
+    }
+  }
+
+  function toggleWidgetVoice() {
+    if (widgetRecording) {
+      widgetSpeechRec?.stop();
+      widgetRecording = false;
+      return;
+    }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      toast("Голосовой вызов использует микрофон браузера");
+      return;
+    }
+    widgetSpeechRec = new SR();
+    widgetSpeechRec.lang = lang === "ru" ? "ru-RU" : "en-US";
+    widgetSpeechRec.interimResults = false;
+    widgetSpeechRec.onresult = (ev: any) => {
+      const txt = ev.results?.[0]?.[0]?.transcript || "";
+      if (txt) {
+        widgetInput = txt;
+        sendWidgetCommand();
+      }
+    };
+    widgetSpeechRec.onend = () => (widgetRecording = false);
+    widgetSpeechRec.onerror = () => (widgetRecording = false);
+    widgetRecording = true;
+    widgetSpeechRec.start();
+  }
+
   let disconnectWs: (() => void) | null = null;
 
   onMount(() => {
@@ -663,6 +912,8 @@
         showPalette = false;
         showDrawer = false;
         sidePeek = false;
+        forceMentionMenu = false;
+        widgetOpen = false;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -686,85 +937,240 @@
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  onDestroy(() => disconnectWs?.());
+  onDestroy(() => {
+    disconnectWs?.();
+    if (scrollRaf) cancelAnimationFrame(scrollRaf);
+  });
 </script>
 
 <div class="app-shell" class:side-off={!sidePinned} class:side-peek={sidePeek}>
-  <!-- Collapsible / Hover-peek Sidebar -->
+  <!-- Sidebar with clear 3-mode switcher & separated lists -->
   <nav
     class="side"
-    aria-label="Комнаты"
+    aria-label="Навигация"
     onpointerenter={() => peekSide(true)}
     onpointerleave={() => peekSide(false, 220)}
   >
-    <div class="flex items-center gap-2.5 px-2 pb-2">
+    <div class="flex items-center gap-2.5 px-2 pb-1.5">
       <svg viewBox="0 0 32 32" class="w-7 h-7 shrink-0" fill="none" stroke-width="4.2" stroke-linecap="round">
         <path d="M16 4.5 A11.5 11.5 0 0 1 26.8 19.5" stroke="var(--ink)" />
         <path d="M24.2 24.0 A11.5 11.5 0 0 1 7.8 24.0" stroke="var(--main)" />
         <path d="M5.2 19.5 A11.5 11.5 0 0 1 16 4.5" stroke="var(--ink)" />
       </svg>
-      <strong style="font-family:var(--display);font-size:1rem">{t.appName}</strong>
-      <span class="ml-auto w-2 h-2 rounded-full" title={wsConnected ? "WS OK" : "Reconnecting"} style:background={wsConnected ? "var(--ok)" : "var(--risk)"}></span>
+      <strong style="font-family:var(--display);font-size:.98rem">{t.appName}</strong>
+      <span class="ml-auto w-2 h-2 rounded-full" title={wsConnected ? "Подключено" : "Переподключение"} style:background={wsConnected ? "var(--ok)" : "var(--risk)"}></span>
+    </div>
+
+    <!-- 3-Mode Segmented Switcher -->
+    <div class="grid grid-cols-3 gap-1 p-1 rounded-xl border text-[11px]" style="background:var(--field);border-color:var(--line)">
+      <button
+        type="button"
+        class="flex flex-col items-center gap-0.5 py-1.5 px-1 rounded-lg font-medium"
+        style:background={sideSection === "council" ? "var(--main)" : "transparent"}
+        style:color={sideSection === "council" ? "var(--on-main)" : "var(--soft)"}
+        onclick={() => switchSection("council")}
+      >
+        <Users size={14} />
+        <span>Совет</span>
+      </button>
+      <button
+        type="button"
+        class="flex flex-col items-center gap-0.5 py-1.5 px-1 rounded-lg font-medium"
+        style:background={sideSection === "work" ? "var(--main)" : "transparent"}
+        style:color={sideSection === "work" ? "var(--on-main)" : "var(--soft)"}
+        onclick={() => switchSection("work")}
+      >
+        <Briefcase size={14} />
+        <span>Работа</span>
+      </button>
+      <button
+        type="button"
+        class="flex flex-col items-center gap-0.5 py-1.5 px-1 rounded-lg font-medium"
+        style:background={sideSection === "assistant" ? "var(--main)" : "transparent"}
+        style:color={sideSection === "assistant" ? "var(--on-main)" : "var(--soft)"}
+        onclick={() => switchSection("assistant")}
+      >
+        <Bot size={14} />
+        <span>Помощник</span>
+      </button>
     </div>
 
     <button type="button" class="flex items-center justify-between text-xs px-3 py-2 rounded-xl" style="background:var(--field);color:var(--soft)" onclick={() => (showPalette = true)}>
-      <span>🔍 {t.searchChats}</span>
+      <span class="inline-flex items-center gap-1.5"><Search size={13} /> {t.searchChats}</span>
       <kbd class="text-[11px] opacity-75">Ctrl K</kbd>
     </button>
 
-    <button type="button" class="text-left text-sm font-semibold px-3 py-2 rounded-xl" onclick={createNewRoom}>
-      + {t.newCouncil}
-    </button>
+    <!-- Section-specific Chat Lists -->
+    {#if sideSection === "council"}
+      <div class="flex items-center justify-between px-2 pt-1 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
+        <span>Чаты консилиума</span>
+        <button type="button" class="ghost p-1 inline-flex items-center gap-0.5 text-xs normal-case" style="color:var(--main)" onclick={() => createNewRoom("council")} title={t.newCouncil}>
+          <Plus size={14} /> Новый
+        </button>
+      </div>
+      <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
+        {#each councilRooms as r (r.id)}
+          {@const isRunning = r.busy || r.round_status === "collecting"}
+          <li class="group flex items-center gap-1">
+            <button
+              type="button"
+              class="flex-1 min-w-0 text-left px-3 py-2 rounded-xl flex items-center gap-2"
+              style:background={mode === "council" && activeRoom?.id === r.id ? "var(--active)" : undefined}
+              onclick={() => { loadRoom(r.id, true); sidePeek = false; }}
+            >
+              {#if isRunning}<span class="busy-dot" title="Идёт обсуждение"></span>{/if}
+              <div class="min-w-0 flex-1 flex flex-col">
+                <span class="text-sm truncate font-medium">{r.title}</span>
+                <small class="truncate">
+                  {isRunning ? "обсуждают…" : r.round_status === "consensus_reached" ? "консенсус" : r.current_round > 0 ? `${t.roundLabel} ${r.current_round}` : "новый"}
+                </small>
+              </div>
+            </button>
+            {#if councilRooms.length > 1}
+              <button type="button" class="ghost opacity-0 group-hover:opacity-100 p-1" onclick={() => deleteRoom(r.id)} title="Удалить"><X size={13} /></button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
 
-    <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
-      {#each rooms as r (r.id)}
-        <li class="group flex items-center gap-1">
-          <button
-            type="button"
-            class="flex-1 min-w-0 text-left px-3 py-2 rounded-xl flex flex-col"
-            style:background={activeRoom?.id === r.id ? "var(--active)" : undefined}
-            onclick={() => { loadRoom(r.id); mode = "council"; sidePeek = false; }}
-          >
-            <span class="text-sm truncate font-medium">{r.title}</span>
-            <small class="truncate">
-              {r.round_status === "consensus_reached" ? "консенсус" : r.current_round > 0 ? `${t.roundLabel} ${r.current_round}` : "новый"}
-            </small>
-          </button>
-          {#if rooms.length > 1}
-            <button type="button" class="ghost opacity-0 group-hover:opacity-100 text-xs px-1.5" onclick={() => deleteRoom(r.id)} title="Удалить">✕</button>
-          {/if}
-        </li>
-      {/each}
-    </ul>
+    {:else if sideSection === "work"}
+      <div class="flex items-center justify-between px-2 pt-1 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
+        <span>Рабочие проекты</span>
+        <button type="button" class="ghost p-1 inline-flex items-center gap-0.5 text-xs normal-case" style="color:var(--main)" onclick={() => createNewRoom("work")}>
+          <Plus size={14} /> Проект
+        </button>
+      </div>
+      <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
+        {#each workRooms as r (r.id)}
+          {@const isRunning = r.busy}
+          <li class="group flex items-center gap-1">
+            <button
+              type="button"
+              class="flex-1 min-w-0 text-left px-3 py-2 rounded-xl flex items-center gap-2"
+              style:background={mode === "work" && activeRoom?.id === r.id ? "var(--active)" : undefined}
+              onclick={() => { loadRoom(r.id, true); sidePeek = false; }}
+            >
+              {#if isRunning}<span class="busy-dot" title="Выполняется задача"></span>{/if}
+              <div class="min-w-0 flex-1 flex flex-col">
+                <span class="text-sm truncate font-medium">{r.title}</span>
+                <small class="truncate">{r.project_dir ? r.project_dir.split(/[\\/]/).pop() : "папка не выбрана"}</small>
+              </div>
+            </button>
+            <button type="button" class="ghost opacity-0 group-hover:opacity-100 p-1" onclick={() => deleteRoom(r.id)} title="Удалить"><X size={13} /></button>
+          </li>
+        {:else}
+          <li class="p-3 text-xs rounded-xl border" style="color:var(--soft);border-color:var(--line)">
+            Создайте отдельный рабочий проект кнопкой <strong>«+ Проект»</strong> или работайте напрямую в текущей комнате справа.
+          </li>
+        {/each}
+      </ul>
+
+    {:else}
+      <!-- Assistant & Ordinary Free Chats -->
+      <button
+        type="button"
+        class="text-left px-3 py-2.5 rounded-xl border flex items-center gap-2.5"
+        style:background={mode === "assistant" ? "var(--active)" : "var(--card)"}
+        style:border-color={mode === "assistant" ? "var(--main)" : "var(--line)"}
+        onclick={() => { mode = "assistant"; sidePeek = false; }}
+      >
+        <span class="w-8 h-8 rounded-xl grid place-items-center shrink-0" style="background:color-mix(in srgb, var(--main) 20%, var(--field));color:var(--main)">
+          <Bot size={16} />
+        </span>
+        <div class="min-w-0">
+          <div class="text-sm font-semibold truncate">Помощник Ювон</div>
+          <small class="block truncate">Единый чат · ПК · память</small>
+        </div>
+      </button>
+
+      <div class="flex items-center justify-between px-2 pt-2 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
+        <span>Обычные чаты</span>
+        <button type="button" class="ghost p-1 inline-flex items-center gap-0.5 text-xs normal-case" style="color:var(--main)" onclick={() => createNewRoom("chat")}>
+          <Plus size={14} /> Чат
+        </button>
+      </div>
+      <ul class="flex-1 overflow-y-auto flex flex-col gap-0.5 list-none m-0 p-0">
+        {#each chatRooms as r (r.id)}
+          <li class="group flex items-center gap-1">
+            <button
+              type="button"
+              class="flex-1 min-w-0 text-left px-3 py-2 rounded-xl flex items-center gap-2"
+              style:background={mode === "chat" && activeRoom?.id === r.id ? "var(--active)" : undefined}
+              onclick={() => { loadRoom(r.id, true); sidePeek = false; }}
+            >
+              {#if r.busy}<span class="busy-dot"></span>{/if}
+              <MessageSquare size={14} class="shrink-0 opacity-70" />
+              <span class="text-sm truncate font-medium flex-1">{r.title}</span>
+            </button>
+            <button type="button" class="ghost opacity-0 group-hover:opacity-100 p-1" onclick={() => deleteRoom(r.id)} title="Удалить"><X size={13} /></button>
+          </li>
+        {:else}
+          <li class="p-2.5 text-xs" style="color:var(--soft)">
+            Обычные чаты 1-на-1 для свободных вопросов. Нажмите «+ Чат».
+          </li>
+        {/each}
+      </ul>
+    {/if}
 
     <div class="grid gap-0.5 pt-2 border-t text-xs" style="border-color:var(--line)">
-      <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => openWork("tasks")}>🛠 {t.workMode}</button>
-      <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (showAssistant = true)}>💬 {t.assistantMode}</button>
-      <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (settingsTab = "remote")}>📱 Телефон и Telegram</button>
-      <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (settingsTab = "doctor")}>🩺 {t.helpAndDoctor}</button>
-      <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (settingsTab = "connections")}>⚙ {t.settings}</button>
+      <button type="button" class="text-left px-3 py-2 rounded-xl inline-flex items-center gap-2" onclick={() => (settingsTab = "remote")}>
+        <Smartphone size={14} /> Телефон и Telegram
+      </button>
+      <button type="button" class="text-left px-3 py-2 rounded-xl inline-flex items-center gap-2" onclick={() => (settingsTab = "doctor")}>
+        <Stethoscope size={14} /> {t.helpAndDoctor}
+      </button>
+      <button type="button" class="text-left px-3 py-2 rounded-xl inline-flex items-center gap-2" onclick={() => (settingsTab = "connections")}>
+        <Settings size={14} /> {t.settings}
+      </button>
     </div>
   </nav>
 
   <!-- Main Workspace -->
   <main class="flex flex-col min-w-0 h-dvh relative">
-    {#if mode === "work" && activeRoom}
+    {#if mode === "assistant" && activeRoom}
+      <div class="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 md:hidden" style="border-color:var(--line)">
+        <button type="button" class="ghost px-2 py-1" onclick={() => (sidePeek = !sidePeek)} aria-label="Меню">
+          <Menu size={18} />
+        </button>
+        <span class="text-sm font-semibold">Помощник Ювон</span>
+      </div>
+      <AssistantView
+        {activeRoom}
+        {t}
+        onSummonCouncil={() => switchSection("council")}
+        onOpenSettings={(tb) => (settingsTab = tb)}
+        onSelectRoom={(rid) => loadRoom(rid, true)}
+        onToast={toast}
+      />
+
+    {:else if mode === "work" && activeRoom}
+      <div class="flex items-center gap-2 px-3 py-1.5 border-b shrink-0 md:hidden" style="border-color:var(--line)">
+        <button type="button" class="ghost px-2 py-1" onclick={() => (sidePeek = !sidePeek)} aria-label="Меню">
+          <Menu size={18} />
+        </button>
+        <span class="text-sm font-semibold truncate">{activeRoom.title}</span>
+      </div>
       <WorkMode
         room={activeRoom}
+        allRooms={rooms}
         {messages}
         {theme}
+        {busy}
         initialTab={workInitialTab}
         initialFile={workInitialFile}
         {t}
-        onBack={() => (mode = "council")}
+        onRoomChanged={(r) => (activeRoom = r)}
+        onRefreshRoom={async () => { if (activeRoom) await loadRoom(activeRoom.id, false); }}
+        onOpenDrawer={() => (showDrawer = true)}
         onToast={toast}
       />
+
     {:else if activeRoom}
-      <!-- Top Bar -->
+      <!-- Top Bar (Council or Free Chat) -->
       <header class="flex items-center gap-2 px-4 py-2 border-b shrink-0" style="border-color:var(--line)">
         <button
           type="button"
-          class="ghost px-2 py-1.5"
+          class="ghost p-1.5 inline-flex items-center"
           aria-label="Меню комнат"
           onpointerenter={() => !sidePinned && peekSide(true, 80)}
           onclick={() => {
@@ -772,54 +1178,95 @@
             else { sidePinned = !sidePinned; sidePeek = false; }
           }}
         >
-          ☰
+          <Menu size={18} />
         </button>
         <h1 class="truncate flex-1 min-w-0" style="font:var(--h1)">{activeRoom.title}</h1>
+
         {#if activeRoom.yolo_mode}
           <span class="text-xs px-2 py-0.5 rounded-lg font-semibold" style="background:var(--risk);color:#fff">YOLO</span>
         {/if}
-        <button type="button" class="ghost text-xs" onclick={() => openWork("tasks")}>{t.workMode}</button>
-        <button type="button" class="ghost text-xs" onclick={() => applyTheme(theme === "dark" ? "light" : "dark")}>
-          {theme === "dark" ? t.lightTheme : t.darkTheme}
+
+        {#if mode === "chat"}
+          <select
+            class="px-2.5 py-1 rounded-xl border text-xs"
+            style="background:var(--field);border-color:var(--line)"
+            bind:value={freeChatSeatId}
+            title="Модель для общения"
+          >
+            {#each activeRoom.seats as s}
+              <option value={s.id}>{s.name} ({s.model || s.provider_id})</option>
+            {/each}
+          </select>
+        {:else}
+          <!-- Single top-right Рядом / Лентой toggle -->
+          <div class="flex items-center gap-0.5 p-0.5 rounded-xl border text-xs shrink-0" style="background:var(--field);border-color:var(--line)">
+            <button
+              type="button"
+              class="px-2 py-1 rounded-lg inline-flex items-center gap-1"
+              style:background={feedView === "columns" ? "var(--active)" : "transparent"}
+              style:color={feedView === "columns" ? "var(--ink)" : "var(--soft)"}
+              onclick={() => { feedView = "columns"; saveUiPrefs({ feed_view: "columns" }); }}
+              title="Ответы моделей рядом (карточки)"
+            >
+              <Columns2 size={13} /> <span class="hidden sm:inline">{t.columnsView}</span>
+            </button>
+            <button
+              type="button"
+              class="px-2 py-1 rounded-lg inline-flex items-center gap-1"
+              style:background={feedView === "feed" ? "var(--active)" : "transparent"}
+              style:color={feedView === "feed" ? "var(--ink)" : "var(--soft)"}
+              onclick={() => { feedView = "feed"; saveUiPrefs({ feed_view: "feed" }); }}
+              title="Ответы моделей лентой друг за другом"
+            >
+              <AlignJustify size={13} /> <span class="hidden sm:inline">{t.feedView}</span>
+            </button>
+          </div>
+        {/if}
+
+        <button type="button" class="ghost p-1.5 inline-flex items-center" onclick={() => applyTheme(theme === "dark" ? "light" : "dark")} title={theme === "dark" ? t.lightTheme : t.darkTheme}>
+          {#if theme === "dark"}<Sun size={16} />{:else}<Moon size={16} />{/if}
         </button>
-        <button type="button" class="ghost text-xs" onclick={() => (showDrawer = !showDrawer)}>⚙ {t.tuneCouncil}</button>
+        <button type="button" class="ghost text-xs inline-flex items-center gap-1.5" onclick={() => (showDrawer = !showDrawer)}>
+          <SlidersHorizontal size={15} /> <span class="hidden sm:inline">{t.tuneCouncil}</span>
+        </button>
       </header>
 
-      <!-- 3D Council Chamber -->
-      <CouncilHall
-        room={activeRoom}
-        {liveSeats}
-        step={hallStep}
-        {handoff}
-        {theme}
-        compact={hallCompact}
-        listeningMode={recording ? 2 : composerFocused && draft.trim() ? 1 : 0}
-        {t}
-        onToggleCompact={() => { hallCompact = !hallCompact; saveUiPrefs({ hall_compact: hallCompact }); }}
-        onRenameSeat={renameSeatInline}
-        onPortraitsReady={(p) => (portraits = p)}
-      />
+      <!-- 3D Council Chamber (only in Council mode, not ordinary free chat) -->
+      {#if mode === "council"}
+        <CouncilHall
+          room={activeRoom}
+          {liveSeats}
+          step={hallStep}
+          {handoff}
+          {theme}
+          compact={hallCompact}
+          listeningMode={recording ? 2 : composerFocused && draft.trim() ? 1 : 0}
+          {t}
+          onToggleCompact={() => { hallCompact = !hallCompact; saveUiPrefs({ hall_compact: hallCompact }); }}
+          onPortraitsReady={(p) => (portraits = p)}
+        />
+      {/if}
 
-      <!-- Discussion Feed + Timeline Rail -->
+      <!-- Discussion Feed + Scroll-synced Timeline Rail + Floating Top/Bottom Scroll Buttons -->
       <div class="talk">
         <TimelineRail marks={timelineMarks} activeId={activeMarkId} onJump={jumpToMark} />
 
-        <div class="feed-wrap" bind:this={feedWrapEl}>
+        <div class="feed-wrap" bind:this={feedWrapEl} onscroll={onFeedScroll}>
           <div class="feed">
             {#if activeRoom.round_status === "interrupted"}
               <div class="p-3.5 rounded-2xl border flex items-center justify-between gap-3 flex-wrap text-sm" style="background:var(--card);border-color:var(--risk)">
-                <span>⚠ {t.interruptedBanner}</span>
+                <span class="inline-flex items-center gap-2"><AlertTriangle size={16} style="color:var(--risk-text)" /> {t.interruptedBanner}</span>
                 <button type="button" class="btn-main text-xs" onclick={resumeInterrupted}>{t.resumeRound}</button>
               </div>
             {/if}
 
-            <!-- Approval Cards (Commands & MCP External Sends) -->
+            <!-- Approval Cards -->
             {#each approvals as card (card.id)}
               <div class="p-4 rounded-2xl border flex flex-col gap-2.5" style="background:var(--card);border-color:var(--risk)">
                 <div class="font-semibold text-sm" style="color:var(--risk-text)">
                   {card.send ? `Подтверждение отправки: ${card.send.connection} → ${card.send.tool}` : "Подтверждение команды исполнителя"}
                 </div>
-                {#if card.reason}<div class="text-xs" style="color:var(--risk-text)">⚠ {card.reason}</div>{/if}
+                {#if card.reason}<div class="text-xs inline-flex items-center gap-1" style="color:var(--risk-text)"><AlertTriangle size={13} /> {card.reason}</div>{/if}
                 <pre class="text-xs p-2.5 rounded-xl overflow-x-auto" style="background:var(--field)">{card.command}</pre>
                 {#if card.send?.files?.length}
                   <div class="text-xs" style="color:var(--soft)">Файлы: {card.send.files.join(", ")}</div>
@@ -838,7 +1285,7 @@
 
             {#if !feedBlocks.length}
               <div class="p-8 text-center rounded-2xl border text-sm" style="background:var(--card);border-color:var(--line);color:var(--soft)">
-                {t.emptyRoomHint}
+                {mode === "chat" ? "Свободный чат 1-на-1. Выберите модель вверху и задайте любой вопрос." : t.emptyRoomHint}
               </div>
             {/if}
 
@@ -855,32 +1302,20 @@
                 </section>
               {:else}
                 <section id={block.id} class="flex flex-col gap-3">
-                  <div class="flex items-baseline flex-wrap gap-2">
-                    <h2 style="font:var(--h2)">{block.title}</h2>
-                    <span class="text-xs flex-1" style="color:var(--soft)">
-                      {block.roundNum === 1 ? t.r1Lead : t.r2Lead}{block.note ? ` · ${block.note}` : ""}
-                    </span>
-                    <div class="flex gap-1 text-xs">
-                      <button
-                        type="button"
-                        class="px-2 py-1 rounded-lg"
-                        style:background={feedView === "columns" ? "var(--active)" : "transparent"}
-                        onclick={() => { feedView = "columns"; saveUiPrefs({ feed_view: "columns" }); }}
-                      >
-                        {t.columnsView}
-                      </button>
-                      <button
-                        type="button"
-                        class="px-2 py-1 rounded-lg"
-                        style:background={feedView === "feed" ? "var(--active)" : "transparent"}
-                        onclick={() => { feedView = "feed"; saveUiPrefs({ feed_view: "feed" }); }}
-                      >
-                        {t.feedView}
-                      </button>
+                  {#if mode === "council"}
+                    <div class="flex items-baseline flex-wrap gap-2">
+                      <h2 style="font:var(--h2)">{block.title}</h2>
+                      <span class="text-xs flex-1" style="color:var(--soft)">
+                        {block.roundNum === 1 ? t.r1Lead : t.r2Lead}{block.note ? ` · ${block.note}` : ""}
+                      </span>
                     </div>
-                  </div>
+                  {/if}
 
-                  <div class="replies-grid" class:columns={feedView === "columns"} class:feed={feedView === "feed"}>
+                  <div
+                    class="replies-grid"
+                    class:columns={mode === "council" && feedView === "columns"}
+                    class:feed={mode === "chat" || feedView === "feed"}
+                  >
                     {#each block.messages as msg (msg.id)}
                       <MessageCard
                         message={msg}
@@ -888,6 +1323,9 @@
                         portrait={portraits[msg.sender]}
                         roomId={activeRoom.id}
                         {t}
+                        collapsible={mode === "council" && feedView === "columns" && block.messages.length > 1}
+                        expanded={expandedByRound[block.id] === msg.id}
+                        onToggleExpand={() => toggleExpandCard(block.id, msg.id)}
                         onOpenFile={(p) => openWork("files", p)}
                         onOpenRollback={() => openWork("changes")}
                         onToast={toast}
@@ -898,9 +1336,9 @@
               {/if}
             {/each}
 
-            <!-- Live Streaming Cards during an active round -->
+            <!-- Live Streaming Cards -->
             {#if activeStreamingSeats.length}
-              <div class="replies-grid" class:columns={feedView === "columns"} class:feed={feedView === "feed"}>
+              <div class="replies-grid" class:columns={mode === "council" && feedView === "columns"} class:feed={mode === "chat" || feedView === "feed"}>
                 {#each activeStreamingSeats as s (s.id)}
                   {@const st = liveSeats[s.id]}
                   <article class="reply-card">
@@ -927,7 +1365,7 @@
             {/if}
 
             <!-- Verdict Seal Card -->
-            {#if activeRoom.summary_digest}
+            {#if mode === "council" && activeRoom.summary_digest}
               <div id="verdict-card">
                 <VerdictCard
                   verdict={activeRoom.summary_digest}
@@ -944,12 +1382,51 @@
             {/if}
           </div>
         </div>
+
+        <!-- Floating Right-Edge Scroll Up / Down Buttons -->
+        {#if feedBlocks.length > 0}
+          <div class="scroll-nav-btns">
+            <button type="button" onclick={scrollToTop} title="В самый верх" aria-label="Прокрутить вверх">
+              <ArrowUp size={16} />
+            </button>
+            <button type="button" onclick={() => scrollToBottom()} title="В самый низ" aria-label="Прокрутить вниз">
+              <ArrowDown size={16} />
+            </button>
+          </div>
+        {/if}
       </div>
+
+      <!-- Clear Verdict & Handoff Bar (Council mode after Round 1+) -->
+      {#if mode === "council" && activeRoom.current_round > 0 && !busy}
+        <div class="mx-3 sm:mx-5 mb-1 px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap text-xs" style="background:var(--card);border-color:var(--line)">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span style="color:var(--soft)">Итог и вывод сведёт:</span>
+            <select
+              class="px-2 py-1 rounded-lg border text-xs"
+              style="background:var(--field);border-color:var(--line)"
+              bind:value={verdictSeatId}
+            >
+              {#each activeRoom.seats as s}
+                <option value={s.id}>{s.name} ({s.model || s.provider_id})</option>
+              {/each}
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button type="button" class="btn-sec text-xs py-1 inline-flex items-center gap-1.5" onclick={synthesizeVerdict}>
+              <Sparkles size={13} /> {activeRoom.summary_digest ? "Обновить итог" : t.synthesizeVerdict}
+            </button>
+            <button type="button" class="btn-sec text-xs py-1 inline-flex items-center gap-1.5" onclick={launchWorkFromVerdict}>
+              <Briefcase size={13} /> В работу
+            </button>
+          </div>
+        </div>
+      {/if}
 
       <!-- Composer -->
       <div class="composer-box">
         {#if mentionCandidates.length}
-          <div class="absolute bottom-full left-3 mb-1.5 p-1.5 rounded-xl border flex gap-1 flex-wrap shadow-lg" style="background:var(--side);border-color:var(--line)">
+          <div class="absolute bottom-full left-3 mb-1.5 p-1.5 rounded-xl border flex gap-1 flex-wrap shadow-lg z-20" style="background:var(--side);border-color:var(--line)">
+            <span class="text-[11px] px-1.5 py-1" style="color:var(--soft)">Обратиться напрямую:</span>
             {#each mentionCandidates as s}
               <button type="button" class="btn-sec text-xs py-1 px-2" onclick={() => applyMention(s.mention_handle)}>
                 {s.mention_handle}
@@ -958,21 +1435,35 @@
           </div>
         {/if}
 
+        <!-- Left @ button to mention any model -->
+        {#if mode === "council"}
+          <button
+            type="button"
+            class="ghost p-2 rounded-xl inline-flex items-center justify-center shrink-0"
+            style:color={forceMentionMenu ? "var(--main)" : "var(--soft)"}
+            onclick={triggerAtButton}
+            title="Выбрать модель для прямого обращения (@)"
+          >
+            <AtSign size={18} />
+          </button>
+        {/if}
+
         <div class="flex-1 min-w-0 flex flex-col gap-1">
           {#if attachments.length}
             <div class="flex flex-wrap gap-1.5 pt-1">
               {#each attachments as a, idx}
                 <span class="text-xs px-2 py-0.5 rounded-lg flex items-center gap-1" style="background:var(--active)">
-                  🖼 {a.name}
-                  <button type="button" class="p-0 text-xs" onclick={() => (attachments = attachments.filter((_, i) => i !== idx))}>✕</button>
+                  <Paperclip size={11} /> {a.name}
+                  <button type="button" class="p-0" onclick={() => (attachments = attachments.filter((_, i) => i !== idx))}><X size={11} /></button>
                 </span>
               {/each}
             </div>
           {/if}
           <textarea
+            bind:this={composerEl}
             rows="1"
             bind:value={draft}
-            placeholder={t.composerPlaceholder}
+            placeholder={mode === "chat" ? "Напишите сообщение…" : t.composerPlaceholder}
             onfocus={() => (composerFocused = true)}
             onblur={() => (composerFocused = false)}
             oninput={updateMentionHint}
@@ -986,36 +1477,44 @@
           ></textarea>
         </div>
 
-        <label class="ghost text-xs px-2 py-1.5 rounded-xl cursor-pointer hover:bg-black/10" title={t.attach}>
-          📎
+        <label class="ghost p-2 rounded-xl cursor-pointer inline-flex items-center justify-center shrink-0" title={t.attach}>
+          <Paperclip size={18} />
           <input type="file" accept="image/*" class="hidden" onchange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) uploadImageFile(f); }} />
         </label>
 
         <button
           type="button"
-          class="ghost text-xs"
+          class="ghost p-2 rounded-xl inline-flex items-center justify-center shrink-0"
           style:background={recording ? "var(--main)" : undefined}
           style:color={recording ? "var(--on-main)" : undefined}
           onclick={toggleDictation}
-          title={t.dictate}
+          title={recording ? t.stopDictate : t.dictate}
         >
-          {recording ? t.stopDictate : "🎙️"}
+          {#if recording}<MicOff size={18} />{:else}<Mic size={18} />{/if}
         </button>
 
         {#if draft.trim()}
-          <button type="button" class="ghost text-xs" onclick={polishDraft} title={t.polish}>✨</button>
+          <button
+            type="button"
+            class="ghost p-2 rounded-xl inline-flex items-center justify-center shrink-0"
+            onclick={polishDraft}
+            title="Исправить пунктуацию и технические термины (после диктовки)"
+          >
+            <Wand2 size={17} />
+          </button>
         {/if}
 
-        {#if activeRoom.current_round > 0 && !busy && !activeRoom.summary_digest && primaryAction.label !== t.synthesizeVerdict}
-          <button type="button" class="btn-sec text-xs" onclick={synthesizeVerdict}>{t.synthesizeVerdict}</button>
-        {/if}
-
-        <button type="button" class="btn-main text-sm" onclick={primaryAction.fn}>
-          {primaryAction.label}
+        <button
+          type="button"
+          class="btn-main text-sm inline-flex items-center gap-1.5 shrink-0"
+          onclick={mode === "chat" ? () => sendComposer("smart") : primaryAction.fn}
+        >
+          <Send size={15} />
+          <span>{mode === "chat" ? t.send : primaryAction.label}</span>
         </button>
       </div>
 
-      <!-- Thin Status Line (SPEC §10.1) -->
+      <!-- Thin Status Line -->
       <div class="statusline">
         <button type="button" onclick={() => (showDrawer = true)}>
           {t.profile}: {activeRoom.discussion_profile === "economy" ? t.profileEconomy : activeRoom.discussion_profile === "deep" ? t.profileDeep : t.profileBalance} ▾
@@ -1025,15 +1524,74 @@
         </button>
         <button
           type="button"
+          class="inline-flex items-center gap-1"
+          style:color={activeRoom.web_search_enabled ? "var(--main)" : "var(--soft)"}
           onclick={async () => {
             const res = await patch(`/api/rooms/${activeRoom!.id}`, { web_search_enabled: !activeRoom!.web_search_enabled });
             activeRoom = res.room;
           }}
         >
-          🌐 {activeRoom.web_search_enabled ? t.internetOn : t.internetOff}
+          <Globe size={13} /> {activeRoom.web_search_enabled ? t.internetOn : t.internetOff}
         </button>
         <span>Кэш {roomStats.cachePct}%</span>
         <span>${roomStats.spent.toFixed(3)}{activeRoom.budget_limit_usd !== null ? ` / $${activeRoom.budget_limit_usd.toFixed(2)}` : ""}</span>
+      </div>
+    {/if}
+
+    <!-- Always-available Compact Floating Screen Assistant Widget (Ywon) -->
+    {#if mode !== "assistant" && activeRoom}
+      <div class="fixed bottom-1.5 right-3 z-30 flex flex-col items-end gap-2">
+        {#if widgetOpen}
+          <div class="w-[min(340px,calc(100vw-2rem))] rounded-2xl border shadow-2xl p-3 flex flex-col gap-2" style="background:var(--side);border-color:var(--main)">
+            <div class="flex items-center justify-between text-xs">
+              <strong class="inline-flex items-center gap-1.5"><Bot size={14} style="color:var(--main)" /> Экранный помощник Ювон</strong>
+              <div class="flex items-center gap-1">
+                <button type="button" class="ghost text-[11px] px-1.5 py-0.5" style="color:var(--main)" onclick={() => { widgetOpen = false; switchSection("assistant"); }}>
+                  Весь чат
+                </button>
+                <button type="button" class="ghost p-0.5" onclick={() => (widgetOpen = false)}><X size={13} /></button>
+              </div>
+            </div>
+            {#if widgetReply}
+              <div class="text-xs p-2.5 rounded-xl max-h-40 overflow-y-auto" style="background:var(--card)">
+                <MarkdownView content={widgetReply} roomId={activeRoom.id} />
+              </div>
+            {/if}
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="btn-sec p-2 shrink-0"
+                style:background={widgetRecording ? "var(--main)" : undefined}
+                style:color={widgetRecording ? "var(--on-main)" : undefined}
+                onclick={toggleWidgetVoice}
+                title="Сказать команду Ювону"
+              >
+                {#if widgetRecording}<MicOff size={14} />{:else}<Mic size={14} />{/if}
+              </button>
+              <input
+                class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border text-xs"
+                style="background:var(--field);border-color:var(--line)"
+                bind:value={widgetInput}
+                placeholder="Команда: «Открой YouTube», «Напомни…»"
+                onkeydown={(e) => e.key === "Enter" && sendWidgetCommand()}
+              />
+              <button type="button" class="btn-main p-2 shrink-0" disabled={widgetSending || !widgetInput.trim()} onclick={sendWidgetCommand}>
+                <Send size={13} />
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        <button
+          type="button"
+          class="px-2.5 py-1 rounded-full shadow-md border inline-flex items-center gap-1.5 text-xs font-semibold"
+          style="background:var(--side);border-color:var(--main);color:var(--ink)"
+          onclick={() => (widgetOpen = !widgetOpen)}
+          title="Вызвать экранного помощника Ювона из любого режима"
+        >
+          <Bot size={14} style="color:var(--main)" />
+          <span class="hidden sm:inline">Ювон</span>
+        </button>
       </div>
     {/if}
   </main>
@@ -1085,23 +1643,13 @@
   <CommandPalette
     roomId={activeRoom.id}
     onClose={() => (showPalette = false)}
-    onSelectRoom={(rid) => { loadRoom(rid); mode = "council"; }}
+    onSelectRoom={(rid) => loadRoom(rid, true)}
     onOpenFile={(p) => openWork("files", p)}
   />
 {/if}
 
-{#if showAssistant && activeRoom}
-  <AssistantModal
-    room={activeRoom}
-    {t}
-    onClose={() => (showAssistant = false)}
-    onSummonCouncil={() => { mode = "council"; toast("Совет собран"); }}
-    onToast={toast}
-  />
-{/if}
-
 {#if toastText}
-  <div class="fixed bottom-14 right-4 z-[60] px-4 py-2.5 rounded-xl text-sm shadow-xl border" style="background:var(--side);border-color:var(--main);color:var(--ink)">
+  <div class="fixed bottom-24 right-4 z-[60] px-4 py-2.5 rounded-xl text-sm shadow-xl border" style="background:var(--side);border-color:var(--main);color:var(--ink)">
     {toastText}
   </div>
 {/if}

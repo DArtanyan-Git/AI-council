@@ -36,6 +36,7 @@ packages = [
     "backend.voice",
     "backend.doctor",
     "backend.remote",
+    "backend.assistant_core",
 ]
 
 [tool.pytest.ini_options]

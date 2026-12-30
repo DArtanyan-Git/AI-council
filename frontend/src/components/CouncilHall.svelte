@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { ChevronDown, ChevronUp } from "@lucide/svelte";
   import { createHall } from "../hall/scene.js";
   import { loadCast, hasCast, GENIES, glowOf, stills } from "../hall/genies.js";
   import type { Dict } from "../lib/i18n";
@@ -18,7 +19,6 @@
     listeningMode: 0 | 1 | 2;
     t: Dict;
     onToggleCompact: () => void;
-    onRenameSeat: (seatId: string, name: string) => Promise<void>;
     onPortraitsReady?: (portraits: Record<string, string>) => void;
   }
 
@@ -32,7 +32,6 @@
     listeningMode,
     t,
     onToggleCompact,
-    onRenameSeat,
     onPortraitsReady,
   }: Props = $props();
 
@@ -42,8 +41,6 @@
   let loadingCast = $state(true);
   let anchors = $state<Record<string, number>>({});
   let portraits = $state<Record<string, string>>({});
-  let editingId = $state<string | null>(null);
-  let editingVal = $state("");
   let lastSeatKey = "";
 
   function seatHero(s: Seat, idx: number): string {
@@ -97,11 +94,12 @@
     lastSeatKey = key;
     const configs = room.seats.map((s, idx) => {
       const hero = hasCast ? seatHero(s, idx) : "";
+      const chosenColor = s.color || (hero ? glowOf(hero) : "") || FALLBACK_COLORS[idx % 5];
       return {
         id: s.id,
         hero,
         shape: SHAPES[idx % SHAPES.length],
-        color: hero ? glowOf(hero) || s.color || FALLBACK_COLORS[idx % 5] : s.color || FALLBACK_COLORS[idx % 5],
+        color: chosenColor,
       };
     });
     hall.setSeats(configs);
@@ -161,21 +159,15 @@
   });
 
   $effect(() => {
-    if (hall) {
-      hall.setTheme(theme);
-    }
+    if (hall) hall.setTheme(theme);
   });
 
   $effect(() => {
-    if (hall) {
-      hall.setCompact(compact || !has3d);
-    }
+    if (hall) hall.setCompact(compact || !has3d);
   });
 
   $effect(() => {
-    if (hall) {
-      hall.setListening(listeningMode);
-    }
+    if (hall) hall.setListening(listeningMode);
   });
 
   $effect(() => {
@@ -185,7 +177,6 @@
 
   $effect(() => {
     if (hall) {
-      // Touch reactive fields
       step;
       handoff;
       room.current_round;
@@ -193,19 +184,6 @@
       hall.update(buildHallState());
     }
   });
-
-  function startEdit(s: Seat) {
-    editingId = s.id;
-    editingVal = s.name;
-  }
-
-  async function commitEdit(s: Seat) {
-    const val = editingVal.trim();
-    editingId = null;
-    if (val && val !== s.name) {
-      await onRenameSeat(s.id, val);
-    }
-  }
 </script>
 
 <section class="scene" class:compact={compact || !has3d} aria-label={t.councilMode}>
@@ -222,27 +200,15 @@
       {#each room.seats as s (s.id)}
         {@const st = liveSeats[s.id]}
         <div
-          class="plate"
+          class="plate plate-compact"
           data-status={s.paused_reason ? "quota" : st?.status || "idle"}
           data-verdict={st?.status === "done" ? st.verdict : ""}
           style:transform={anchors[s.id] !== undefined ? `translateX(calc(-50% + ${anchors[s.id].toFixed(1)}px))` : "translateX(-9999px)"}
         >
-          {#if editingId === s.id}
-            <input
-              bind:value={editingVal}
-              maxlength="18"
-              aria-label="Имя участника"
-              onblur={() => commitEdit(s)}
-              onkeydown={(e) => {
-                if (e.key === "Enter") commitEdit(s);
-                if (e.key === "Escape") editingId = null;
-              }}
-            />
-          {:else}
-            <button type="button" title="Нажмите, чтобы переименовать" onclick={() => startEdit(s)}>
-              <b>{s.name}{#if s.is_executor} ✦{/if}</b>
-            </button>
-          {/if}
+          <span class="plate-name">
+            <span class="plate-dot" style:background={s.color || "var(--main)"}></span>
+            <b>{s.name}{#if s.is_executor} ✦{/if}</b>
+          </span>
           <span class="says">{sayText(st)}</span>
         </div>
       {/each}
@@ -269,11 +235,15 @@
   {#if has3d}
     <button
       type="button"
-      class="ghost fold-btn"
+      class="ghost fold-btn flex items-center gap-1"
       aria-expanded={!compact}
       onclick={onToggleCompact}
     >
-      {compact ? t.expandHall : t.foldHall}
+      {#if compact}
+        <ChevronDown size={14} /> {t.expandHall}
+      {:else}
+        <ChevronUp size={14} /> {t.foldHall}
+      {/if}
     </button>
   {/if}
 </section>

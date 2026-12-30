@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Brain, Check, ChevronDown, ChevronUp, Copy, Flag, Globe, Maximize2, Minimize2, Save } from "@lucide/svelte";
   import MarkdownView from "./MarkdownView.svelte";
   import { post } from "../lib/api";
   import type { Dict } from "../lib/i18n";
@@ -10,12 +11,27 @@
     portrait?: string;
     roomId: string;
     t: Dict;
+    collapsible?: boolean;
+    expanded?: boolean;
+    onToggleExpand?: () => void;
     onOpenFile?: (path: string, line?: number) => void;
     onOpenRollback?: (snapshotId: number, messageId: number) => void;
     onToast?: (msg: string) => void;
   }
 
-  let { message, seat, portrait = "", roomId, t, onOpenFile, onOpenRollback, onToast }: Props = $props();
+  let {
+    message,
+    seat,
+    portrait = "",
+    roomId,
+    t,
+    collapsible = false,
+    expanded = false,
+    onToggleExpand,
+    onOpenFile,
+    onOpenRollback,
+    onToast,
+  }: Props = $props();
   let copied = $state(false);
   let showMemory = $state(false);
   let showDiff = $state(false);
@@ -28,6 +44,8 @@
   const citations = $derived(message.meta?.memory_citations || []);
   const changes = $derived(message.meta?.changes || null);
   const tools = $derived(message.meta?.tools || []);
+  const isLong = $derived((message.content || "").length > 340);
+  const isCollapsed = $derived(collapsible && !expanded);
 
   const verdictBadge: Record<string, string> = {
     agree: "За",
@@ -81,14 +99,16 @@
   class:agree={verdict === "agree"}
   class:partial={verdict === "partial"}
   class:disagree={verdict === "disagree"}
+  class:collapsed-card={isCollapsed}
+  class:expanded-full={collapsible && expanded}
   style:border-color={message.is_error ? "var(--risk)" : undefined}
 >
   <header class="flex items-center gap-2.5">
     {#if portrait}
-      <img src={portrait} alt={message.sender_label} class="w-10 h-10 rounded-xl object-cover shrink-0" style="background:var(--field)" />
+      <img src={portrait} alt={message.sender_label} class="w-9 h-9 rounded-xl object-cover shrink-0" style="background:var(--field)" />
     {:else}
       <div
-        class="w-10 h-10 rounded-xl grid place-items-center font-semibold shrink-0"
+        class="w-9 h-9 rounded-xl grid place-items-center font-semibold shrink-0"
         style:background={`color-mix(in srgb, ${seat?.color || "var(--main)"} 22%, var(--field))`}
       >
         {message.sender_label[0]}
@@ -131,15 +151,35 @@
         </div>
       {/if}
     </div>
-    <div class="flex items-center gap-1 shrink-0">
-      <button type="button" class="ghost text-xs" onclick={copyFull} title={t.copyAll}>
-        {copied ? t.copied : "📋"}
+    <div class="flex items-center gap-0.5 shrink-0">
+      {#if collapsible && onToggleExpand}
+        <button
+          type="button"
+          class="ghost p-1.5"
+          onclick={onToggleExpand}
+          title={expanded ? "Свернуть карточку" : "Развернуть на всю ширину"}
+        >
+          {#if expanded}
+            <Minimize2 size={15} />
+          {:else}
+            <Maximize2 size={15} />
+          {/if}
+        </button>
+      {/if}
+      <button type="button" class="ghost p-1.5" onclick={copyFull} title={t.copyAll}>
+        {#if copied}
+          <Check size={15} />
+        {:else}
+          <Copy size={15} />
+        {/if}
       </button>
-      <button type="button" class="ghost text-xs" onclick={saveToFile} title={t.saveToFile}>💾</button>
+      <button type="button" class="ghost p-1.5" onclick={saveToFile} title={t.saveToFile}>
+        <Save size={15} />
+      </button>
     </div>
   </header>
 
-  {#if tools.length}
+  {#if tools.length && !isCollapsed}
     <div class="flex flex-wrap gap-1.5">
       {#each tools.slice(0, 8) as tool}
         <span class="text-xs px-2 py-0.5 rounded-lg" style="background:var(--field);color:var(--soft)">
@@ -149,9 +189,25 @@
     </div>
   {/if}
 
-  <MarkdownView content={message.content} {roomId} {onOpenFile} {onToast} />
+  <div class="card-content-wrap" class:is-clamped={isCollapsed}>
+    <MarkdownView content={message.content} {roomId} {onOpenFile} {onToast} />
+  </div>
 
-  {#if message.meta?.images?.length}
+  {#if collapsible && onToggleExpand && (isLong || isCollapsed)}
+    <button
+      type="button"
+      class="btn-sec text-xs w-full flex items-center justify-center gap-1.5 py-1.5 mt-auto"
+      onclick={onToggleExpand}
+    >
+      {#if expanded}
+        <ChevronUp size={14} /> Свернуть
+      {:else}
+        <ChevronDown size={14} /> Развернуть целиком
+      {/if}
+    </button>
+  {/if}
+
+  {#if !isCollapsed && message.meta?.images?.length}
     <div class="flex flex-wrap gap-2">
       {#each message.meta.images as img}
         <img src={img.url} alt={img.name} class="max-h-52 rounded-xl border" style="border-color:var(--line)" />
@@ -159,22 +215,25 @@
     </div>
   {/if}
 
-  {#if stance && (stance.summary || stance.risks?.length)}
+  {#if !isCollapsed && stance && (stance.summary || stance.risks?.length)}
     <footer class="text-sm pt-2 border-t flex flex-col gap-1" style="border-color:var(--line)">
       {#if stance.summary}
         <div style="color:var(--soft)">{stance.summary}</div>
       {/if}
       {#if stance.risks?.length}
         {#each stance.risks as risk}
-          <div style="color:var(--risk-text)">⚑ {t.minorityRisk}: {risk}</div>
+          <div class="flex items-start gap-1.5" style="color:var(--risk-text)">
+            <Flag size={14} class="shrink-0 mt-0.5" />
+            <span>{t.minorityRisk}: {risk}</span>
+          </div>
         {/each}
       {/if}
     </footer>
   {/if}
 
-  {#if sources.length}
+  {#if !isCollapsed && sources.length}
     <div class="flex flex-wrap items-center gap-1.5 text-xs pt-1">
-      <span style="color:var(--soft)">🌐 {t.webSources}:</span>
+      <span class="flex items-center gap-1" style="color:var(--soft)"><Globe size={13} /> {t.webSources}:</span>
       {#each sources as src}
         <button
           type="button"
@@ -188,10 +247,11 @@
     </div>
   {/if}
 
-  {#if citations.length}
+  {#if !isCollapsed && citations.length}
     <div class="text-xs pt-1">
-      <button type="button" class="ghost text-xs px-1.5 py-0.5" onclick={() => (showMemory = !showMemory)}>
-        🧠 {t.memorySources}: {citations.length} {showMemory ? "▴" : "▾"}
+      <button type="button" class="ghost text-xs px-1.5 py-0.5 flex items-center gap-1" onclick={() => (showMemory = !showMemory)}>
+        <Brain size={13} /> {t.memorySources}: {citations.length}
+        {#if showMemory}<ChevronUp size={12} />{:else}<ChevronDown size={12} />{/if}
       </button>
       {#if showMemory}
         <div class="mt-1.5 grid gap-1.5 pl-2 border-l-2" style="border-color:var(--main)">
@@ -206,7 +266,7 @@
     </div>
   {/if}
 
-  {#if changes && changes.files?.length}
+  {#if !isCollapsed && changes && changes.files?.length}
     <div class="pt-2 border-t flex flex-col gap-2" style="border-color:var(--line)">
       <div class="flex items-center justify-between flex-wrap gap-2 text-xs">
         <span style="color:var(--soft)">
