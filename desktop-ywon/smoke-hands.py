@@ -146,6 +146,7 @@ def _(d: Desk) -> str:
 @step("take a picture of the screen")
 def _(d: Desk) -> str:
     shot = d.hands("screen.capture")
+    assert len(shot["image"]) > 20_000, "the picture is empty"
     return f'{shot["width"]}x{shot["height"]}'
 
 

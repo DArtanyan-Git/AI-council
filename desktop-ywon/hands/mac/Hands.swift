@@ -318,7 +318,8 @@ func picture(_ w: Win?) throws -> CGImage {
     defer { try? FileManager.default.removeItem(atPath: file) }
     // The system tool and not CGWindowListCreateImage: that one is gone from the newer SDKs
     try run("/usr/sbin/screencapture", ["-x", "-t", "png"] + (w.map { ["-o", "-l", String($0.id)] } ?? ["-m"]) + [file])
-    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: file) as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+    // Into the memory first: a picture opened from a file is read only when it is drawn, and by then the file is gone and all is black
+    guard let data = FileManager.default.contents(atPath: file), let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
         throw Fail("could not take a picture of the window")
     }
     return image
