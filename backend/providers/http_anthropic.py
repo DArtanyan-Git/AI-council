@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator
 import anthropic
 
 from .base import Usage, is_quota_error
-from .http_common import IMAGE, ApiError, Call, HttpProvider, ModelInfo, Reply, ToolCall, image_data, retry_after
+from .http_common import IMAGE, ApiError, Call, HttpProvider, ModelInfo, Reply, ToolCall, image_data, kept, retry_after
 
 MAX_TOKENS = 64_000
 CACHE = {"type": "ephemeral"}
@@ -61,12 +61,12 @@ def translate(exc: anthropic.APIError) -> ApiError:
 class AnthropicProvider(HttpProvider):
     def client(self) -> anthropic.AsyncAnthropic:
         # Repeating is left to HttpProvider: it shows the pause to the user.
-        return anthropic.AsyncAnthropic(api_key=self.key() or "", base_url=self.base_url, max_retries=0)
+        key = self.key() or ""
+        return kept((self.base_url, key), lambda: anthropic.AsyncAnthropic(api_key=key, base_url=self.base_url, max_retries=0))
 
     async def fetch_catalog(self) -> list[ModelInfo]:
         try:
-            async with self.client() as client:
-                return [self._model(m) async for m in client.beta.models.list(limit=100)]
+            return [self._model(m) async for m in self.client().beta.models.list(limit=100)]
         except anthropic.APIError as exc:
             raise translate(exc) from exc
 
@@ -112,7 +112,7 @@ class AnthropicProvider(HttpProvider):
                 for t in call.tools
             ]
         try:
-            async with self.client() as client, client.beta.messages.stream(
+            async with self.client().beta.messages.stream(
                 model=call.model,
                 max_tokens=min(MAX_TOKENS, call.info.max_output or MAX_TOKENS),
                 system=[{"type": "text", "text": t, "cache_control": CACHE} for t in call.system],

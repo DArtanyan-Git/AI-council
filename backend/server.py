@@ -41,7 +41,7 @@ from .workspace.snapshots import SnapshotError, Snapshots
 
 _DIST_DIR = config.RESOURCE_ROOT / "frontend" / "dist"
 FRONTEND_DIR = _DIST_DIR if (_DIST_DIR / "index.html").is_file() else (config.RESOURCE_ROOT / "frontend")
-CHARACTERS_DIR = config.RESOURCE_ROOT / "characters"
+CHARACTERS_DIR = config.shell_root() / "characters"
 DOCS_DIR = config.RESOURCE_ROOT / "docs"
 
 
@@ -91,6 +91,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     await telegram_bot.stop()
     await tunnel_manager.stop()
     await assistant_core.dialog.stop()
+    await assistant_core.talk.conversation.close()
     await asyncio.to_thread(assistant_core.overlay.overlay_manager.stop)
     await asyncio.to_thread(assistant_core.hands.helper.stop)
     await asyncio.to_thread(assistant_core.local_brain.engine.stop)
@@ -1847,7 +1848,7 @@ async def api_get_character() -> dict[str, Any]:
         "settings": core.character.get_settings(),
         "voices": [{"id": k, "lang": lang, "label": label, "pack": pack, "ready": bool(core.packs.find(pack))} for k, (lang, label, pack) in core.character.VOICES.items()],
         "targets": [{"id": k, "name": t.name, "cli": t.cli} for k, t in core.companion.TARGETS.items()],
-        "hands": core.hands.available(), "brain_ready": core.local_brain.ready(),
+        "hands": core.hands.available(), "brain_ready": core.local_brain.ready(), "mac": sys.platform == "darwin",
     }
 
 
@@ -1916,12 +1917,33 @@ async def api_packs_remove(part_id: str) -> dict[str, Any]:
 
 @app.post("/api/assistant/brain/warm", dependencies=[Depends(_only_local_pc)])
 async def api_brain_warm() -> dict[str, Any]:
-    """The first reading of the rules takes a slow processor a minute, so it is done before the first question."""
-    core = assistant_core
-    if not core.local_brain.ready() or not core.dialog.local_brain_answers():
-        return {"ok": False}
-    box = core.toolbox.AssistantToolBox(storage.ensure_assistant_room()["id"], core.dialog.ask_user, short=True)
-    orchestrator._in_background(core.local_brain.warm(box))
+    """The character has appeared or has heard its name: whoever answers now gets ready before the question."""
+    orchestrator._in_background(_warm())
+    return {"ok": True}
+
+
+async def _warm() -> None:
+    try:
+        await assistant_core.dialog.warm()
+    except Exception as exc:  # nobody is waiting for this. The question itself will tell what is wrong
+        print(f"warm: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+class HeardReq(BaseModel):
+    pause: float | None = None  # silence after the phrase
+    hearing: float | None = None  # speech to text
+    voice: float | None = None  # text to the first sound
+    sound: float | None = None  # from the end of the phrase to the first sound: what the user feels
+
+
+@app.get("/api/assistant/timings")
+async def api_assistant_timings() -> dict[str, Any]:
+    return assistant_core.talk.summary()
+
+
+@app.post("/api/assistant/timings", dependencies=[Depends(_only_local_pc)])
+async def api_assistant_heard(req: HeardReq) -> dict[str, Any]:
+    assistant_core.talk.heard(req.model_dump(exclude_none=True))
     return {"ok": True}
 
 

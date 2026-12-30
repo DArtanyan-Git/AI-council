@@ -11,6 +11,7 @@ const {computePlacement,clampInto}=require('./vendor/placement.cjs');
 const {glowHex}=require('./vendor/rules.cjs');
 const {Shell,applicationMenu}=require('./shell.cjs');
 const {VoiceHost}=require('./voice-host.cjs');
+const native=require('./native.cjs');
 const vendor=join(__dirname,'vendor');
 const assets=join(__dirname,'..','characters','ywon_original');
 const profile=process.env.COUNCIL_YWON_PROFILE;
@@ -18,14 +19,15 @@ const mode=process.env.COUNCIL_SHELL_MODE||'widget';
 const smoke=process.env.COUNCIL_SMOKE==='1';
 fs.mkdirSync(profile,{recursive:true});
 app.setPath('userData',profile);
-if(process.platform==='win32')app.setAppUserModelId('AI.Council');
+if(native.windows)app.setAppUserModelId('AI.Council');
+if(native.mac)app.setName('AI Council'); // the menu in the bar
 protocol.registerSchemesAsPrivileged([{scheme:'ywon',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 const configFile=join(profile,'view.json');
 // The server keeps the settings (backend/assistant_core/character.py). This copy shows the character before it answers.
 let settings={mode:'character',size:'medium',placement:'corner',corner:'bottom-right',freePos:null,opacity:100,glow:'brand',energy:50,
   bubbleShow:true,lookAtCursor:true,quickBar:true,fullscreen:'hide',sleepAfterSec:120,lowPower:false,
   voiceEnabled:true,voiceId:'vosk-female_1',voiceIdEn:'en_US-ljspeech',wakeName:true,wakeSensitivity:'normal',wakeReply:true,keepListening:true,
-  listenPauseMs:1500,punctuation:true,sayStress:{},pttKey:'capslock',talkHotkey:'Ctrl+Alt+Y',stopHotkey:'Ctrl+Alt+Q',address:'ty',userName:'',greet:true,celebrate:true};
+  listenPauseMs:1500,punctuation:true,sayStress:{},pttKey:process.platform==='darwin'?'ralt':'capslock',talkHotkey:'Ctrl+Alt+Y',stopHotkey:'Ctrl+Alt+Q',address:'ty',userName:'',greet:true,celebrate:true};
 try{Object.assign(settings,JSON.parse(fs.readFileSync(configFile,'utf8')))}catch{}
 const character=JSON.parse(fs.readFileSync(join(assets,'character.json'),'utf8'));
 let origin='',overlay,overlayKind='',bubble,controller,quick,cards,marks,shell,voice,hands,drag,hit=false,composing=false,hover=false;
@@ -61,6 +63,8 @@ function floating(n,width,h){
     webPreferences:{preload:preload(n),contextIsolation:true,sandbox:true,nodeIntegration:false,backgroundThrottling:false}});
   lock(w);
   w.setAlwaysOnTop(true,'screen-saver');
+  // On a Mac every desktop and every full-screen program is a space of its own. The character goes along
+  if(native.mac)w.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true});
   w.setIgnoreMouseEvents(true,{forward:true});
   return w;
 }
@@ -167,12 +171,22 @@ function notice(line,note){
   if(!line||!present()||settings.mode==='quiet')return;
   send(bubble,'ywon:event',{type:'speech',text:line,note,id:'s'+Date.now(),durationMs:Math.max(2400,Math.min(60000,line.length*65))});
 }
+const shown=()=>settings.bubbleShow||composing||!voice.fromVoice;
+// A sentence of an answer that is still being written: it is spoken at once, and the bubble grows
+let growing={id:'',text:''};
+function say({id,text:line}){
+  if(!present()||settings.mode==='quiet')return;
+  growing=growing.id===id?{id,text:growing.text+' '+line}:{id,text:line};
+  const said=voice.sayMore(id,line);
+  if(!said||shown())notice(growing.text);
+}
 // An answer is spoken. The text is shown when the user wants the bubble, has typed the question, or there is no voice
-function reply({text:line}){
+function reply({text:line,said:id}){
   base='idle';
-  const s=voice.status(),here=present()&&settings.mode!=='quiet',said=here&&voice.say(line);
+  const s=voice.status(),here=present()&&settings.mode!=='quiet',said=here&&(voice.sayEnd(id)||voice.say(line));
+  voice.answered();
   const loading=!said&&settings.voiceEnabled&&s.running&&!s.caps;
-  if(!said||settings.bubbleShow||composing||!voice.fromVoice)notice(line,loading?text('Голос ещё загружается','The voice is still loading'):undefined);
+  if(!said||shown())notice(line,loading?text('Голос ещё загружается','The voice is still loading'):undefined);
   if(!said&&!loading&&settings.voiceEnabled&&here)action('speak',line);
   setState();
 }
@@ -270,11 +284,11 @@ function setState(active=true){
 // A film or a game over the whole screen: the character steps aside
 async function watchFullscreen(){
   let on=false;
-  if(process.platform==='win32'&&settings.fullscreen==='hide'&&present()&&settings.mode!=='quiet'){
-    hands??=new (require('./vendor/pc-core.cjs').HandsClient)(join(__dirname,'hands','ywon-hands.exe'));
+  if(native.hands&&settings.fullscreen==='hide'&&present()&&settings.mode!=='quiet'){
+    hands??=new (require('./vendor/pc-core.cjs').HandsClient)(native.hands);
     const front=await hands.call('foreground',{exclude_pids:[process.pid]}).catch(()=>null);
     if(front?.fullscreen&&overlay){
-      const [x,y]=front.monitor,there=screen.getDisplayNearestPoint(screen.screenToDipPoint({x:x+1,y:y+1}));
+      const [x,y]=front.monitor,at={x:x+1,y:y+1},there=screen.getDisplayNearestPoint(native.windows?screen.screenToDipPoint(at):at);
       on=there.id===screen.getDisplayMatching(overlay.getBounds()).id;
     }
   }
@@ -297,7 +311,7 @@ function command(ev){
 const handlers={
   state(value){base=value;if(value==='thinking')voice.waiting();setState()},
   notice:value=>notice(value),
-  reply,
+  reply,say,
   event,
   level:value=>{if(!voice.speaks())send(overlay,'overlay:level',value)},
   mouth:value=>{if(!voice.speaks())send(overlay,'overlay:mouth',value)},
@@ -412,7 +426,9 @@ async function start(){
       event(on?{type:'speech',emotion:line.includes('!')?'happy':line.includes('?')?'curious':'neutral'}:{type:'speech-end'});
       setState();
     },
-    listening:()=>setState(),
+    // Whoever answers gets ready while the person is still speaking
+    listening(on){if(on)action('ready');setState()},
+    timing:took=>action('timing',took),
     failed:line=>notice(line,text('Не получилось сказать вслух','Could not be spoken')),
     notice,noVoice,ready:s=>{shell.refresh();if(!s.caps.loading.length&&s.caps.punct!=='loading')warm()}});
   shell=new Shell({mode,profile,origin:()=>origin,text,settings:()=>settings,menu:trayItems,home:()=>action('open','assistant'),changed:refresh});
@@ -452,6 +468,7 @@ async function start(){
   powerMonitor.on('lock-screen',()=>voice.setLocked(true));
   powerMonitor.on('unlock-screen',()=>voice.setLocked(false));
 }
+app.on('activate',()=>{if(mode!=='widget')shell?.open()}); // a click on the icon in the Dock
 app.on('before-quit',()=>{if(shell)shell.quitting=true});
 app.on('will-quit',()=>{
   globalShortcut.unregisterAll();

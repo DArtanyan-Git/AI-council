@@ -20,7 +20,7 @@ After attaching, restart the chosen program once so that it finds the connection
 The setup wizard and Character → Downloads offer the sets. Everything runs on your computer, and sound is never sent anywhere.
 
 - **Hearing and voice:** speech recognition, the wake name, one or several voices.
-- **Built-in model** (Qwen3 4B, 2.5 GB on the disk): answers and simple tasks without keys or subscriptions. It needs about 3 GB of free memory. On a slow two-core processor an answer takes 15–40 seconds and the first load several minutes. For hard questions connect a subscription or an API.
+- **Built-in model** (Qwen3 4B, 2.5 GB on the disk): answers and simple tasks without keys or subscriptions. It needs about 3 GB of free memory. With a separate graphics card of 4 GB or on a Mac with Apple Silicon the model uses it by itself. On a slow two-core computer with such a card an answer takes 10–15 seconds, without it up to 40. The very first start takes several minutes, the next ones are quicker. For hard questions connect a subscription or an API.
 
 Common commands are carried out at once, without the model.
 
@@ -34,6 +34,22 @@ Call it by name, hold the talk key, or type.
 
 These run at once in Russian. In English most requests about the computer go through a model, so they take longer.
 
-Closing windows, sending messages and Windows commands always wait for your approval on a card. What is allowed at all is decided in Settings → Security.
+Closing windows, sending messages and system commands always wait for your approval on a card. What is allowed at all is decided in Settings → Security.
 
-> Control of windows and input works only on Windows. From a phone the character answers but does not control the computer.
+> Control of the computer works on Windows and macOS. From a phone the character answers but does not control the computer.
+
+## Speed
+
+Commands for the computer and the app ("open notepad", "make it quieter", "open settings") need no model and run at once. Questions go to the connected model: its program is open in advance, and the answer is spoken sentence by sentence without waiting for the end. The character hands long work to the strong model in the background and tells you when it is ready.
+
+In Settings → Character → Who thinks you can choose the **pace of the conversation** and see how long the last answers took.
+
+## Permissions on a Mac
+
+macOS asks for access when it is first needed. All of it is in System Settings → Privacy & Security, the program is called AI Council.
+
+- **Microphone:** to hear the name and the commands.
+- **Accessibility:** windows, keys, the mouse, and the key to hold and talk.
+- **Screen Recording:** to read or show what is on the screen. Restart the app after switching it on.
+
+The key to hold and talk is the right Option (⌥): Caps Lock on a Mac does not tell that it was released. Shortcuts are pressed the Mac way: "Ctrl+C" becomes "⌘C". Until the app has a signature of Apple, macOS may ask for the permissions again after an update.

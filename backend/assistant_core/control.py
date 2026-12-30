@@ -361,7 +361,7 @@ def _settings() -> dict[str, Setting]:
         "permission.read_screen": _permission("read_screen", "видеть экран, окна и буфер обмена"),
         "permission.input_control": _permission("input_control", "управлять окнами, вводом и звуком"),
         "permission.app_control": _permission("app_control", "управлять AI Council"),
-        "permission.shell": _permission("shell", "выполнять команды Windows, каждую с карточкой"),
+        "permission.shell": _permission("shell", "выполнять команды системы, каждую с карточкой"),
         "room.title": _room("title", "название комнаты", "текст"),
         "room.project_dir": _room("project_dir", "папка проекта", "полный путь"),
         "room.discussion_mode": _room("discussion_mode", "ход обсуждения", "sync_round|sequential"),
@@ -423,7 +423,9 @@ async def change(name: str, value: Any, room: str = "", *, confirm: Confirm) -> 
 # ---------- Window, overview, memory ----------
 
 async def open_section(section: str = "council", room_id: str = "") -> str:
-    name = section if section in SECTIONS else f"settings:{section}" if f"settings:{section}" in SECTIONS else ""
+    # A small model writes the name it sees on the screen or only a part of the id
+    want = section.casefold().replace("→", " ").split()[-1:] or ["council"]
+    name = section if section in SECTIONS else next((k for k, title in SECTIONS.items() if want[0].rpartition(":")[2] == k.rpartition(":")[2] or want[0] in title.casefold()), "")
     if not name:
         raise ControlError(f"Разделы: {', '.join(SECTIONS)}.")
     await _server().open_window(name, room_id)

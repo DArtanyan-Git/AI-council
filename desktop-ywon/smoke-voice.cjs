@@ -17,10 +17,14 @@ app.whenReady().then(async()=>{
   const voice=main.voice(),seen={};
   const inner=voice.onMessage.bind(voice);
   voice.onMessage=m=>{
-    if(m.t!=='speak-chunk')log(m.t,JSON.stringify(m.text??m.mode??m.speaking??(m.caps?{speaks:voice.speaks(),kws:m.caps.kws}:'')));
     (seen[m.t]??=[]).push(m);
     inner(m);
+    if(m.t!=='speak-chunk')log(m.t,JSON.stringify(m.text??m.mode??m.speaking??(m.caps?{speaks:voice.speaks(),kws:m.caps.kws}:m.ttsMs?{ttsMs:m.ttsMs}:'')));
   };
+  // What the character feels like: from the last sound of the phrase to the first sound of the answer
+  const timing=voice.deps.timing;
+  voice.deps.timing=t=>{log('TIMING',JSON.stringify(t));timing(t)};
+  for(const name of ['say','sayMore','sayEnd']){const own=voice[name].bind(voice);voice[name]=(...a)=>{const r=own(...a);log(name,JSON.stringify(a).slice(0,90),r);return r}}
   await check(()=>voice.hears(),40);
   await check(()=>voice.status().wake,20);
   await check(()=>seen['wake-heard'],60);

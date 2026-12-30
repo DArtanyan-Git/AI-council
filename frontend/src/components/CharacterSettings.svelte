@@ -52,11 +52,20 @@
     const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win"].filter(Boolean);
     if (key && mods.length) save({ [name]: [...mods, key].join("+") });
   }
+  // A Mac has no such keys, and Caps Lock there does not tell that it is still held
+  const keysOf = (name: string) => Object.entries((c.options as Record<string, Record<string, string>>)[name])
+    .filter(([value]) => name !== "pttKey" || !store.characterInfo?.mac || !["capslock", "pause", "scroll"].includes(value))
+    .map(([value, label]) => [value, name === "pttKey" && store.characterInfo?.mac ? label.replace("Ctrl", "Control ⌃").replace("Alt", "Option ⌥") : label]);
+  type Pace = { who: string; count: number; pause: number | null; hearing: number | null; sentence: number | null; sound: number | null; total: number | null };
+  let paces = $state<Pace[]>([]);
+  const readPace = () => get("/api/assistant/timings").then((d) => (paces = d.groups)).catch(() => {});
+  const seconds = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} ${c.sec}`);
   const readVoice = async () => { live = (await shell?.voice().catch(() => null)) ?? null; };
   let timer: ReturnType<typeof setInterval> | undefined;
   onMount(() => {
     store.loadCharacter().catch((e: any) => onToast(e.message));
     get("/api/desktop/settings").then((d) => (desk = d)).catch(() => {});
+    void readPace();
     if (shell) { void readVoice(); timer = setInterval(readVoice, 1500); }
   });
   onDestroy(() => clearInterval(timer));
@@ -73,7 +82,7 @@
     <span>{(c.fields as Record<string, string>)[name]}</span>
     <select class="px-2 py-1.5 rounded-lg border text-xs" style="background:var(--field);border-color:var(--line)" value={String(s[name])}
       onchange={(e) => { const v = (e.target as HTMLSelectElement).value; save({ [name]: typeof s[name] === "number" ? Number(v) : v }); }}>
-      {#each Object.entries((c.options as Record<string, Record<string, string>>)[name]) as [value, label] (value)}<option {value}>{label}</option>{/each}
+      {#each keysOf(name) as [value, label] (value)}<option {value}>{label}</option>{/each}
     </select>
   </label>
 {/snippet}
@@ -178,6 +187,16 @@
       <div class="card">
         {@render select("brain")}
         {#if s.brain === "local" && !store.characterInfo?.brain_ready}<p style="color:var(--risk-text)">{c.brainMissing}</p>{/if}
+        {#if s.brain !== "local"}{@render select("pace")}<p style="color:var(--soft)">{c.paceHint}</p>{/if}
+        {#if paces.length}
+          <div class="flex flex-col gap-1.5 pt-2 border-t overflow-x-auto" style="border-color:var(--line)">
+            <span>{c.speed}</span>
+            <table class="text-left">
+              <thead style="color:var(--soft)"><tr>{#each c.speedColumns as name (name)}<th class="pr-3 font-normal">{name}</th>{/each}</tr></thead>
+              <tbody>{#each paces as p (p.who)}<tr><td class="pr-3">{p.who} · {p.count}</td><td class="pr-3">{seconds(p.hearing)}</td><td class="pr-3">{seconds(p.sentence ?? p.total)}</td><td class="pr-3">{seconds(p.sound)}</td><td class="pr-3">{seconds(p.total)}</td></tr>{/each}</tbody>
+            </table>
+          </div>
+        {/if}
       </div>
     </section>
 

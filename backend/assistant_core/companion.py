@@ -24,17 +24,17 @@ NONE = "ai_council"
 @dataclass(frozen=True)
 class Target:
     name: str
-    exes: tuple[str, ...]  # programs whose open window means that the app is in use
+    exes: tuple[str, ...]  # programs whose open window means that the app is in use; the names without .exe are those of macOS
     cli: bool = False  # AI Council can ask it directly (cli_<id>)
 
 
 TARGETS = {
-    "claude": Target("Claude", ("claude.exe",), True),
-    "codex": Target("Codex", ("codex.exe",), True),
-    "antigravity": Target("Antigravity", ("antigravity.exe", "antigravity ide.exe"), True),
-    "cursor": Target("Cursor", ("cursor.exe",)),
-    "vscode": Target("VS Code", ("code.exe", "code - insiders.exe")),
-    "windsurf": Target("Windsurf", ("windsurf.exe",)),
+    "claude": Target("Claude", ("claude.exe", "claude"), True),
+    "codex": Target("Codex", ("codex.exe", "codex"), True),
+    "antigravity": Target("Antigravity", ("antigravity.exe", "antigravity ide.exe", "antigravity", "antigravity ide"), True),
+    "cursor": Target("Cursor", ("cursor.exe", "cursor")),
+    "vscode": Target("VS Code", ("code.exe", "code - insiders.exe", "visual studio code", "visual studio code - insiders")),
+    "windsurf": Target("Windsurf", ("windsurf.exe", "windsurf")),
 }
 PING_TTL = 25.0  # the bridge reports every 8 seconds
 

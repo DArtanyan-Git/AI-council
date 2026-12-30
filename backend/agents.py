@@ -12,7 +12,7 @@ import urllib.parse
 from contextlib import aclosing, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Coroutine
+from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine
 
 from . import config, connections, memory, project_context, seats, storage
 from .connections import MCP_APPS
@@ -34,6 +34,7 @@ from .orchestrator import (
 )
 from .orchestrator.budget import estimate_max_cost
 from .providers import REGISTRY, BaseProvider, CouncilTools, Quota, TurnRequest, TurnResult
+from .providers.base import StreamEvent
 from .providers.http_common import HttpProvider, estimate_tokens, is_local_url
 from .providers.local_tools import ToolBox
 from .security import paths as safe_paths
@@ -1738,8 +1739,12 @@ class CouncilOrchestrator:
             await self.broadcast({"type": "project_files_maybe_changed", "room_id": room_id})
         return result
 
-    async def _run_turn(self, room_id: str, seat: dict[str, Any], req: TurnRequest, title: str = "") -> TurnResult:
-        """Run one turn of a member, showing each step live. Cancelling the task also stops the member."""
+    async def _run_turn(
+        self, room_id: str, seat: dict[str, Any], req: TurnRequest, title: str = "", *,
+        events: AsyncIterator[StreamEvent] | None = None, on_text: Callable[[str | None], Awaitable[None]] | None = None,
+    ) -> TurnResult:
+        """Run one turn of a member, showing each step live. Cancelling the task also stops the member.
+        `events`: the turn of a program that is already open. `on_text` gets the answer as it appears, None before a tool."""
         provider = connections.resolve(seat["provider_id"])
         title = title or seat["name"]
         shown = None
@@ -1761,8 +1766,10 @@ class CouncilOrchestrator:
                 "text": chunk,
             })
 
-        async with aclosing(provider.stream(req)) as events:
-            async for ev in events:
+        async with aclosing(events or provider.stream(req)) as steps:
+            async for ev in steps:
+                if on_text and ev.type in ("text_delta", "tool_call"):
+                    await on_text(ev.text if ev.type == "text_delta" else None)
                 if ev.type == "text_delta" and ev.text:
                     delta_buf.append(ev.text)
                     if time.monotonic() - last_flush >= 0.06 or len(delta_buf) >= 12:

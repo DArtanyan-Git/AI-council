@@ -1,4 +1,4 @@
-"""AI Council Windows Desktop Launcher — starts the local server and opens a standalone desktop window."""
+"""AI Council Desktop Launcher — starts the local server and opens a standalone desktop window."""
 
 from __future__ import annotations
 
@@ -43,6 +43,10 @@ def _setup_streams() -> None:
 
 
 def _show_error_box(title: str, msg: str) -> None:
+    if sys.platform == "darwin":
+        script = "on run argv\ndisplay alert (item 1 of argv) message (item 2 of argv) as critical\nend run"
+        subprocess.run(["/usr/bin/osascript", "-e", script, title, msg], check=False, capture_output=True)
+        return
     try:
         ctypes.windll.user32.MessageBoxW(0, msg, title, 0x10)
     except Exception:
@@ -138,7 +142,7 @@ def main(shown: Callable[[], None] = lambda: None) -> None:
     _setup_streams()
     os.chdir(str(APP_ROOT))
 
-    parser = argparse.ArgumentParser(description="AI Council Windows Desktop App")
+    parser = argparse.ArgumentParser(description="AI Council Desktop App")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--server-only", action="store_true", help="Run only the backend HTTP/WS server without opening a window.")
     parser.add_argument("--companion", action="store_true", help="Only the character for the AI app it is attached to, without the main window.")

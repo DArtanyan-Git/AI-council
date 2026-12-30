@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,29 @@ def data_dir() -> Path:
         return Path.home() / "Library" / "Application Support" / APP_NAME
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return Path(base) / "ai-council"
+
+
+def shell_root() -> Path:
+    """The folder with desktop-ywon, characters and assets. In the Mac app they travel as one archive: Electron.app is full of
+    links and signatures that a copy into another bundle breaks. The first start of a version unpacks it."""
+    archive = next(RESOURCE_ROOT.glob("shell-*.tar"), None)
+    if archive is None:
+        return RESOURCE_ROOT
+    place = data_dir() / "runtime" / archive.stem
+    if not place.is_dir():
+        place.parent.mkdir(parents=True, exist_ok=True)
+        draft = place.with_name(f"{place.name}.{os.getpid()}")
+        with tarfile.open(archive) as tar:
+            tar.extractall(draft, filter="tar")
+        try:
+            draft.rename(place)
+        except OSError:  # another start was faster
+            if not place.is_dir():
+                raise
+        for other in place.parent.iterdir():
+            if other != place:
+                shutil.rmtree(other, ignore_errors=True)
+    return place
 
 
 def db_path() -> Path:

@@ -2,10 +2,11 @@
 //   app        the shortcut: window + tray + character
 //   companion  started by the bridge of an attached AI app: character + tray, the window opens when asked
 //   widget     only the character: the window belongs to a browser or to Tauri
-const {app,BrowserWindow,Menu,Tray,nativeImage,nativeTheme,screen,shell:os}=require('electron');
+const {app,BrowserWindow,Menu,Notification,Tray,nativeImage,nativeTheme,screen,shell:os}=require('electron');
 const fs=require('node:fs');
 const {join}=require('node:path');
 const GRACE=20000,GONE=12000;
+const mac=process.platform==='darwin';
 
 function firstBounds(area){
   const width=Math.min(1280,Math.round(area.width*.8)),height=Math.min(840,Math.round(area.height*.86));
@@ -29,7 +30,10 @@ class Shell{
     this.since=Date.now();this.aliveAt=0;
     this.file=join(deps.profile,'window-state.json');
     try{this.state=JSON.parse(fs.readFileSync(this.file,'utf8'))}catch{this.state={}}
-    this.icon=nativeImage.createFromPath(join(__dirname,'..','assets','ai-council.ico'));
+    this.icon=nativeImage.createFromPath(mac?join(__dirname,'icons','app.png'):join(__dirname,'..','assets','ai-council.ico'));
+    // The menu bar of a Mac paints a template black or white by itself
+    this.trayIcon=mac?nativeImage.createFromPath(join(__dirname,'icons','trayTemplate.png')):this.icon;
+    if(mac){this.trayIcon.setTemplateImage(true);if(deps.mode!=='app')app.dock?.hide()}
   }
   save(patch){Object.assign(this.state,patch);try{fs.writeFileSync(this.file,JSON.stringify(this.state))}catch{}}
   windowOpen(){return !!this.main&&!this.main.isDestroyed()&&this.main.isVisible()}
@@ -107,22 +111,27 @@ class Shell{
     void w.loadURL(this.deps.origin()+'/'+(section?'?open='+encodeURIComponent(section)+(room?'&room='+encodeURIComponent(room):''):''));
   }
   // The window comes back as it was: maximized or not
-  reveal(){if(this.state.maximized&&!this.main.isMaximized())this.main.maximize();this.main.show()}
+  reveal(){if(mac)void app.dock?.show();if(this.state.maximized&&!this.main.isMaximized())this.main.maximize();this.main.show()}
   hide(){
     if(!this.main||this.main.isDestroyed())return;
     this.main.hide();
+    if(mac)app.dock?.hide(); // in the menu bar only, as in the tray of Windows
     this.refresh();
-    if(this.state.told||process.platform!=='win32')return;
+    if(this.state.told)return;
     this.save({told:true});
-    this.tray?.displayBalloon({icon:this.icon,title:'AI Council',content:this.deps.text(
-      'Приложение осталось в трее. Закрыть его совсем можно там же, а поменять это — в «Настройки → Персонаж».',
-      'The app is still in the tray. Close it completely there, or change this in Settings → Character.')});
+    const body=mac?this.deps.text('Приложение осталось в строке меню. Закрыть его совсем можно там же, а поменять это — в «Настройки → Персонаж».',
+      'The app is still in the menu bar. Close it completely there, or change this in Settings → Character.')
+      :this.deps.text('Приложение осталось в трее. Закрыть его совсем можно там же, а поменять это — в «Настройки → Персонаж».',
+      'The app is still in the tray. Close it completely there, or change this in Settings → Character.');
+    if(process.platform==='win32')this.tray?.displayBalloon({icon:this.icon,title:'AI Council',content:body});
+    else if(Notification.isSupported())new Notification({title:'AI Council',body}).show();
   }
   // Close the app. The character stays only with the program it is attached to
   leave(){
     if(!(this.hosted()&&this.desk.character)){this.quit();return}
     this.since=Date.now()-GRACE;
     this.main?.destroy();this.main=null;
+    if(mac)app.dock?.hide();
     this.refresh();
   }
 
@@ -131,7 +140,7 @@ class Shell{
     const s=this.deps.settings();
     if(this.deps.mode==='widget'&&s.mode!=='quiet'){this.tray?.destroy();this.tray=null;return}
     if(!this.tray){
-      this.tray=new Tray(this.icon);this.trayKey='';
+      this.tray=new Tray(this.trayIcon);this.trayKey='';
       this.tray.on('click',()=>this.deps.mode==='widget'?this.deps.home():this.open());
     }
     const t=this.deps.text,host=this.hosted();
@@ -150,7 +159,7 @@ class Shell{
 }
 // Hidden menu: without it the page would lose reload, zoom and full screen
 function applicationMenu(){
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{role:'editMenu'},{label:'View',submenu:[{role:'reload'},{role:'forceReload'},{role:'toggleDevTools'},
+  Menu.setApplicationMenu(Menu.buildFromTemplate([...(mac?[{role:'appMenu'}]:[]),{role:'editMenu'},{label:'View',submenu:[{role:'reload'},{role:'forceReload'},{role:'toggleDevTools'},
     {type:'separator'},{role:'resetZoom'},{role:'zoomIn'},{role:'zoomIn',accelerator:'CommandOrControl+=',visible:false},{role:'zoomOut'},{type:'separator'},{role:'togglefullscreen'}]}]));
 }
 module.exports={Shell,applicationMenu,firstBounds,savedBounds};

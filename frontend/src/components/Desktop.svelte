@@ -32,19 +32,18 @@
     lang = value === "en" ? "en" : "ru";
     send("locale", lang);
   }
-  // The first reading of the rules takes the built-in model a minute, so the server does it before the first question.
-  // The shell says when: hearing and voice are loaded, and the two do not fight for the processor
-  let brainReady = false, voiceSettled = false, warmed = false;
-  function warm() {
-    if (!brainReady || !voiceSettled || warmed) return;
-    warmed = true;
-    post("/api/assistant/brain/warm", {}).catch(() => {});
+  // The first reading of the rules takes the built-in model a minute, and a CLI loads for seconds, so the server does it
+  // before the first question. The shell says when: hearing and voice are loaded, and the two do not fight for the processor
+  const warm = () => post("/api/assistant/brain/warm", {}).catch(() => {});
+  let took: any = null, answered = true;
+  function timing() {
+    if (!took || !answered) return;
+    post("/api/assistant/timings", took).catch(() => {});
+    took = null;
   }
   async function loadCharacter() {
     const info = await get("/api/assistant/character");
     send("settings", info.settings);
-    brainReady = !!info.brain_ready;
-    warm();
   }
   const readState = () => get("/api/desktop/state").then(s => send("desktop", s)).catch(() => {});
 
@@ -64,9 +63,10 @@
     }
     if (ev.type === "room_idle") send("done");
     if (ev.type === "assistant_message_created") {
-      if (ev.message.sender === "user") send("state", "thinking");
-      else send("reply", { text: ev.message.content });
+      if (ev.message.sender === "user") { answered = false; send("state", "thinking"); }
+      else { send("reply", { text: ev.message.content, said: ev.say_id || "" }); answered = true; timing(); }
     }
+    if (ev.type === "assistant_say") send("say", { id: ev.id, text: ev.text });
   }
 
   async function say(message: string) {
@@ -88,7 +88,9 @@
 
   const actions: Record<string, (data: any) => unknown> = {
     send: say,
-    warm: () => { voiceSettled = true; warm(); },
+    warm,
+    ready: warm,
+    timing: data => { took = data; timing(); },
     open: section => open(section),
     stop: () => { assistant.stopAll(); return post("/api/assistant/stop", {}); },
     patch: changes => put("/api/assistant/character", changes),

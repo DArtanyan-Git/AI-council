@@ -7,6 +7,7 @@ apart from what needs a card answer from a stranger, for the app the character i
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import subprocess
 import sys
@@ -21,7 +22,7 @@ PC_TOOLS, COUNCIL_TOOLS, AGENT_TOOLS = ([ToolSpec(**t) for t in tools] for tools
 SHELL = ToolSpec(**character_tools.SHELL)
 # The built-in model is small and slow: each tool costs it seconds of reading
 SHORT = ("pc_windows", "pc_launch", "pc_open", "pc_volume", "council_discuss", "council_set", "council_open", "council_remind")
-LOCAL_ONLY = {"council_rooms", "council_members", "council_set", "council_open"}
+LOCAL_ONLY = {"council_delegate", "council_rooms", "council_members", "council_set", "council_open"}
 
 
 async def show_marks(mark: dict[str, Any]) -> None:
@@ -97,8 +98,18 @@ class AssistantToolBox(ToolBox):
         if name == "council_overview":
             return await control.overview()
         if name == "council_discuss":
-            room = await control.discuss(args["question"], args.get("room", ""), args.get("title", ""))
+            room, title = args.get("room", ""), args.get("title", "")
+            if self.short and room:  # the small model gives the new room a name in the wrong field
+                try:
+                    control.council_room(room)
+                except control.ControlError:
+                    room, title = "", title or room
+            room = await control.discuss(args["question"], room, title)
             return f"Совет обсуждает вопрос в комнате «{room['title']}» (id={room['id']})."
+        if name == "council_delegate":
+            from . import dialog
+
+            return dialog.delegate(args["task"], args.get("agent", ""))
         if name == "council_round":
             return await control.round_action(args["action"], args.get("room", ""))
         if name == "council_read":
@@ -122,27 +133,51 @@ class AssistantToolBox(ToolBox):
 
 async def power(action: str, confirm: hands.Confirm) -> str:
     names = {"lock": "Заблокировать компьютер", "sleep": "Усыпить компьютер", "restart": "Перезагрузить компьютер", "shutdown": "Выключить компьютер"}
-    if action not in names or sys.platform != "win32":
+    if action not in names or sys.platform not in ("win32", "darwin"):
         raise hands.HandsError("Действие: lock, sleep, restart или shutdown.")
     hands.check("system")
     if action != "lock" and not await confirm(names[action], ["Несохранённое в открытых программах может пропасть."]):
         raise hands.Denied("Пользователь не разрешил.")
+    if sys.platform == "darwin":
+        await asyncio.to_thread(_mac_power, action)
+        return names[action] + ": сделано."
     command = {"lock": ["rundll32.exe", "user32.dll,LockWorkStation"], "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
                "restart": ["shutdown", "/r", "/t", "10"], "shutdown": ["shutdown", "/s", "/t", "10"]}[action]
     await asyncio.to_thread(subprocess.run, command, check=False, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return names[action] + ": сделано."
 
 
+def _mac_power(action: str) -> None:
+    if action == "lock":
+        try:
+            ctypes.CDLL("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login").SACLockScreenImmediate()
+            return
+        except (OSError, AttributeError):
+            pass  # another macOS: a sleeping display asks for the password too
+    script = {"restart": "restart", "shutdown": "shut down"}.get(action)
+    command = ["/usr/bin/osascript", "-e", f'tell application "System Events" to {script}'] if script else \
+        ["/usr/bin/pmset", "sleepnow" if action == "sleep" else "displaysleepnow"]
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=60, check=False)
+    if done.returncode:
+        raise hands.HandsError(f"macOS не выполнила: {done.stderr.strip()[:200]}")
+
+
+SYSTEM = "macOS" if sys.platform == "darwin" else "Windows"
+
+
 async def shell(command: str, cwd: str, confirm: hands.Confirm) -> str:
     if not computer.get_permissions()["shell"]:
-        raise hands.Denied("Команды Windows выключены в «Настройки → Безопасность → Разрешения помощника».")
-    if not await confirm("Выполнить команду Windows", [command, *([f"Папка: {cwd}"] if cwd else [])]):
+        raise hands.Denied(f"Команды {SYSTEM} выключены в «Настройки → Безопасность → Разрешения помощника».")
+    if not await confirm(f"Выполнить команду {SYSTEM}", [command, *([f"Папка: {cwd}"] if cwd else [])]):
         raise hands.Denied("Пользователь не разрешил эту команду.")
+
+    line = ["/bin/zsh", "-lc", command] if sys.platform == "darwin" else \
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + command]
 
     def run() -> str:
         try:
             done = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + command],
+                line,
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=cwd or None, stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )

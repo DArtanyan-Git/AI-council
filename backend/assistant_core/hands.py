@@ -17,7 +17,7 @@ from concurrent.futures import Future
 from typing import Any, Awaitable, Callable
 
 from . import computer
-from .overlay import ELECTRON, ROOT, overlay_manager
+from .overlay import ELECTRON, ROOT, itself, overlay_manager
 
 HELPER = ROOT / "helper.cjs"
 # What each switch in the settings opens
@@ -58,7 +58,7 @@ class Helper:
         if not HELPER.is_file() or not (ROOT / "vendor" / "pc-core.cjs").is_file():
             return None
         runtime = str(ELECTRON) if ELECTRON.is_file() else shutil.which("node")
-        return [runtime, str(HELPER)] if runtime else None
+        return itself([runtime, str(HELPER)]) if runtime else None
 
     def _start(self) -> subprocess.Popen[str]:
         if self._proc and self._proc.poll() is None:
@@ -134,7 +134,8 @@ helper = Helper()
 
 
 def available() -> bool:
-    return sys.platform == "win32" and not os.environ.get("AI_COUNCIL_NO_HANDS") and Helper.command() is not None
+    native = {"win32": "ywon-hands.exe", "darwin": "ywon-hands"}.get(sys.platform)
+    return bool(native) and not os.environ.get("AI_COUNCIL_NO_HANDS") and (ROOT / "hands" / native).is_file() and Helper.command() is not None
 
 
 def check(category: str, action: str = "") -> None:

@@ -54,7 +54,7 @@ def run(exe: Path, tmp: str) -> dict[str, float]:
         # Plain requests are dropped after 5 s of silence. A link that outlives that is the page's WebSocket,
         # and the server gives one only to a window that has signed in.
         time.sleep(12)
-        shell = sys.platform == "win32"  # there the window belongs to desktop-ywon, and the launcher leaves
+        shell = sys.platform in ("win32", "darwin")  # there the window belongs to desktop-ywon, and the launcher leaves
         assert app.poll() == (0 if shell else None), f"the launcher: {app.returncode}"
         assert connected(port), "the window has no live connection: it did not sign in"
         active = Path(tmp) / "youWon" / "active"

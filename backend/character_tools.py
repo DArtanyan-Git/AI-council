@@ -5,6 +5,7 @@ The work itself is in assistant_core/toolbox.py.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 SECTIONS = {
@@ -49,12 +50,14 @@ PC_TOOLS = [
           x=(I, "Точка на последнем снимке окна."), y=(I, "Точка на последнем снимке окна."), label=(S, "Короткая подпись.")),
     _tool("pc_power", "Заблокировать, усыпить, перезагрузить или выключить компьютер.", ("action",), action=(S, "lock, sleep, restart, shutdown.")),
 ]
-SHELL = _tool("pc_shell", "Выполнить команду PowerShell. Пользователь увидит её целиком и разрешит или откажет.", ("command",),
+SHELL = _tool("pc_shell", f"Выполнить команду {'zsh (macOS)' if sys.platform == 'darwin' else 'PowerShell'}. Пользователь увидит её целиком и разрешит или откажет.", ("command",),
               command=(S, "Команда."), cwd=(S, "Полный путь рабочей папки."))
 COUNCIL_TOOLS = [
     _tool("council_overview", "Что сейчас в AI Council: комнаты, участники, подключения, разделы."),
     _tool("council_discuss", "Начать обсуждение в совете: новое или следующим раундом в указанной комнате.", ("question",),
           question=(S, "Полный вопрос для участников."), room=(S, "Комната по id или названию. Пусто: новая."), title=(S, "Название новой комнаты.")),
+    _tool("council_delegate", "Поручить долгую работу сильной модели в фоне. Разговор продолжается, результат придёт в чат и прозвучит.", ("task",),
+          task=(S, "Задание целиком, со всем нужным контекстом."), agent=(S, "claude, codex или antigravity. Пусто: кто свободен.")),
     _tool("council_round", "Управлять обсуждением.", ("action",), action=(S, "next, stop, resume, summary, verdict."), room=(S, "Пусто: открытая комната.")),
     _tool("council_read", "Прочитать последние ответы или вердикт совета.", room=(S, "Пусто: открытая комната."), limit=(I, "Сколько сообщений, до 20.")),
     _tool("council_rooms", "Комнаты: создать, открыть, переименовать, очистить, удалить.", ("action",), action=(S, "create, open, rename, clear, delete."),

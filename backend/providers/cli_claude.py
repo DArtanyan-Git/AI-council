@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 from .base import CouncilTools, Quota, StreamEvent, ToolUse, TurnRequest, Usage
 from .cli_common import CliParser, CliProvider, council_tool, existing_file, short, turn_share
+from .live import ClaudeLive
 
 WINDOW_LABELS = {"five_hour": "5 ч", "seven_day": "7 дн"}
 
@@ -146,6 +147,13 @@ class ClaudeCli(CliProvider):
 
     def parser(self, req: TurnRequest) -> ClaudeParser:
         return ClaudeParser(self.id, req)
+
+    def quick(self, model: str, effort: str) -> tuple[str, str]:
+        return model or "haiku", "low"
+
+    def live(self, req: TurnRequest) -> ClaudeLive | None:
+        exe = self.find()
+        return ClaudeLive(self, exe, req) if exe else None
 
     def command(self, exe: str, req: TurnRequest) -> list[str]:
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]

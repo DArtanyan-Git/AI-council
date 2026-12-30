@@ -112,6 +112,10 @@ class AntigravityCli(CliProvider):
             shutil.which("agy") or "", shutil.which("agy.exe") or "",
         ])
 
+    def quick(self, model: str, effort: str) -> tuple[str, str]:
+        light = next((m["value"] for m in self.models if "flash" in m["value"].lower()), "")
+        return model or light, "low"
+
     def parser(self, req: TurnRequest) -> AntigravityParser:
         return AntigravityParser(self.id, req)
 

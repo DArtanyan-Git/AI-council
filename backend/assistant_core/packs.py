@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import shutil
 import tarfile
 import threading
@@ -23,7 +24,7 @@ import httpx2
 
 from .. import config
 
-CATALOG = config.RESOURCE_ROOT / "desktop-ywon" / "vendor" / "packs.json"
+CATALOG = config.shell_root() / "desktop-ywon" / "vendor" / "packs.json"
 HEARING = ["vad-silero-v5", "stt-gigaam-v2-ctc", "kws-vosk-small-streaming"]
 # What the first start offers. The second voice is lighter and answers sooner on a weak computer
 BUNDLES: dict[str, dict[str, Any]] = {
@@ -57,7 +58,7 @@ def own_dir() -> Path:
 
 def original_dir() -> Path | None:
     """Parts downloaded by the original Ywon: read only."""
-    base = os.environ.get("APPDATA")
+    base = Path.home() / "Library" / "Application Support" if sys.platform == "darwin" else os.environ.get("APPDATA")
     path = Path(base) / "Ywon Widget" / "models" if base else None
     return path if path and path.is_dir() else None
 

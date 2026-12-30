@@ -8,15 +8,20 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
+import uuid
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from .. import connections, memory, seats, storage
-from ..providers.http_common import ApiError, HttpProvider
+from ..providers.base import TurnRequest
+from ..providers.cli_common import CliProvider
+from ..providers.http_common import ApiError, Call, HttpProvider
+from ..providers.live import LiveError
 from ..security import paths
-from . import awareness, character, commands, companion, computer, control, hands, local_brain, speech_ru
+from . import awareness, character, commands, companion, computer, control, hands, local_brain, speech_ru, talk
 from .toolbox import AssistantToolBox
 
 SEAT = "assistant"
@@ -40,6 +45,8 @@ class Answer:
     images: list[dict[str, str]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
     free: bool = False
+    say_id: str = ""  # already spoken by sentences under this id
+    live: bool = False  # said in the open conversation, so it remembers the answer
 
 
 _running: set[asyncio.Task[Any]] = set()
@@ -82,6 +89,7 @@ async def turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str, 
 
 
 async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str, Any]:
+    clock = talk.Clock()
     room = storage.ensure_assistant_room()
     rid = room["id"]
     asked = storage.add_message(rid, "user", "Вы", text, via="assistant", round_num=0)
@@ -104,15 +112,25 @@ async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str,
                 task.cancel()
         await _broadcast({"type": "assistant_stop_speaking"})
         return {"reply": "", "command": "stop_speaking", "captured": captured, "zero_tokens": True}
-    if answer is None and local and not target:
+    clock.mark("route")
+    if target:
+        try:
+            answer = Answer(delegate(question, target) if local else "", free=True)
+        except hands.HandsError as exc:
+            raise DialogError(409, str(exc)) from exc
+    if answer is None and local:
         answer = await _into_window(text)
     if answer is None:
         async with _model:
-            answer = await _by_model(room, room_id, seat_id, question, target, local, int(asked["id"]))
+            answer = await _by_model(room, room_id, seat_id, question, local, int(asked["id"]), clock)
 
-    meta = {"images": answer.images} if answer.images else {}
+    clock.who = clock.who or "Без модели"
+    meta = {"timing": clock.done(), **({"images": answer.images} if answer.images else {})}
     saved = storage.add_message(rid, answer.seat_id, answer.seat_name, answer.text, via="assistant", round_num=0, meta=meta)
-    await _broadcast({"type": "assistant_message_created", "message": saved})
+    if answer.live:
+        talk.conversation.answered(int(saved["id"]))
+    # What has been said sentence by sentence is not to be said again
+    await _broadcast({"type": "assistant_message_created", "message": saved, "say_id": answer.say_id})
     await _broadcast({"type": "rooms_updated"})
     return {
         "reply": answer.text, "speech": speech_ru.prepare_speech_ru(answer.text), "seat_id": answer.seat_id, "seat_name": answer.seat_name,
@@ -171,55 +189,230 @@ def local_brain_answers() -> bool:
     if brain != "auto":
         return brain == "local"
     own = storage.ensure_assistant_room()
-    seat = _choose(own, own, "", "")
-    return not seat or seat["provider_id"] == f"http_{local_brain.APP}"
+    order = _order(own, own, "", "")
+    return not order or order[0]["provider_id"] == f"http_{local_brain.APP}"
 
 
-async def _by_model(own: dict[str, Any], room_id: str, seat_id: str, text: str, target: str, local: bool, asked_id: int) -> Answer:
+REST = 10 * 60  # seconds a member is not asked first after it could not answer
+_resting: dict[str, float] = {}
+
+
+def _order(source: dict[str, Any], own: dict[str, Any], seat_id: str, target: str) -> list[dict[str, Any]]:
+    """Who answers, and who takes over if that one cannot: a limit is over, the program is broken, nobody is signed in."""
+    first = _choose(source, own, seat_id, target)
+    if not first:
+        return []
+    chosen = target or seat_id and seat_id == first["id"] and seat_id != source["seats"][0]["id"]
+    if chosen:
+        return [first]
+    others = {s["provider_id"]: s for s in (*source["seats"], *own["seats"])
+              if s["provider_id"] != first["provider_id"] and s["transport"] != "mcp" and seats.is_available(s)}
+    now, attached = time.monotonic(), f"cli_{computer.get_permissions()['target_mode']}"
+    quick = character.get_settings()["pace"] == "fast"
+
+    def place(seat: dict[str, Any]) -> tuple[bool, bool]:
+        """Who has just failed goes last. In a quick conversation so does a program that starts anew for every phrase."""
+        provider_id = seat["provider_id"]
+        return now < _resting.get(provider_id, 0), quick and provider_id != attached and not _keeps_open(provider_id)
+
+    return sorted([first, *others.values()], key=place)
+
+
+def _keeps_open(provider_id: str) -> bool:
+    provider = connections.resolve(provider_id)
+    return not isinstance(provider, CliProvider) or type(provider).live is not CliProvider.live
+
+
+async def _by_model(own: dict[str, Any], room_id: str, seat_id: str, text: str, local: bool, asked_id: int, clock: talk.Clock) -> Answer:
     source = (storage.get_room(room_id) if room_id else None) or own
     brain = character.get_settings()["brain"]
-    seat = _choose(source, own, seat_id, target) if target or brain != "local" else None
-    if not seat or seat["provider_id"] == f"http_{local_brain.APP}":
-        if brain == "connected" and not seat or not local_brain.ready():
-            raise DialogError(409, NOBODY)
-        return await _by_local(own["id"], text, local, asked_id)
+    order = _order(source, own, seat_id, "") if brain != "local" else []
+    problem: DialogError | None = None
+    for seat in order:
+        if seat["provider_id"] == f"http_{local_brain.APP}":
+            break
+        aloud = talk.Aloud(_broadcast, clock)
+        try:
+            return await _ask_seat(own, source, seat, text, local, asked_id, clock, aloud, quick=character.get_settings()["pace"] == "fast")
+        except DialogError as exc:
+            if aloud.said or len(order) == 1 and not local_brain.ready():
+                raise
+            problem = problem or exc
+            _resting[seat["provider_id"]] = time.monotonic() + REST
+    if brain == "connected" and not order or not local_brain.ready():
+        raise problem or DialogError(409, NOBODY)
+    return await _by_local(own["id"], text, local, asked_id, clock)
 
-    orchestrator = control._server().orchestrator
-    from .. import agents
 
+def _plan(own: dict[str, Any], source: dict[str, Any], seat: dict[str, Any], quick: bool, local: bool, seat_key: str = SEAT) -> tuple[Any, AssistantToolBox, TurnRequest, bool]:
+    """What stays the same from phrase to phrase: the provider, the tools, the model and the rules."""
     folder = source.get("project_dir", "")
     provider = connections.resolve(seat["provider_id"])
     http = isinstance(provider, HttpProvider)
-    box = AssistantToolBox(own["id"], ask_user, computer_too=local, seat_id=SEAT, project_dir=folder if http else "", enable_memory=http)
-    can_act = provider.info(seat["model"] or provider.default_model).tools if http else True
-    prompt, system = awareness.build_assistant_prompt(
-        own["id"], seat["name"], text, exclude_msg_id=asked_id, active_room=source if source["id"] != own["id"] else None, tools=can_act,
-    )
+    model, effort = provider.quick(seat["model"], seat["effort"]) if quick else (seat["model"], seat["effort"])
+    box = AssistantToolBox(own["id"], ask_user, computer_too=local, seat_id=seat_key, project_dir=folder if http else "", enable_memory=http)
+    can_act = provider.info(model or provider.default_model).tools if http else True
     pictures = paths.room_uploads(own["id"])
     pictures.mkdir(parents=True, exist_ok=True)
-    with nullcontext() if http or not can_act else orchestrator.turns.open(box) as tools:
-        request = agents.TurnRequest(
-            prompt=prompt if http else "\n\n".join([*system, prompt]), project_dir=folder, model=seat["model"], effort=seat["effort"],
-            web=source["web_search_enabled"], system=system, toolbox=box if http else None, council=tools, acts=tools is not None,
-            extra_dirs=[str(pictures)] if tools else [],  # the screenshots lie there
-        )
-        res = await orchestrator._run_turn(own["id"], seat, request, title=f"Помощник {seat['name']}")
+    request = TurnRequest(
+        prompt="", project_dir=folder, model=model, effort=effort, web=source["web_search_enabled"], system=awareness.rules(seat["name"], can_act),
+        toolbox=box if http else None, acts=can_act and not http, extra_dirs=[] if http else [str(pictures)],  # the screenshots lie there
+        cache_key=SEAT,
+    )
+    return provider, box, request, can_act
+
+
+async def _ask_seat(
+    own: dict[str, Any], source: dict[str, Any], seat: dict[str, Any], text: str, local: bool, asked_id: int, clock: talk.Clock,
+    aloud: talk.Aloud | None, quick: bool, seat_key: str = SEAT,
+) -> Answer:
+    orchestrator = control._server().orchestrator
+    provider, box, request, can_act = _plan(own, source, seat, quick, local, seat_key)
+    active = source if source["id"] != own["id"] else None
+    clock.who = f"{provider.name} {request.model}".strip()
+    title, on_text = f"Помощник {seat['name']}", aloud.feed if aloud else None
+    res, live = None, False
+    if quick and isinstance(provider, CliProvider):
+        talking = talk.conversation
+        try:
+            if await talking.open(provider, request, box, orchestrator.turns):
+                assert talking.live and talking.box
+                clock.mark("ready")
+                box = talking.box
+                box.pictures, box.waited = [], 0.0
+                ask = replace(request, prompt=talking.prompt(own["id"], seat["name"], text, asked_id, active))
+                res = await orchestrator._run_turn(own["id"], seat, ask, title=title, events=talking.live.turn(ask), on_text=on_text)
+                live = not res.is_error
+        except LiveError:
+            await talking.close()  # the ordinary way tells what is wrong, or simply works
+        except asyncio.CancelledError:
+            await asyncio.shield(talking.close())  # it would go on answering the old question
+            _in_background(warm())
+            raise
+    if res is None:
+        prompt, system = awareness.build_assistant_prompt(own["id"], seat["name"], text, exclude_msg_id=asked_id, active_room=active, tools=can_act)
+        http = isinstance(provider, HttpProvider)
+        with orchestrator.turns.open(box) if request.acts else nullcontext() as tools:
+            ask = replace(request, prompt=prompt if http else "\n\n".join([*system, prompt]), council=tools)
+            res = await orchestrator._run_turn(own["id"], seat, ask, title=title, on_text=on_text)
     orchestrator._record_usage(own["id"], seat, [res])
+    clock.tools = len(res.tools)
     if res.is_error:
-        raise DialogError(400, res.content)
+        raise DialogError(400, _short_problem(res.content))
+    if aloud:
+        await aloud.close()
     reply, asked_for = awareness.extract_and_strip_actions(res.content)
-    return Answer(reply, seat["id"], seat["name"], seat["provider_id"], seat["model"], box.pictures, {"actions": await _old_actions(asked_for, local)})
+    return Answer(reply, seat["id"], seat["name"], seat["provider_id"], res.model_used or request.model, box.pictures,
+                  {"actions": await _old_actions(asked_for, local)}, say_id=aloud.id if aloud and aloud.said else "", live=live)
 
 
-async def _by_local(rid: str, text: str, local: bool, asked_id: int) -> Answer:
-    recent = [m for m in storage.get_messages(rid, limit=8) if int(m["id"]) != asked_id and m["sender"] != "system"]
+def _short_problem(text: str) -> str:
+    """A crashed program leaves pages of its memory. The user needs one line."""
+    crash = re.search(r"^(?:fatal error|panic|unexpected fault|Traceback).*", text, re.M)
+    return f"Программа модели упала: {crash[0][:160]}" if crash else text
+
+
+# ---------- Long work ----------
+
+def delegate(task: str, agent: str = "") -> str:
+    """The full model works in the background and speaks when it is ready. The conversation goes on meanwhile."""
+    own = storage.ensure_assistant_room()
+    agent = agent.strip().lower()
+    if agent and agent not in companion.TARGETS:
+        raise hands.HandsError("Такого исполнителя нет: claude, codex или antigravity.")
+    try:
+        order = _order(own, own, "", agent)
+    except DialogError as exc:
+        raise hands.HandsError(str(exc)) from exc
+    order = [s for s in order if s["provider_id"] != f"http_{local_brain.APP}"]
+    if not order:
+        raise hands.HandsError("Для долгой работы нужна подключённая модель: «Настройки → Подключения».")
+    seat = order[0]
+    name = companion.TARGETS[agent].name if agent else connections.resolve(seat["provider_id"]).name
+
+    async def work() -> None:
+        clock = talk.Clock()
+        try:
+            answer = await _ask_seat(own, own, seat, task, True, 0, clock, None, quick=False, seat_key=f"{SEAT}-{uuid.uuid4().hex[:6]}")
+            text = answer.text
+        except DialogError as exc:
+            answer, text = Answer(""), f"{name} не справился: {exc}"
+        except asyncio.CancelledError:
+            return
+        saved = storage.add_message(own["id"], answer.seat_id, name, text, via="assistant", round_num=0, meta={"timing": clock.done()})
+        await _broadcast({"type": "assistant_message_created", "message": saved})
+        await _broadcast({"type": "rooms_updated"})
+
+    job = asyncio.get_running_loop().create_task(work())
+    _running.add(job)
+    job.add_done_callback(_running.discard)
+    return f"{name} работает над этим. Скажу, когда будет готово."
+
+
+# ---------- Ready before the question ----------
+
+_warming: asyncio.Task[None] | None = None
+_warmed: dict[str, float] = {}
+
+
+def _in_background(coro: Any) -> None:
+    control._server().orchestrator._in_background(coro)
+
+
+async def _hands_ready() -> None:
+    """Both processes of the hands: the router of phrases and the one that touches the windows."""
+    try:
+        await hands.helper.call("route", text="да")
+        await hands.helper.call("active")
+    except hands.HandsError:
+        pass  # a command will tell what is wrong; the model must get ready anyway
+
+
+async def warm() -> None:
+    """The character has appeared or has heard its name: whoever answers gets ready while the user is still speaking."""
+    global _warming
+    if _warming and not _warming.done():
+        return
+    _warming = asyncio.current_task()
+    if hands.available():
+        await _hands_ready()
+    own = storage.ensure_assistant_room()
+    settings = character.get_settings()
+    order = _order(own, own, "", "") if settings["brain"] != "local" else []
+    if not order or order[0]["provider_id"] == f"http_{local_brain.APP}":
+        if local_brain.ready():
+            await local_brain.warm(AssistantToolBox(own["id"], ask_user, short=True, seat_id=SEAT), _recent(own["id"], 0))
+        return
+    provider, box, request, _ = _plan(own, own, order[0], settings["pace"] == "fast", True)
+    if isinstance(provider, HttpProvider):
+        if request.model and time.monotonic() - _warmed.get(provider.id, -1e9) > 60:
+            _warmed[provider.id] = time.monotonic()
+            info = provider.info(request.model)
+            await provider.warm(Call(request.model, info, request.effort if request.effort in info.efforts else "", request.system,
+                                     [provider.user_message(".", [])], box.specs() if info.tools else [], request.cache_key))
+    elif settings["pace"] == "fast" and not _model.locked():
+        try:
+            await talk.conversation.open(provider, request, box, control._server().orchestrator.turns)
+        except (LiveError, OSError):
+            _resting[provider.id] = time.monotonic() + REST  # the question goes to the next one at once
+
+
+def _recent(rid: str, asked_id: int) -> list[dict[str, Any]]:
+    return [m for m in storage.get_messages(rid, limit=40) if int(m["id"]) != asked_id and m["sender"] != "system"]
+
+
+async def _by_local(rid: str, text: str, local: bool, asked_id: int, clock: talk.Clock) -> Answer:
+    clock.who = local_brain.NAME
+    aloud = talk.Aloud(_broadcast, clock)
     box = AssistantToolBox(rid, ask_user, short=True, computer_too=local, seat_id=SEAT)
     await _broadcast({"type": "agent_status", "room_id": rid, "seat_id": SEAT, "status": "thinking", "phase": "thinking", "detail": "", "label": "Ювон думает"})
     try:
-        reply = await local_brain.answer(text, recent, box)
+        reply = await local_brain.answer(text, _recent(rid, asked_id), box, aloud.feed)
     except ApiError as exc:
         raise DialogError(503, f"{local_brain.NAME}: {exc}") from exc
-    return Answer(re.sub(r"\*\*|^#+\s*", "", reply, flags=re.M), provider_id=f"http_{local_brain.APP}", model=local_brain.MODEL, images=box.pictures)
+    await aloud.close()
+    return Answer(re.sub(r"\*\*|^#+\s*", "", reply, flags=re.M), provider_id=f"http_{local_brain.APP}", model=local_brain.MODEL, images=box.pictures,
+                  say_id=aloud.id if aloud.said else "")
 
 
 async def _old_actions(wanted: list[dict[str, Any]], local: bool) -> list[dict[str, Any]]:

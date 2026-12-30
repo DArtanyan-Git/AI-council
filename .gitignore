@@ -50,6 +50,7 @@ node_modules/
 /desktop-tauri/src-tauri/gen/
 /desktop-tauri/src-tauri/binaries/
 *.spec.bak
+/desktop-ywon/hands/ywon-hands
 
 # ── Локальные настройки инструментов и ОС ──
 .claude/settings.local.json

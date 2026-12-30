@@ -15,10 +15,16 @@ from urllib.parse import urlsplit
 from .. import config
 from . import packs
 
-ROOT = config.RESOURCE_ROOT / "desktop-ywon"
+ROOT = config.shell_root() / "desktop-ywon"
 DIST = ROOT / "node_modules" / "electron" / "dist"
 ELECTRON = DIST / ("electron.exe" if sys.platform == "win32" else
                    "Electron.app/Contents/MacOS/Electron" if sys.platform == "darwin" else "electron")
+
+
+def itself(command: list[str]) -> list[str]:
+    """On a Mac the program answers for its permissions itself, whoever has started it (hands/mac/Own.swift)."""
+    helper = ROOT / "hands" / "ywon-hands"
+    return [str(helper), "--own", *command] if sys.platform == "darwin" and helper.is_file() else command
 
 
 def _log_file() -> Path:
@@ -99,7 +105,7 @@ class OverlayManager:
             self._last_error = ""
             self.visible, self.mode = character, mode
             (config.data_dir() / "youWon").mkdir(parents=True, exist_ok=True)
-            cmd = [str(ELECTRON), str(ROOT)]
+            cmd = itself([str(ELECTRON), str(ROOT)])
             env = os.environ.copy()
             env.pop("ELECTRON_RUN_AS_NODE", None)
             env["COUNCIL_YWON_URL"] = bootstrap_url

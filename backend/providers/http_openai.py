@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
@@ -13,8 +14,8 @@ import httpx2
 
 from .base import Quota, Usage
 from .http_common import (
-    IMAGE, NOT_CHAT, SEES, TIMEOUT, ApiError, Call, HttpProvider, ModelInfo, Reply, ToolCall, estimate_tokens,
-    image_data, parse_args, retry_after, status_error,
+    IMAGE, NOT_CHAT, SEES, ApiError, Call, HttpProvider, ModelInfo, Reply, ToolCall, estimate_tokens,
+    http_client, image_data, parse_args, retry_after, status_error,
 )
 
 CACHE = {"cache_control": {"type": "ephemeral"}}
@@ -155,43 +156,47 @@ class OpenAiProvider(HttpProvider):
         thoughts: list[str] = []
         calls: dict[Any, dict[str, Any]] = {}
         usage, finish, model = None, "", ""
-        async with httpx2.AsyncClient(timeout=TIMEOUT) as client:
-            async with request(client, "POST", f"{self.base_url}/chat/completions", self.key(), self.body(call)) as response:
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue  # empty lines and comments such as ": OPENROUTER PROCESSING"
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        finish = finish or "stop"
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except ValueError:
-                        continue
-                    choice = (chunk.get("choices") or [{}])[0]
-                    problem = chunk.get("error") or choice.get("error")
-                    if problem:  # the answer had already begun, so the HTTP code is still 200
-                        code = problem.get("code") if isinstance(problem, dict) else 0
-                        raw = {"error": problem}
-                        raise refusal(code if isinstance(code, int) else 502, raw, error_text(raw, "ошибка модели"))
-                    model = chunk.get("model") or model
-                    usage = chunk.get("usage") or usage
-                    finish = choice.get("finish_reason") or finish
-                    delta = choice.get("delta") or {}
-                    if delta.get("content"):
-                        text.append(delta["content"])
-                        yield delta["content"]
-                    if isinstance(delta.get("reasoning_details"), list):
-                        merge_reasoning(reasoning, delta["reasoning_details"])
-                    if delta.get("reasoning_content"):
-                        thoughts.append(delta["reasoning_content"])
-                    for n, piece in enumerate(delta.get("tool_calls") or []):
-                        slot = calls.setdefault(piece.get("index", n), {"id": "", "name": "", "arguments": ""})
-                        fn = piece.get("function") or {}
-                        slot["id"] = piece.get("id") or slot["id"]
-                        slot["name"] = fn.get("name") or slot["name"]
-                        args = fn.get("arguments")
-                        slot["arguments"] += args if isinstance(args, str) else json.dumps(args) if args else ""
+        async with request(http_client(), "POST", f"{self.base_url}/chat/completions", self.key(), self.body(call)) as response:
+            lines = response.aiter_lines()
+            async for line in lines:
+                if not line.startswith("data:"):
+                    continue  # empty lines and comments such as ": OPENROUTER PROCESSING"
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    finish = finish or "stop"
+                    break
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                choice = (chunk.get("choices") or [{}])[0]
+                problem = chunk.get("error") or choice.get("error")
+                if problem:  # the answer had already begun, so the HTTP code is still 200
+                    code = problem.get("code") if isinstance(problem, dict) else 0
+                    raw = {"error": problem}
+                    raise refusal(code if isinstance(code, int) else 502, raw, error_text(raw, "ошибка модели"))
+                model = chunk.get("model") or model
+                usage = chunk.get("usage") or usage
+                finish = choice.get("finish_reason") or finish
+                delta = choice.get("delta") or {}
+                if delta.get("content"):
+                    text.append(delta["content"])
+                    yield delta["content"]
+                if isinstance(delta.get("reasoning_details"), list):
+                    merge_reasoning(reasoning, delta["reasoning_details"])
+                if delta.get("reasoning_content"):
+                    thoughts.append(delta["reasoning_content"])
+                for n, piece in enumerate(delta.get("tool_calls") or []):
+                    slot = calls.setdefault(piece.get("index", n), {"id": "", "name": "", "arguments": ""})
+                    fn = piece.get("function") or {}
+                    slot["id"] = piece.get("id") or slot["id"]
+                    slot["name"] = fn.get("name") or slot["name"]
+                    args = fn.get("arguments")
+                    slot["arguments"] += args if isinstance(args, str) else json.dumps(args) if args else ""
+            with suppress(TimeoutError):  # only a response read to its end leaves the connection open for the next question
+                async with asyncio.timeout(0.3):
+                    async for _ in lines:
+                        pass
         answer = "".join(text)
         if not finish:
             raise ApiError("связь прервалась посреди ответа.", "busy")

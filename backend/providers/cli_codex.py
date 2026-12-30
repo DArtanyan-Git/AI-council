@@ -14,6 +14,7 @@ from typing import Any, Iterator
 from .. import config
 from .base import CouncilTools, Quota, StreamEvent, ToolUse, TurnRequest, Usage, window_label
 from .cli_common import CliParser, CliProvider, council_tool, existing_file, launch, short, turn_share
+from .live import CodexLive
 
 SHELL_WRAPPER = re.compile(r"""^"?[^"]*?(?:powershell|pwsh|bash|zsh|sh)(?:\.exe)?"?\s+-\w+\s+(.*)$""", re.I | re.S)
 
@@ -38,6 +39,9 @@ def describe_item(item: dict[str, Any]) -> ToolUse | None:
     if kind == "mcp_tool_call":
         return ToolUse(str(item.get("tool") or "mcp"), "running_tool", short(f"{item.get('server')}: {item.get('tool')}"), ok)
     return None
+
+
+LIGHT = re.compile(r"affordable|lightweight|cost-efficient|easier tasks", re.I)
 
 
 def own_servers() -> list[str]:
@@ -106,6 +110,7 @@ class CodexCli(CliProvider):
     color = "#10b981"
     quota_group = "cli:codex:default"
     login_args = ["login"]
+    light_model = ""  # what the catalogue calls fast and cheap
     static_models = [{"value": "", "label": "По умолчанию (config.toml)"}]
     efforts = [
         {"value": "", "label": "По умолчанию"},
@@ -130,6 +135,29 @@ class CodexCli(CliProvider):
         parser.result.model_used = req.model or self.default_model
         return parser
 
+    def quick(self, model: str, effort: str) -> tuple[str, str]:
+        return model or self.light_model, "low"
+
+    def live(self, req: TurnRequest) -> CodexLive | None:
+        exe = self.find()
+        return CodexLive(self, exe, req) if exe else None
+
+    def live_options(self, req: TurnRequest) -> list[str]:
+        return [*([] if req.web else ['web_search="disabled"']), *self._servers(req)]
+
+    @staticmethod
+    def _servers(req: TurnRequest) -> list[str]:
+        """Servers, plugins and ChatGPT apps from the user's own settings would send without asking:
+        connections come through the council only."""
+        options = ["features.apps=false", "features.plugins=false", *(f"mcp_servers.{n}.enabled=false" for n in own_servers())]
+        if req.council:
+            at = f"mcp_servers.{req.council.server}"
+            options += [f"{at}.{key}={json.dumps(value, ensure_ascii=False)}" for key, value in {
+                "command": req.council.command, "args": req.council.args, "tool_timeout_sec": req.council.timeout,
+                "startup_timeout_sec": 30, "default_tools_approval_mode": "approve",  # the council asks by itself
+            }.items()]
+        return options
+
     def command(self, exe: str, req: TurnRequest) -> list[str]:
         resume = bool(req.session_id)
         cmd = [exe, "exec", *(["resume"] if resume else []), "--skip-git-repo-check", "--json"]
@@ -151,17 +179,8 @@ class CodexCli(CliProvider):
             cmd += ["-C", req.project_dir]
         if not req.web:
             cmd += ["-c", 'web_search="disabled"']
-        # Servers, plugins and ChatGPT apps from the user's own settings would send without asking:
-        # connections come through the council only
-        for option in ("features.apps=false", "features.plugins=false", *(f"mcp_servers.{n}.enabled=false" for n in own_servers())):
+        for option in self._servers(req):
             cmd += ["-c", option]
-        if req.council:
-            at = f"mcp_servers.{req.council.server}"
-            for key, value in {
-                "command": req.council.command, "args": req.council.args, "tool_timeout_sec": req.council.timeout,
-                "startup_timeout_sec": 30, "default_tools_approval_mode": "approve",  # the council asks by itself
-            }.items():
-                cmd += ["-c", f"{at}.{key}={json.dumps(value, ensure_ascii=False)}"]
         for image in req.image_paths:
             if Path(image).is_file():
                 cmd += ["-i", image]
@@ -218,6 +237,7 @@ class CodexCli(CliProvider):
         found = [m for m in answers.get("model/list", {}).get("data") or [] if not m.get("hidden")]
         if not found:
             return self.static_models
+        self.light_model = next((str(m["model"]) for m in found if LIGHT.search(str(m.get("description")))), "")
         standard = next((str(m["model"]) for m in found if m.get("isDefault")), "")
         # exec itself never names the model
         self.default_model = str((answers.get("config/read", {}).get("config") or {}).get("model") or standard)

@@ -20,6 +20,10 @@ async def yes(_title, _details):
     return True
 
 
+async def quiet(_piece):
+    pass
+
+
 async def no(_title, _details):
     return False
 
@@ -346,7 +350,7 @@ def test_answers_without_any_connected_model(user, monkeypatch):
 def test_built_in_model_acts_in_one_step(user, monkeypatch):
     brain = FakeBrain(Reply([{}], "", [ToolCall("1", "council_set", {"name": "theme", "value": "light"})]))
     monkeypatch.setattr(local_brain, "_provider", lambda: brain)
-    said = asyncio.run(local_brain.answer("светлую тему", [], toolbox.AssistantToolBox("room", yes, short=True)))
+    said = asyncio.run(local_brain.answer("светлую тему", [], toolbox.AssistantToolBox("room", yes, short=True), quiet))
     assert said.startswith("Готово") and user.get("/api/ui/prefs").json()["theme"] == "light" and len(brain.seen) == 1
 
 

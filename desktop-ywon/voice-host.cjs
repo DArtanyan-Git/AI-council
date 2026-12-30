@@ -1,18 +1,23 @@
 // Hearing and voice of the character: the original voice process (vendor/voice.cjs) and its hidden sound window.
 // This file only decides when to listen and to whom the heard phrase goes. Sound never leaves the computer.
-const {BrowserWindow,MessageChannelMain,utilityProcess}=require('electron');
+const {BrowserWindow,MessageChannelMain,systemPreferences,utilityProcess}=require('electron');
 const {spawn}=require('node:child_process');
 const fs=require('node:fs');
 const {join}=require('node:path');
 const rules=require('./vendor/rules.cjs');
+const native=require('./native.cjs');
 const vendor=join(__dirname,'vendor');
 // These two engines take about a gigabyte each, and the voice process never unloads one
 const heavy=voice=>/^(vosk|supertonic)-/.exec(voice||'')?.[1]??'';
-const ANSWER=60000,SILENCE=12000,DICTATION_SILENCE=30000,FOLLOW_UP=8000,ACK_AFTER=1500;
+const ANSWER=60000,SILENCE=12000,DICTATION_SILENCE=30000,FOLLOW_UP=8000;
+// What plain commands answer: ready beforehand, so that "громче" is answered at once
+const READY={ru:['Готово.','Свернула.','Закрыла.','Громче.','Тише.','Звук выключен.','Звук включён.','Следующий.','Предыдущий.','Остановила.','Я здесь.'],
+  en:['Done.','Closed.','Louder.','Quieter.']};
+const plain=text=>text.replace(/```[\s\S]*?```/g,' ').replace(/https?:\/\/\S+/g,' ').replace(/[*_`#>|]+/g,'').trim();
 
 class VoiceHost{
   // deps: profile, folders, settings(), language(), lock(window), heard(text), mic({open,speaking,wake}),
-  //       speaking(on,text), listening(on), failed(text), notice(text), noVoice(), ready(status)
+  //       speaking(on,text), listening(on), timing({pause,hearing,voice,sound}), failed(text), notice(text), noVoice(), ready(status)
   constructor(deps){
     this.deps=deps;
     this.proc=null;this.audio=null;this.caps=null;this.crashes=0;this.closed=false;
@@ -21,6 +26,8 @@ class VoiceHost{
     this.lines=new Map();this.seq=0;this.wakeSent=null;this.sent={};
     this.locked=false;this.enabled=false;this.fromVoice=false;this.flushed=null;
     this.ptt={proc:null,key:null,held:false};
+    this.stream=null; // the answer that is spoken while it is being written: {id,line}
+    this.silent=0;this.took=null;this.usual=1000; // the clock: when the person fell silent, and how long an answer takes here
   }
   log(text){try{fs.appendFileSync(join(this.deps.profile,'voice.log'),text)}catch{}}
   voiceId(){const s=this.deps.settings();return this.deps.language()==='en'?s.voiceIdEn:s.voiceId}
@@ -51,7 +58,8 @@ class VoiceHost{
   start(){
     const [own,second]=this.deps.folders,s=this.deps.settings();
     if(!own&&!second)return;
-    const p=utilityProcess.fork(join(vendor,'voice.cjs'),[],{serviceName:'Ywon Voice',stdio:'pipe'});
+    const p=utilityProcess.fork(join(vendor,'voice.cjs'),[],{serviceName:'Ywon Voice',stdio:'pipe',
+      env:{...process.env,COUNCIL_VOICE_CACHE:join(this.deps.profile,'cache','voice-fast')}});
     p.stdout?.on('data',d=>this.log(d));p.stderr?.on('data',d=>this.log(d));
     this.proc=p;this.caps=null;this.wakeSent=null;this.mode='off';
     this.sent={language:this.deps.language(),punct:s.punctuation,voice:this.voiceId()};
@@ -86,11 +94,21 @@ class VoiceHost{
   }
   openAudio(){
     if(this.audio&&!this.audio.isDestroyed())return;
+    // macOS asks the user once. Without this question the page would hear only silence
+    if(native.mac&&process.env.COUNCIL_SMOKE!=='1'&&systemPreferences.getMediaAccessStatus('microphone')==='not-determined')void systemPreferences.askForMediaAccess('microphone');
     const w=new BrowserWindow({show:false,width:200,height:100,skipTaskbar:true,focusable:false,title:'AI Council — звук',
       webPreferences:{preload:join(vendor,'preload-audio.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,backgroundThrottling:false}});
     this.audio=w;
     this.deps.lock(w);
     w.webContents.on('render-process-gone',()=>{if(this.audio===w){this.audio=null;w.destroy();this.setMic(false,false);if(this.proc)this.openAudio()}});
+    // Headphones were unplugged or the sound of Windows restarted: a broken context never comes back by itself, the
+    // character would stay deaf. A new window gets the device that is there now
+    w.webContents.on('console-message',e=>{
+      if(this.audio!==w||!/AudioContext encountered an error/.test(e.message))return;
+      this.audio=null;w.destroy();this.setMic(false,false);
+      this.log(`[${new Date().toISOString()}] sound restarted\n`);
+      setTimeout(()=>{if(this.proc&&!this.closed)this.openAudio()},1000);
+    });
     w.webContents.once('did-finish-load',()=>{
       if(!this.proc||this.audio!==w)return;
       const {port1,port2}=new MessageChannelMain();
@@ -171,7 +189,7 @@ class VoiceHost{
   }
   // ---------- Speech ----------
   say(text){
-    const clean=text.replace(/```[\s\S]*?```/g,' ').replace(/https?:\/\/\S+/g,' ').replace(/[*_`#>|]+/g,'').trim();
+    const clean=plain(text);
     if(!clean||!this.speaks())return false;
     clearTimeout(this.ack);
     const id='s'+(++this.seq).toString(36);
@@ -179,14 +197,43 @@ class VoiceHost{
     this.post({t:'speak',id,text:clean});
     return true;
   }
-  // The answer takes long: a short word, so that the person knows they were heard
+  // One more sentence of the answer that is still being written. True: it will be heard
+  sayMore(id,text){
+    if(this.stream?.id!==id){
+      if(this.dropped===id||!this.speaks())return false;
+      this.stream={id,line:'s'+(++this.seq).toString(36)};
+      clearTimeout(this.ack);
+      this.lines.set(this.stream.line,'');
+    }
+    const line=this.stream.line,clean=plain(text);
+    if(!this.lines.has(line))return true; // stopped by the person: the rest is not spoken either
+    this.lines.set(line,(this.lines.get(line)+' '+text).trim());
+    if(clean)this.post({t:'speak-more',id:line,text:clean,last:false});
+    return true;
+  }
+  // The answer is complete. True: it has been spoken this way
+  sayEnd(id){
+    if(!id||this.dropped===id)return !!id;
+    if(this.stream?.id!==id)return false;
+    this.post({t:'speak-more',id:this.stream.line,text:'',last:true});
+    this.stream=null;
+    return true;
+  }
+  // The answer takes long: a short word, so that the person knows they were heard. Where answers come in a second, it would
+  // only get in the way of the answer
   waiting(){
-    clearTimeout(this.ack);
-    if(this.fromVoice&&this.speaks())this.ack=setTimeout(()=>this.post({t:'ack'}),ACK_AFTER);
+    clearTimeout(this.ack);this.asking=Date.now();
+    if(this.fromVoice&&this.speaks())this.ack=setTimeout(()=>this.post({t:'ack'}),this.usual>2000?500:1800);
+  }
+  answered(){
+    if(!this.asking)return;
+    this.usual=this.usual*.6+(Date.now()-this.asking)*.4;
+    this.asking=0;
   }
   quiet(){
     clearTimeout(this.ack);
-    this.lines.clear();this.asked=false;
+    if(this.stream){this.dropped=this.stream.id;this.stream=null}
+    this.lines.clear();this.asked=false;this.took=null;
     this.post({t:'cancel'});
     if(this.audio&&!this.audio.isDestroyed())this.audio.webContents.send('audio:stop');
     this.deps.speaking(false);
@@ -198,9 +245,14 @@ class VoiceHost{
     if(m.t==='ready'){
       this.caps=m.caps;this.crashes=0;
       this.syncWake();
+      if(this.speaks()){
+        const male=/vosk-male|-m\d$/.test(this.voiceId()||''); // the same rule as in commands.py
+        this.post({t:'phrases',list:READY[this.deps.language()==='en'?'en':'ru'].map(p=>male?p.replace(/ла\./,'л.'):p)});
+      }
       this.deps.ready?.(this.status());
     }else if(m.t==='wake-heard'){
       if(!this.wakeAllowed()||this.turn?.kind==='dict'){this.post({t:'wake-cancel'});return}
+      if(this.stream){this.dropped=this.stream.id;this.stream=null}
       this.lines.clear();clearTimeout(this.ack);this.deps.speaking(false);
       this.listen('talk',{wake:true});
     }else if(m.t==='mic-mode'){
@@ -225,9 +277,15 @@ class VoiceHost{
       if(t.kind==='dict'){t.to({on:true,text:m.text});this.alive();this.post({t:'listen',on:true,id:t.id});return}
       this.turn=null;clearTimeout(t.timer);
       this.fromVoice=true;
+      this.silent=Date.now()-(m.sinceMs||0);
+      this.took=m.sinceMs?{pause:Math.max(0,m.sinceMs-m.sttMs),hearing:m.sttMs}:null;
       this.deps.listening(false);
       this.deps.heard(m.text);
-    }else if(m.t==='speak-start')this.deps.speaking(true,this.lines.get(m.id));
+    }else if(m.t==='speak-start'){
+      this.answered();
+      if(this.took){this.deps.timing({...this.took,voice:m.ttsMs,sound:Date.now()-this.silent});this.took=null}
+      this.deps.speaking(true,this.lines.get(m.id));
+    }
     else if(m.t==='speak-done'){
       const text=this.lines.get(m.id);
       this.lines.delete(m.id);
@@ -242,13 +300,12 @@ class VoiceHost{
   }
   // ---------- Hold a key and talk ----------
   syncPtt(on){
-    const key=this.deps.settings().pttKey,want=on&&key!=='off'&&process.platform==='win32'&&process.env.COUNCIL_SMOKE!=='1'?key:null;
+    const key=this.deps.settings().pttKey,want=on&&key!=='off'&&!!native.keys&&process.env.COUNCIL_SMOKE!=='1'?key:null;
     if(want===this.ptt.key&&(this.ptt.proc||!want))return;
     this.ptt.proc?.kill();
     this.ptt={proc:null,key:want,held:false};
-    const exe=join(__dirname,'hands','ywon-keys.exe');
-    if(!want||!fs.existsSync(exe))return;
-    const p=spawn(exe,[String(rules.PTT_VK[want])],{stdio:['pipe','pipe','ignore'],windowsHide:true}),ptt=this.ptt;
+    if(!want)return;
+    const p=spawn(native.keys,native.keyArgs(rules.PTT_VK[want]),{stdio:['pipe','pipe','ignore'],windowsHide:true}),ptt=this.ptt;
     ptt.proc=p;
     let buffer='';
     p.stdout.on('data',d=>{

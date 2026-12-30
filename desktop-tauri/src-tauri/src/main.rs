@@ -1,5 +1,5 @@
 // Desktop shell: starts the Python backend and shows a splash until there is something to see.
-// On Windows the backend opens the window, the tray and the character itself (desktop-ywon), and this process leaves.
+// On Windows and macOS the backend opens the window, the tray and the character itself (desktop-ywon), and this process leaves.
 // Elsewhere it waits for a sign-in link, opens the native window, and keeps the server alive in the system tray when
 // a remote tunnel or Telegram bot is active (SPEC §9).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]

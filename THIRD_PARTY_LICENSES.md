@@ -20,7 +20,7 @@ AI Council is licensed under the **Apache License, Version 2.0** (see [`LICENSE`
 ## Desktop shell
 - **Tauri 2** — Apache-2.0 / MIT
 - **Electron** — MIT (with Chromium components under their own licenses, see `LICENSES.chromium.html` next to it)
-- **node-llama-cpp / llama.cpp / sherpa-onnx / ONNX Runtime** — MIT / Apache-2.0
+- **node-llama-cpp / llama.cpp / sherpa-onnx / ONNX Runtime** — MIT / Apache-2.0. On Windows `desktop-ywon/postinstall.cjs` changes one import of `onnxruntime.dll` so that it does not list the video cards at start
 - **seek-bzip** — MIT
 
 ## Optional user-downloaded voice models (not bundled in installers)

@@ -12,11 +12,12 @@ import re
 import time
 import uuid
 from abc import abstractmethod
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 import httpx2
 
@@ -122,6 +123,21 @@ def _image_paths(node: Any) -> list[str]:
     return [p for v in node for p in _image_paths(v)] if isinstance(node, list) else []
 
 
+_kept: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Any, Any]] = WeakKeyDictionary()
+
+
+def kept(key: Any, make: Callable[[], Any]) -> Any:
+    """One client for all requests with this key: an open connection saves a few hundred milliseconds of each question."""
+    clients = _kept.setdefault(asyncio.get_running_loop(), {})
+    if key not in clients:
+        clients[key] = make()
+    return clients[key]
+
+
+def http_client() -> httpx2.AsyncClient:
+    return kept("", lambda: httpx2.AsyncClient(timeout=TIMEOUT, limits=httpx2.Limits(max_connections=None, keepalive_expiry=120)))
+
+
 def estimate_tokens(*parts: Any) -> int:
     """Rough upper estimate: Russian text and code take about three characters per token."""
     return sum(len(json.dumps(p, ensure_ascii=False)) // 3 + IMAGE_TOKENS * len(_image_paths(p)) for p in parts)
@@ -190,7 +206,17 @@ class HttpProvider(BaseProvider):
         """Prove that the connection works, in words for the user. Raises ApiError."""
         return f"Подключено, моделей: {len(self.catalog)}"
 
+    async def warm(self, call: Call) -> None:
+        """Prepare for this conversation in advance. Here: the question will not wait for DNS and TLS."""
+        with suppress(httpx2.HTTPError):
+            await http_client().head(self.base_url, timeout=5)
+
     # ---------- Models ----------
+
+    def quick(self, model: str, effort: str) -> tuple[str, str]:
+        model = model or self.default_model
+        offered = self.info(model).efforts
+        return model, next((e for e in EFFORT_LABELS if e in offered), effort)
 
     def info(self, model: str) -> ModelInfo:
         return self.catalog.get(model) or ModelInfo(model, model)
@@ -374,11 +400,14 @@ class HttpProvider(BaseProvider):
                 error = exc if isinstance(exc, ApiError) else ApiError(f"связь прервалась ({type(exc).__name__}).", "busy")
                 if error.kind not in ("limit", "busy"):
                     raise error from exc
-                wait = error.retry_after if error.retry_after is not None else 2.0 * attempt
+                # A kept connection may turn out to be closed by the server: the next one is new
+                stale = attempt == 1 and isinstance(exc, (httpx2.RemoteProtocolError, httpx2.WriteError, httpx2.ReadError)) and not drafting
+                wait = 0.0 if stale else error.retry_after if error.retry_after is not None else 2.0 * attempt
                 if attempt == MAX_ATTEMPTS or wait > LONGEST_WAIT:
                     raise ApiError(str(error), "quota" if error.kind == "limit" else "other") from exc
-                yield StreamEvent("status", status="paused_quota", detail=f"{round(wait)} с")
-                await asyncio.sleep(wait)
+                if wait:
+                    yield StreamEvent("status", status="paused_quota", detail=f"{round(wait)} с")
+                    await asyncio.sleep(wait)
 
 
 def parse_args(raw: Any) -> dict[str, Any] | None:

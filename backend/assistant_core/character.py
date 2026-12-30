@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from typing import Any
 
 from .. import config, storage
@@ -61,7 +62,8 @@ FIELDS: dict[str, tuple[Any, Any]] = {
     "listenPauseMs": (1500, (800, 1500, 2000, 3000)),
     "punctuation": (True, bool),
     "sayStress": ({}, "words"),
-    "pttKey": ("capslock", PTT_KEYS),
+    # Caps Lock tells a Mac only that it was pressed, not that it is still held
+    "pttKey": ("ralt" if sys.platform == "darwin" else "capslock", PTT_KEYS),
     "talkHotkey": ("Ctrl+Alt+Y", "hotkey"),
     "stopHotkey": ("Ctrl+Alt+Q", "hotkey"),
     # Manner of speech
@@ -74,6 +76,8 @@ FIELDS: dict[str, tuple[Any, Any]] = {
     "celebrate": (True, bool),
     # Who thinks
     "brain": ("auto", ("auto", "local", "connected")),
+    # fast: a light model and the shortest reasoning for the conversation, long work goes to the full one. full: as the member is set
+    "pace": ("fast", ("fast", "full")),
     # Phrases for the agent the character is attached to: answer through its CLI or type into its window
     "delivery": ("answer", ("answer", "type")),
 }

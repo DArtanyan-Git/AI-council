@@ -1,5 +1,8 @@
 # pyinstaller desktop-tauri/sidecar/council-sidecar.spec --distpath desktop-tauri/sidecar-dist --workpath build/pyinstaller
 # One folder, not one file: a one-file build unpacks itself to TEMP on every start.
+import hashlib
+import sys
+import tarfile
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -17,10 +20,10 @@ if (ROOT / "characters").is_dir():
     DATAS.append((str(ROOT / "characters"), "characters"))
 
 desktop = ROOT / "desktop-ywon"
-for name in ("main", "controller", "shell", "shell-preload", "voice-host", "brain", "helper"):
-    DATAS.append((str(desktop / f"{name}.cjs"), "desktop-ywon"))
+for name in ("main.cjs", "controller.cjs", "shell.cjs", "shell-preload.cjs", "voice-host.cjs", "native.cjs", "brain.cjs", "helper.cjs"):
+    DATAS.append((str(desktop / name), "desktop-ywon"))
 DATAS.append((str(desktop / "package.json"), "desktop-ywon"))
-for name in ("vendor", "hands", "node_modules/electron/dist"):
+for name in ("vendor", "hands", "icons", "node_modules/electron/dist"):
     DATAS.append((str(desktop / name), f"desktop-ywon/{name}"))
 # The native modules of the voice and of the built-in model with all they load, but not the tools that build them
 for module in (desktop / "node_modules").iterdir():
@@ -33,6 +36,17 @@ for module in (desktop / "node_modules").iterdir():
                 DATAS.append((str(module / part), str(folder if (module / part).is_dir() else folder.parent)))
         continue
     DATAS.append((str(module), f"desktop-ywon/node_modules/{module.name}"))
+
+if sys.platform == "darwin":  # one archive, see shell_root in backend/config.py
+    inside = [d for d in DATAS if d[1].split("/")[0] in ("desktop-ywon", "characters", "assets")]
+    draft = Path(workpath) / "shell.tar"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(draft, "w") as tar:
+        for source, folder in inside:
+            tar.add(source, folder if Path(source).is_dir() else f"{folder}/{Path(source).name}")
+    archive = draft.with_name(f"shell-{hashlib.sha256(draft.read_bytes()).hexdigest()[:12]}.tar")
+    draft.replace(archive)
+    DATAS = [d for d in DATAS if d not in inside] + [(str(archive), ".")]
 
 a = Analysis(
     [str(ROOT / "desktop-tauri" / "sidecar" / "main.py")],

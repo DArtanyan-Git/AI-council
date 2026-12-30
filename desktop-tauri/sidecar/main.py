@@ -1,7 +1,7 @@
 """Backend process of the desktop app: started by the Tauri shell, packaged with PyInstaller.
 
-    council-sidecar                       serve. On Windows it owns the whole app: the window, the tray and the character
-                                          are the shell desktop-ywon, the same as from the shortcut (run_app.py). It prints
+    council-sidecar                       serve. On Windows and macOS it owns the whole app: the window, the tray and the
+                                          character are the shell desktop-ywon, the same as from the shortcut (run_app.py). It prints
                                           `AIC_READY {"shell": true}` and no longer needs Tauri. Elsewhere it prints
                                           `AIC_READY {"url": ...}` for the window of Tauri and exits when stdin closes
     council-sidecar --companion           only the character of an attached AI app (started by the MCP bridge)
@@ -122,7 +122,7 @@ def main() -> None:
     else:
         from backend.assistant_core import overlay
 
-        if sys.platform == "win32" and overlay.overlay_manager.is_supported():
+        if sys.platform in ("win32", "darwin") and overlay.overlay_manager.is_supported():
             own_shell(mode == "--companion")
         elif mode != "--companion":
             serve()

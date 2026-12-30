@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 
 import uvicorn
 
@@ -14,23 +15,37 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def electron(script: str, profile: Path, port: int, code: str, seconds: int = 75, **extra: str) -> None:
+def electron(script: str, profile: Path, port: int, login: str, seconds: int = 75, **extra: str) -> None:
     from backend.assistant_core.overlay import ELECTRON
 
-    url = f"http://127.0.0.1:{port}/auth/bootstrap?code={code}&next=/?widget=1"
+    url = f"http://127.0.0.1:{port}/auth/bootstrap?code={login}&next=/?widget=1"
     env = dict(os.environ, COUNCIL_SMOKE="1", COUNCIL_MUTE="1", COUNCIL_YWON_PROFILE=str(profile),
                COUNCIL_YWON_URL=url, COUNCIL_YWON_OWNER=str(os.getpid()), **extra)
     # Electron is a window program: without a pipe its messages are lost
-    done = subprocess.run([str(ELECTRON), str(ROOT / "desktop-ywon" / script)], env=env, timeout=seconds, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(done.stdout.decode("utf-8", "replace"))
-    if done.returncode:
-        raise SystemExit(f"{script}: {done.returncode}")
+    child = subprocess.Popen([str(ELECTRON), str(ROOT / "desktop-ywon" / script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    late = threading.Timer(seconds, child.kill)
+    late.start()
+    try:
+        assert child.stdout
+        for line in child.stdout:
+            print(line.decode("utf-8", "replace"), end="", flush=True)
+        code = child.wait()
+    finally:
+        late.cancel()
+        child.kill()
+    if code:
+        raise SystemExit(f"{script}: {code}")
 
 
 async def run(profile: Path, part: str) -> None:
     os.environ.update(AI_COUNCIL_DATA_DIR=str(profile), AI_COUNCIL_LEGACY_DIR=str(profile / "empty"))
-    from backend import server, storage
+    from backend import assistant_core, server, storage
 
+    async def nobody() -> None:
+        """No real model gets ready here: it would take the processor of the check and tokens of the user."""
+        await assistant_core.dialog._hands_ready()
+
+    assistant_core.dialog.warm = nobody
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -62,7 +77,7 @@ async def run(profile: Path, part: str) -> None:
             assert (shell / "shell-ok").exists()
             print("Window, tray and binding work, attached to", target)
         if part == "voice":
-            await asyncio.to_thread(electron, "smoke-voice.cjs", profile / "voice", port, server.auth.issue_code(), COUNCIL_CHARACTER="1", seconds=170)
+            await asyncio.to_thread(electron, "smoke-voice.cjs", profile / "voice", port, server.auth.issue_code(), COUNCIL_CHARACTER="1", seconds=90)
             said = [m["content"] for m in storage.get_messages(room["id"], limit=10)]
             print("\n".join(said))
             assert len(said) >= 2

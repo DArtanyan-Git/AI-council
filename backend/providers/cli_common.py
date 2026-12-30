@@ -13,10 +13,13 @@ import time
 from abc import abstractmethod
 from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Iterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterator
 
 from .. import config
 from .base import BaseProvider, Capabilities, StreamEvent, ToolUse, TurnRequest, TurnResult, is_auth_error, is_quota_error
+
+if TYPE_CHECKING:
+    from .live import LiveCli
 
 if sys.platform == "win32":
     from .win_job import Job
@@ -198,6 +201,10 @@ class CliProvider(BaseProvider):
     @abstractmethod
     def parser(self, req: TurnRequest) -> CliParser: ...
 
+    def live(self, req: TurnRequest) -> LiveCli | None:
+        """The program that stays open for a conversation, None when this CLI has no such way."""
+        return None
+
     def stdin(self, req: TurnRequest) -> bytes:
         return req.prompt.encode("utf-8")
 
@@ -231,7 +238,7 @@ class CliProvider(BaseProvider):
                 async for event in events:
                     for out in parser.feed(event):
                         yield out
-            self._finish(parser, run)
+            self.finish(parser, run)
         except asyncio.TimeoutError:
             res.is_error, res.content = True, f"{self.name} молчит дольше {SILENCE_TIMEOUT} секунд, запуск остановлен."
         except Exception as exc:  # one member must never bring down the round of the others
@@ -241,7 +248,7 @@ class CliProvider(BaseProvider):
             yield StreamEvent("usage", usage=res.usage)
         yield StreamEvent("error" if res.is_error else "done", result=res)
 
-    def _finish(self, parser: CliParser, run: CliRun) -> None:
+    def finish(self, parser: CliParser, run: CliRun) -> None:
         """Decide between an answer, an error and an empty turn. Raw JSON never reaches the chat."""
         res = parser.result
         res.content = res.content.strip()

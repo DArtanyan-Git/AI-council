@@ -4,8 +4,8 @@
 const {join}=require('node:path');
 const {randomUUID}=require('node:crypto');
 const core=require('./vendor/pc-core.cjs');
-const windows=process.platform==='win32';
-const hands=windows?new core.HandsClient(join(__dirname,'hands','ywon-hands.exe').replace('app.asar','app.asar.unpacked')):null;
+const native=require('./native.cjs');
+const hands=native.hands?new core.HandsClient(native.hands):null;
 const env={hands,excludePids:[]};
 const actions=new Map(core.computerActions(env).map(a=>[a.name,a]));
 const prepared=new Map();
@@ -65,7 +65,7 @@ async function handle(line){
   try{m=JSON.parse(line)}catch{return}
   const answer=a=>process.stdout.write(JSON.stringify({id:m.id,...a})+'\n');
   try{
-    if(!hands&&m.op!=='route'&&m.op!=='folder')throw Error('Управление компьютером пока есть только в Windows');
+    if(!hands&&m.op!=='route'&&m.op!=='folder')throw Error('Управление компьютером есть только в Windows и macOS');
     if(Array.isArray(m.args?.exclude))env.excludePids=m.args.exclude;
     if(!ops[m.op])throw Error('unknown op '+m.op);
     answer({ok:true,result:await ops[m.op](m.args||{})??null});

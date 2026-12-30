@@ -169,6 +169,11 @@ class BaseProvider(ABC):
     @abstractmethod
     def capabilities(self, model: str = "") -> Capabilities: ...
 
+    def quick(self, model: str, effort: str) -> tuple[str, str]:
+        """What answers soonest here, for a spoken conversation: a light model unless the user has chosen one, and the
+        shortest reasoning."""
+        return model, effort
+
     async def list_models(self) -> list[dict[str, str]]:
         """Models offered right now. Falls back to the static list when the source cannot tell."""
         return self.static_models
