@@ -7,10 +7,40 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from keyring.backend import KeyringBackend
+import keyring
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend import server  # noqa: E402  (needs the path above)
+
+
+class _MemoryKeyring(KeyringBackend):
+    """In-memory keyring so tests never touch the OS Credential Manager or hang on a locked macOS Keychain."""
+
+    priority = 1
+
+    def __init__(self) -> None:
+        self.data: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.data.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.data[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.data.pop((service, username), None)
+
+
+@pytest.fixture(autouse=True)
+def isolated_keyring():
+    previous = keyring.get_keyring()
+    keyring.set_keyring(_MemoryKeyring())
+    try:
+        yield
+    finally:
+        keyring.set_keyring(previous)
 
 
 @pytest.fixture(autouse=True)

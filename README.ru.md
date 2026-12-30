@@ -23,7 +23,7 @@
 ### Вариант 1 — Запуск через `uvx` или Python (Windows, macOS, Linux)
 
 ```bash
-git clone https://github.com/DartanyanPro/ai-council.git
+git clone https://github.com/Gitbinder-hub/ai-council.git
 cd ai-council
 python -m venv .venv
 # Windows:

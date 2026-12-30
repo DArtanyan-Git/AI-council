@@ -25,13 +25,13 @@ Instead of relying on one AI model—or copy-pasting between three tabs—**AI C
 ### Option 1 — Run immediately with `uvx` (macOS, Windows, Linux — zero Gatekeeper prompts)
 
 ```bash
-uvx --from git+https://github.com/DartanyanPro/ai-council.git ai-council
+uvx --from git+https://github.com/Gitbinder-hub/ai-council.git ai-council
 ```
 
 Or from a local clone:
 
 ```bash
-git clone https://github.com/DartanyanPro/ai-council.git
+git clone https://github.com/Gitbinder-hub/ai-council.git
 cd ai-council
 python -m venv .venv
 # Windows:
