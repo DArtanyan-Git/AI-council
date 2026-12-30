@@ -32,15 +32,19 @@
     lang = value === "en" ? "en" : "ru";
     send("locale", lang);
   }
-  let warmed = false;
+  // The first reading of the rules takes the built-in model a minute, so the server does it before the first question.
+  // The shell says when: hearing and voice are loaded, and the two do not fight for the processor
+  let brainReady = false, voiceSettled = false, warmed = false;
+  function warm() {
+    if (!brainReady || !voiceSettled || warmed) return;
+    warmed = true;
+    post("/api/assistant/brain/warm", {}).catch(() => {});
+  }
   async function loadCharacter() {
     const info = await get("/api/assistant/character");
     send("settings", info.settings);
-    // The first reading of the rules takes the built-in model a minute: the server does it before the first question
-    if (info.brain_ready && !warmed) {
-      warmed = true;
-      post("/api/assistant/brain/warm", {}).catch(() => {});
-    }
+    brainReady = !!info.brain_ready;
+    warm();
   }
   const readState = () => get("/api/desktop/state").then(s => send("desktop", s)).catch(() => {});
 
@@ -84,6 +88,7 @@
 
   const actions: Record<string, (data: any) => unknown> = {
     send: say,
+    warm: () => { voiceSettled = true; warm(); },
     open: section => open(section),
     stop: () => { assistant.stopAll(); return post("/api/assistant/stop", {}); },
     patch: changes => put("/api/assistant/character", changes),

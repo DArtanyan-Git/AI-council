@@ -92,6 +92,8 @@ async def council(text: str) -> dict[str, Any] | None:
             page = "settings:connections"
         if page:
             done = await control.open_section(page)
+    elif quick := _setting(low):
+        done = await control.change(*quick, confirm=_never)
     elif re.fullmatch(r"(?:отвяжись|отцепись|открепись)(?:\s+от\s+.+)?", low):
         done = await control.attach(companion.NONE)
     elif m := re.fullmatch(r"(?:привяжись|прикрепись|закрепись|переключись\s+на\s+работу)\s+(?:к|на|за|с)\s+(.+)", low):
@@ -103,6 +105,24 @@ async def council(text: str) -> dict[str, Any] | None:
     return {"ok": True, "message": done, **({"room_id": room["id"]} if room else {})}
 
 
+_SET = r"(?:включи|поставь|сделай|переключи(?:сь)?(?:\s+на)?|смени(?:\s+на)?|switch\s+to|turn\s+on|set)"
+
+
+def _setting(low: str) -> tuple[str, Any] | None:
+    """The settings people ask for most: they must not wait for a model."""
+    if m := re.fullmatch(rf"{_SET}\s+(?:(темн|dark|ночн)|(светл|light|дневн))\w*\s+(?:тему|режим|theme|mode)", low):
+        return "theme", "dark" if m[1] else "light"
+    if m := re.fullmatch(rf"{_SET}\s+(?:(русск|russian)|(английск|english))\w*(?:\s+(?:язык(?:\s+интерфейса)?|интерфейс|language))?", low):
+        return "lang", "ru" if m[1] else "en"
+    if m := re.fullmatch(r"(не\s+)?(?:сворачивай|прячь|убирай)(?:ся)?\s+(?:окно\s+|приложение\s+)?в\s+трей(?:\s+(?:при\s+закрытии|по\s+крестику))?", low):
+        return "close_to_tray", not m[1]
+    return None
+
+
+async def _never(_title: str, _details: list[str]) -> bool:
+    return False  # none of these settings asks
+
+
 def _target(words: str) -> str:
     table = ((r"клод|claude", "claude"), (r"кодекс|codex", "codex"), (r"антигравит|antigravity", "antigravity"), (r"курсор|cursor", "cursor"),
              (r"vs\s*code|вс\s*код|код|студи", "vscode"), (r"виндсерф|windsurf", "windsurf"), (r"консилиум|совет|council", companion.NONE))
@@ -111,11 +131,27 @@ def _target(words: str) -> str:
 
 # ---------- The computer ----------
 
+_WHAT_IS_OPEN = re.compile(
+    r"(?:скажи\s+|покажи\s+)?(?:какие|что\s+за)\s+(?:у\s+меня\s+)?(?:сейчас\s+)?(?:окна|программы|приложения)\s+(?:у\s+меня\s+)?(?:сейчас\s+)?(?:открыты|запущены|работают)(?:\s+сейчас)?"
+    r"|что\s+(?:у\s+меня\s+)?(?:сейчас\s+)?(?:открыто|запущено)(?:\s+(?:сейчас|на\s+экране|на\s+компьютере))*"
+    r"|(?:what|which)\s+(?:windows|programs|apps)\s+are\s+(?:open|running)(?:\s+now)?")
+
+
+async def _open_windows() -> str:
+    hands.check("windows")
+    titles = [" ".join(w["title"].split())[:70] for w in await hands.helper.call("match", match=None, **{"except": None}, active=False) if w["title"].strip()]
+    if not titles:
+        return "Открытых окон не вижу."
+    more = f" И ещё {len(titles) - 8}." if len(titles) > 8 else ""
+    return f"Открыто: {'; '.join(titles[:8])}.{more}"
+
 async def pc(text: str, confirm: hands.Confirm) -> dict[str, Any] | None:
     """`agent` in the answer: the user has asked for a certain agent, and `text` is what to ask."""
     if not hands.available():
         return None
     try:
+        if _WHAT_IS_OPEN.fullmatch(clean(text).casefold().replace("ё", "е").strip(" .!?")):
+            return {"ok": True, "message": await _open_windows()}
         route = await hands.helper.call("route", timeout=20, text=text)
         return await _carry_out(route, text, confirm)
     except hands.HandsError as exc:

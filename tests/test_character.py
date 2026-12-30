@@ -200,9 +200,34 @@ def test_opens_sections_and_hides_the_window(user, events, monkeypatch):
     assert [e for e in events if e.get("command") == "hide_main"]
 
 
+def test_common_settings_do_not_wait_for_a_model(user):
+    for phrase, key, value in (("Ювон, поставь светлую тему", "theme", "light"), ("включи тёмную тему", "theme", "dark"),
+                               ("переключи на английский язык", "lang", "en"), ("включи русский язык", "lang", "ru")):
+        assert user.post("/api/assistant/chat", json={"message": phrase}).json()["zero_tokens"], phrase
+        assert user.get("/api/ui/prefs").json()[key] == value, phrase
+    user.post("/api/assistant/chat", json={"message": "не сворачивай в трей"})
+    assert control.desktop_settings()["close_to_tray"] is False
+    user.post("/api/assistant/chat", json={"message": "сворачивай приложение в трей"})
+    assert control.desktop_settings()["close_to_tray"] is True
+
+
+def test_open_windows_are_told_without_a_model(monkeypatch):
+    storage.init_db()
+    monkeypatch.setattr(hands, "available", lambda: True)
+    monkeypatch.setattr(hands, "check", lambda *_: None)
+
+    async def call(op, **_):
+        assert op == "match"
+        return [{"title": "Документ — Word"}, {"title": " "}, {"title": "Почта"}]
+
+    monkeypatch.setattr(hands.helper, "call", call)
+    for phrase in ("Какие окна сейчас открыты?", "Ювон, что у меня открыто", "какие программы запущены"):
+        assert asyncio.run(commands.pc(phrase, yes))["message"] == "Открыто: Документ — Word; Почта.", phrase
+
+
 def test_a_conversation_is_not_taken_for_a_command():
     storage.init_db()
-    for phrase in ("Расскажи про настройки камеры", "что такое консилиум врачей", "открой ютуб", "как начать обсуждение", "покажи работу Малевича"):
+    for phrase in ("Расскажи про настройки камеры", "что такое консилиум врачей", "открой ютуб", "как начать обсуждение", "покажи работу Малевича", "поставь светлую музыку", "сделай английский перевод"):
         assert asyncio.run(commands.council(phrase)) is None, phrase
 
 

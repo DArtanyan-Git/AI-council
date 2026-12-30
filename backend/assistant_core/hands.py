@@ -17,7 +17,7 @@ from concurrent.futures import Future
 from typing import Any, Awaitable, Callable
 
 from . import computer
-from .overlay import ELECTRON, ROOT
+from .overlay import ELECTRON, ROOT, overlay_manager
 
 HELPER = ROOT / "helper.cjs"
 # What each switch in the settings opens
@@ -52,7 +52,6 @@ class Helper:
         self._proc: subprocess.Popen[str] | None = None
         self._calls: dict[int, Future[Any]] = {}
         self._seq = 0
-        self.exclude: set[int] = set()  # windows of the character and of this program are not touched
 
     @staticmethod
     def command() -> list[str] | None:
@@ -102,7 +101,7 @@ class Helper:
             self._seq += 1
             call: Future[Any] = Future()
             self._calls[self._seq] = call
-            request = {"id": self._seq, "op": op, "args": {**args, "exclude": sorted(self.exclude | {os.getpid()})}}
+            request = {"id": self._seq, "op": op, "args": {**args, "exclude": [os.getpid(), *overlay_manager.pids()]}}
             try:
                 assert proc.stdin
                 proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")

@@ -125,6 +125,11 @@ class OverlayManager:
                 return {"ok": False, "supported": True, "running": False, "error": self._last_error}
             return {"ok": True, "supported": True, "running": True, "error": ""}
 
+    def pids(self) -> list[int]:
+        """The program that owns the windows of the character and of AI Council."""
+        proc = self._proc
+        return [proc.pid] if proc is not None and proc.poll() is None else []
+
     def stop(self) -> dict[str, Any]:
         with self._lock:
             proc = self._proc

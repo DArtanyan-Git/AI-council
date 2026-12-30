@@ -175,5 +175,5 @@ async def answer(text: str, recent: list[dict[str, Any]], box: AssistantToolBox)
         # A done deed or a refusal is an answer already. Only a list to choose from goes back to the model
         if step == 2 or not all(c.name in LOOK_FIRST and (c.args or {}).get("action") == "list" for c, *_ in results):
             return said
-        messages += provider.tool_messages([(c, t[:1500], use.ok) for c, t, use in results])
+        messages += provider.tool_messages([(c, t[:900], use.ok) for c, t, use in results])
     return said

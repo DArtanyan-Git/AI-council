@@ -6,6 +6,8 @@ const fs=require('node:fs');
 const {join}=require('node:path');
 const rules=require('./vendor/rules.cjs');
 const vendor=join(__dirname,'vendor');
+// These two engines take about a gigabyte each, and the voice process never unloads one
+const heavy=voice=>/^(vosk|supertonic)-/.exec(voice||'')?.[1]??'';
 const ANSWER=60000,SILENCE=12000,DICTATION_SILENCE=30000,FOLLOW_UP=8000,ACK_AFTER=1500;
 
 class VoiceHost{
@@ -39,6 +41,8 @@ class VoiceHost{
   post(message,ports){try{this.proc?.postMessage(message,ports)}catch{}}
   sendChoice(){
     const s=this.deps.settings(),next={language:this.deps.language(),punct:s.punctuation,voice:this.voiceId()};
+    const loaded=heavy(this.sent.voice);
+    if(loaded&&heavy(next.voice)!==loaded){this.stopProcess();this.start();return}
     if(next.language!==this.sent.language)this.post({t:'set-language',language:next.language});
     if(next.punct!==this.sent.punct)this.post({t:'set-punct',on:next.punct});
     if(next.voice!==this.sent.voice||next.language!==this.sent.language)this.post({t:'set-voice',voice:next.voice});

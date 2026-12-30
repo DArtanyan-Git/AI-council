@@ -143,6 +143,7 @@ function apply(next){
   if(!settings.bubbleShow&&!composing)bubble?.hide();
   refresh();
   shell?.refresh();
+  if(!voice.status().running)warm();
 }
 // A change made here, in a menu or by hand: at once on the screen, then to the server for every window
 function change(patch){apply(patch);action('patch',patch)}
@@ -199,6 +200,8 @@ function noVoice(){
     :text('Голос выключен в «Настройки → Персонаж».','The voice is off in Settings → Character.'));
   compose();
 }
+// Hearing and voice are loaded (or there are none): now the built-in model may take the processor
+function warm(){if(present())action('warm')}
 function stopAll(){voice.stop();marks.clear();action('stop')}
 function characterItems(){
   const check=(label,key)=>({label,type:'checkbox',checked:settings[key],click:()=>change({[key]:!settings[key]})});
@@ -411,7 +414,7 @@ async function start(){
     },
     listening:()=>setState(),
     failed:line=>notice(line,text('Не получилось сказать вслух','Could not be spoken')),
-    notice,noVoice,ready:()=>shell.refresh()});
+    notice,noVoice,ready:s=>{shell.refresh();if(!s.caps.loading.length&&s.caps.punct!=='loading')warm()}});
   shell=new Shell({mode,profile,origin:()=>origin,text,settings:()=>settings,menu:trayItems,home:()=>action('open','assistant'),changed:refresh});
   setup();
   controller=new BrowserWindow({show:false,webPreferences:{preload:join(__dirname,'controller.cjs'),partition:'council',sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});

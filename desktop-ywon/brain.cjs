@@ -10,13 +10,25 @@ const [,,modelPath,ownerPid,cacheDir]=process.argv;
 const key=process.env.COUNCIL_BRAIN_KEY;
 const IDLE=10*60*1000,CONTEXT=4096;
 const threads=Math.max(1,os.cpus().length>4?Math.floor(os.cpus().length/2):Math.ceil(os.cpus().length/2));
+const HAN=/\p{Script=Han}|[\u3000-\u303f\uff00-\uffef]/u;
 let engine=null,loading=null,idle=null,queue=Promise.resolve();
+// Without room for the whole model the computer would only swap: minutes for a word, and everything else freezes
+function room(){
+  if(process.platform==='darwin')return;  // there the free memory does not count what the system would give back
+  const need=fs.statSync(modelPath).size+8e8,free=os.freemem(),gb=n=>(n/2**30).toFixed(1).replace('.',',');
+  if(free<need)throw Error(`не хватает оперативной памяти: свободно ${gb(free)} ГБ, нужно ${gb(need)} ГБ. Закройте тяжёлые программы или подключите модель в «Настройки → Подключения»`);
+}
 async function load(){
-  const {getLlama,LlamaChat}=await import('node-llama-cpp');
+  room();
+  const {getLlama,LlamaChat,TokenBias}=await import('node-llama-cpp');
   const llama=await getLlama({gpu:false,logLevel:'error',build:'never',progressLogs:false});
-  const model=await llama.loadModel({modelPath});
+  // The weights are rearranged for the processor anyway. A mapped file would stay in memory next to that copy: 4.8 GB instead of 3.1
+  const model=await llama.loadModel({modelPath,useMmap:false});
   const context=await model.createContext({contextSize:CONTEXT,threads});
-  return {llama,model,context,chat:new LlamaChat({contextSequence:context.getSequence()})};
+  // A small model slips into Chinese in the middle of a Russian answer
+  const noChinese=new TokenBias(model.tokenizer);
+  for(const token of model.iterateAllTokens())if(HAN.test(model.detokenize([token])))noChinese.set(token,'never');
+  return {llama,model,context,noChinese,chat:new LlamaChat({contextSequence:context.getSequence()})};
 }
 async function ready(){
   clearTimeout(idle);
@@ -85,7 +97,7 @@ async function answer(body,send,signal){
   const res=await chat.generateResponse(toHistory(body.messages),{
     ...(names.length?{functions,documentFunctionParams:true,maxParallelFunctionCalls:1}:{}),
     signal,stopOnAbortSignal:true,temperature:body.temperature??0.3,maxTokens:Math.min(body.max_tokens||400,1024),
-    budgets:{thoughtTokens:0},repeatPenalty:{lastTokens:64,penalty:1.1},
+    budgets:{thoughtTokens:0},...(HAN.test(JSON.stringify(body.messages))?{}:{tokenBias:engine.noChinese}),repeatPenalty:{lastTokens:64,penalty:1.1},
     onTextChunk:t=>send({content:t}),
   });
   const used=chat.sequence.tokenMeter.diff(before);
