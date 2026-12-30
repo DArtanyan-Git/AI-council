@@ -46,6 +46,14 @@ def _running_port() -> int:
     return 0
 
 
+def shown_by_running() -> bool:
+    """A second start only shows the window of the first. Asked before the app is loaded: that alone takes seconds."""
+    import run_app
+
+    port = _running_port()
+    return bool(port) and run_app._open_running(port)
+
+
 def own_shell(companion: bool) -> None:
     import run_app
     from backend import config
@@ -119,6 +127,8 @@ def main() -> None:
         from backend.project_context import run_folder_dialog
 
         print(run_folder_dialog(*sys.argv[2:3]), end="")
+    elif mode != "--companion" and shown_by_running():
+        print('AIC_READY {"shell": true}', flush=True)
     else:
         from backend.assistant_core import overlay
 

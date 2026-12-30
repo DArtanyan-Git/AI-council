@@ -148,6 +148,13 @@ def test_a_second_start_waits_for_a_busy_server(monkeypatch):
     config.clear_runtime(5999)
 
 
+def test_the_app_starts_without_what_it_may_never_need():
+    """The SDK of Anthropic alone took three seconds of every start."""
+    code = "import sys; import backend.server; print([m for m in ('anthropic', 'openai') if m in sys.modules])"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=120)
+    assert out.stdout.strip() == "[]", out.stderr[-500:]
+
+
 # ---------- Tools forgive a small model ----------
 
 @pytest.mark.parametrize("said", ["settings:memory", "memory", "settings/memory".replace("/", ":"), "Настройки → Память", "память"])

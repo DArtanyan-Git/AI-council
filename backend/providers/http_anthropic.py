@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator
-
-import anthropic
+import asyncio
+import importlib
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from .base import Usage, is_quota_error
 from .http_common import IMAGE, ApiError, Call, HttpProvider, ModelInfo, Reply, ToolCall, image_data, kept, retry_after
+
+if TYPE_CHECKING:
+    import anthropic
 
 MAX_TOKENS = 64_000
 CACHE = {"type": "ephemeral"}
@@ -43,7 +46,14 @@ def cost(model: str, fresh: int, written: int, read: int, out: int) -> float | N
     return sum(n * r for n, r in zip((fresh, written, read, out), rate)) / 1_000_000
 
 
+async def load() -> Any:
+    """The SDK takes seconds to load, more than all the rest of the app. So it waits for the first use, and not in the way of others."""
+    return await asyncio.to_thread(importlib.import_module, "anthropic")
+
+
 def translate(exc: anthropic.APIError) -> ApiError:
+    import anthropic
+
     if isinstance(exc, anthropic.APIConnectionError):
         return ApiError("нет связи с Anthropic: проверьте интернет.", "busy")
     text = str(exc.message)
@@ -60,11 +70,17 @@ def translate(exc: anthropic.APIError) -> ApiError:
 
 class AnthropicProvider(HttpProvider):
     def client(self) -> anthropic.AsyncAnthropic:
+        import anthropic
+
         # Repeating is left to HttpProvider: it shows the pause to the user.
         key = self.key() or ""
         return kept((self.base_url, key), lambda: anthropic.AsyncAnthropic(api_key=key, base_url=self.base_url, max_retries=0))
 
+    async def warm(self, call: Call) -> None:
+        await asyncio.gather(load(), super().warm(call))
+
     async def fetch_catalog(self) -> list[ModelInfo]:
+        anthropic = await load()
         try:
             return [self._model(m) async for m in self.client().beta.models.list(limit=100)]
         except anthropic.APIError as exc:
@@ -99,6 +115,7 @@ class AnthropicProvider(HttpProvider):
         return {**message, "content": [block(p) for p in message["content"]]}
 
     async def ask(self, call: Call) -> AsyncIterator[str | Reply]:
+        anthropic = await load()
         extra: dict[str, Any] = {}
         if call.info.adaptive:
             extra["thinking"] = {"type": "adaptive"}
