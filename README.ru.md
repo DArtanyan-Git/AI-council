@@ -57,8 +57,9 @@
   - Локальный **`whisper.cpp`** (автоподбор модели под ОЗУ, закреплённый тег `b5907`) или облачный **Groq / OpenAI Whisper** (плюс fallback в браузере).
   - **✨ Причесать (AI Polish):** убирает слова-паразиты, расставляет русскую пунктуацию, абзацы и исправляет IT-термины (*FastAPI, Cloudflare, OpenRouter, GitHub*).
   - **0-токенные голосовые команды:** *«замолчи»*, *«собери совет»*, *«спрячься»* обрабатываются локально и стоят **0 токенов**.
-- **YouWon на рабочем столе** запускается вместе с приложением. Автозапуск доступен в настройках безопасности. Перетащите персонажа за силуэт. Правая кнопка мыши открывает меню.
-  Окна персонажа, быстрого меню, сообщений и подтверждений реализованы на Electron. [Сборка и проверка](desktop-ywon/README.md).
+- **YouWon на рабочем столе** слышит своё имя, отвечает голосом, управляет окнами, программами и звуком, открывает любой раздел AI Council, меняет настройки и запускает обсуждения. Всё настраивается в «Настройки → Персонаж»: [как им пользоваться](docs/ru/character.md), [сборка и проверка](desktop-ywon/README.md).
+  - **Живёт с приложением или с вашей IDE.** Привяжите его к Claude, Codex, Antigravity, Cursor, VS Code или Windsurf, и он будет появляться вместе с этой программой, даже если AI Council закрыт.
+  - **Работает без ключей и подписок:** слух, голос и встроенная модель скачиваются в мастере настройки и работают на вашем компьютере.
 
 ---
 
@@ -148,7 +149,7 @@ python -m pytest
 
 ## Документация и лицензии
 
-- **Гайды (и в GitHub, и внутри приложения):** [Быстрый старт](docs/ru/getting-started.md) · [Провайдеры и модели](docs/ru/providers.md) · [Экономия токенов и безопасность](docs/ru/economy-and-security.md) · [Телефон (PWA), туннели и Telegram](docs/ru/remote-access.md)
+- **Гайды (и в GitHub, и внутри приложения):** [Быстрый старт](docs/ru/getting-started.md) · [Провайдеры и модели](docs/ru/providers.md) · [Экономия токенов и безопасность](docs/ru/economy-and-security.md) · [Телефон (PWA), туннели и Telegram](docs/ru/remote-access.md) · [Персонаж](docs/ru/character.md)
 - **Лицензия кода:** Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))
 - **Опциональный 3D-пак персонажей (`characters/`):** [characters/CHARACTERS_LICENSE.md](characters/CHARACTERS_LICENSE.md). При удалении `characters/` автоматически включаются открытые фигуры из `frontend/src/hall/bodies.js`.
 - **Товарные знаки и участие:** [TRADEMARKS.md](TRADEMARKS.md) · [CONTRIBUTING.md](CONTRIBUTING.md)

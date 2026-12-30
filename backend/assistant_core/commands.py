@@ -15,7 +15,7 @@ from . import character, companion, control, hands
 
 _NAME = re.compile(r"^\s*(?:эй|слушай|привет|hey)?[\s,]*(?:ювон|юван|ю\s?вон|ywon|you\s?won)[\s,.!:—-]+", re.I)
 _LEAD = re.compile(r"^(?:пожалуйста|плиз|давай(?:те)?|ну|можешь|а)[\s,]+", re.I)
-_COUNCIL = r"(?:совет[а-я]*|консилиум[а-я]*|council)"
+_COUNCIL = r"(?:совет[а-я]*|консилиум[а-я]*|(?:ai\s+)?council)"
 _DISCUSS = re.compile(
     rf"^(?:(?:начни|начать|запусти|открой|проведи|устрой|собери|созови|start)\s+(?:нов\w+\s+|a\s+)?(?:обсуждение|дискусси\w+|{_COUNCIL}|discussion)"
     rf"(?:\s+(?:на\s+тему|по\s+теме|по\s+поводу|о|об|обо|про|about|on|:))?"
@@ -27,17 +27,17 @@ _FEMININE = re.compile(
 
 # Words of a phrase -> the page
 _PAGES = (
-    (r"персонаж|ювон|внешн\w+ вид|трей|привязк", "settings:character"),
-    (r"подключени|ключ|api|модел", "settings:connections"),
-    (r"памят|напоминани|правил", "settings:memory"),
-    (r"голос|диктовк|микрофон|озвучк", "settings:voice"),
-    (r"телефон|телеграм|telegram|удал[её]нн", "settings:remote"),
-    (r"безопасност|разрешени|доступ", "settings:security"),
-    (r"доктор|диагностик|проверк", "settings:doctor"),
-    (r"помощь|инструкци|справк", "settings:help"),
-    (r"участник|состав|настро\w+ совет", "members"),
-    (r"работ|проект|терминал|файл", "work"),
-    (r"помощник|чат", "assistant"),
+    (r"персонаж|ювон|внешн\w+ вид|трей|привязк|character|ywon", "settings:character"),
+    (r"подключени|ключ|api|модел|connection|keys|models", "settings:connections"),
+    (r"памят|напоминани|правил|memory|reminder", "settings:memory"),
+    (r"голос|диктовк|микрофон|озвучк|voice|dictation|microphone", "settings:voice"),
+    (r"телефон|телеграм|telegram|удал[её]нн|phone|remote", "settings:remote"),
+    (r"безопасност|разрешени|доступ|security|permission", "settings:security"),
+    (r"доктор|диагностик|проверк|doctor|diagnostic", "settings:doctor"),
+    (r"помощь|инструкци|справк|help|guide", "settings:help"),
+    (r"участник|состав|настро\w+ совет|members", "members"),
+    (r"работ|проект|терминал|файл|\bwork|project|terminal|files", "work"),
+    (r"помощник|чат|assistant|chat", "assistant"),
     (r"консилиум|совет|зал|council", "council"),
 )
 
@@ -86,12 +86,15 @@ async def council(text: str) -> dict[str, Any] | None:
         done = "Свернула в трей."
     elif re.fullmatch(rf"{_OPEN}\s+(?:главное\s+окно|приложение|окно\s+(?:приложения|консилиума|совета))", low):
         done = await control.open_section("council")
-    elif m := re.fullmatch(rf"{_OPEN}\s+(?:мне\s+)?(раздел|вкладку|страницу|настройки|settings)?\s*(.*)", low):
+    elif m := re.fullmatch(rf"{_OPEN}\s+(?:мне\s+)?(?:the\s+)?(раздел|вкладку|страницу|настройки|settings|section|page)?\s*(.*)", low):
         page = next((p for rx, p in _PAGES if re.search(rx, m[2])), "") if m[1] or re.fullmatch(rf"{_COUNCIL}|помощник\w*|доктор\w*|работ\w*", m[2]) else ""
         if m[1] in ("настройки", "settings") and not m[2]:
             page = "settings:connections"
         if page:
             done = await control.open_section(page)
+    elif re.fullmatch(r"(?:(?:сверни(?:сь)?|спрячься|превратись|стань|collapse|turn)\s+)?(?:в\s+|to\s+|into\s+)?(?:the\s+|a\s+)?(?:реактор(?:ом)?|reactor)", low):
+        await control.set_character({"mode": "reactor"})
+        done = "Свернула в реактор."
     elif quick := _setting(low):
         done = await control.change(*quick, confirm=_never)
     elif re.fullmatch(r"(?:отвяжись|отцепись|открепись)(?:\s+от\s+.+)?", low):

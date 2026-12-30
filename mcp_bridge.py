@@ -294,7 +294,8 @@ def _launch(command: list[str]) -> None:
     """Outside of this app: its children end with it, and in a Store app they see their own copy of the user's folders."""
     line = subprocess.list2cmdline(command)
     if sys.platform == "win32":
-        script = "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:COUNCIL_COMMAND} | Out-Null"
+        script = ("Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:COUNCIL_COMMAND;"
+                  " ProcessStartupInformation=(New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0})} | Out-Null")
         subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], env={**os.environ, "COUNCIL_COMMAND": line},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,

@@ -19,11 +19,21 @@ AI Council is licensed under the **Apache License, Version 2.0** (see [`LICENSE`
 
 ## Desktop shell
 - **Tauri 2** — Apache-2.0 / MIT
+- **Electron** — MIT (with Chromium components under their own licenses, see `LICENSES.chromium.html` next to it)
+- **node-llama-cpp / llama.cpp / sherpa-onnx / ONNX Runtime** — MIT / Apache-2.0
+- **seek-bzip** — MIT
 
 ## Optional user-downloaded voice models (not bundled in installers)
 - **whisper.cpp / OpenAI Whisper weights** — MIT
 - **GigaAM** — MIT
 - **sherpa-onnx / Vosk / Kokoro** — Apache-2.0 *(note: voices requiring GPL-3.0 `espeak-ng` are excluded from Apache-2.0 builds)*
+
+Downloaded by the user for the character (Settings → Character → Packs), each with its own license shown there:
+- **Silero VAD, GigaAM v2 / v3, RUAccent** — MIT
+- **Vosk (wake name, Russian voices), GigaSpeech wake name, Kokoro-82M, KittenTTS, Qwen3-4B** — Apache-2.0
+- **Parakeet TDT-CTC 110M** © NVIDIA — CC-BY-4.0
+- **Piper voices** — MIT; data: LJ Speech and LibriVox (public domain), Joe (CC0), Alba, University of Edinburgh (CC-BY-4.0)
+- **Supertonic 3** © Supertone — OpenRAIL-M
 
 ## Optional character pack (`characters/`)
 - Covered separately by [`characters/CHARACTERS_LICENSE.md`](characters/CHARACTERS_LICENSE.md) (see [`NOTICE`](NOTICE)).

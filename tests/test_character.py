@@ -192,10 +192,10 @@ def test_opens_sections_and_hides_the_window(user, events, monkeypatch):
     opened = []
     monkeypatch.setattr(server.webbrowser, "open", opened.append)
     for phrase, section in {"открой настройки голоса": "settings:voice", "Ювон, покажи раздел память": "settings:memory", "открой доктора": "settings:doctor",
-                            "открой консилиум": "council", "открой главное окно": "council"}.items():
+                            "открой консилиум": "council", "Открой AI Council": "council", "open settings voice": "settings:voice", "открой главное окно": "council"}.items():
         assert user.post("/api/assistant/chat", json={"message": phrase}).json()["zero_tokens"], phrase
         assert events and [e for e in events if e.get("command") == "open"][-1]["section"] == section, phrase
-    assert len(opened) == 5 and "next=/?open=settings%3Avoice" in opened[0]
+    assert len(opened) == 7 and "next=/?open=settings%3Avoice" in opened[0]
     user.post("/api/assistant/chat", json={"message": "сверни приложение в трей"})
     assert [e for e in events if e.get("command") == "hide_main"]
 
@@ -205,6 +205,10 @@ def test_common_settings_do_not_wait_for_a_model(user):
                                ("переключи на английский язык", "lang", "en"), ("включи русский язык", "lang", "ru")):
         assert user.post("/api/assistant/chat", json={"message": phrase}).json()["zero_tokens"], phrase
         assert user.get("/api/ui/prefs").json()[key] == value, phrase
+    for phrase in ("Ювон, сверни в реактор", "сверни в реактор", "стань реактором"):
+        character.set_settings({"mode": "character"})
+        user.post("/api/assistant/chat", json={"message": phrase})
+        assert character.get_settings()["mode"] == "reactor", phrase
     user.post("/api/assistant/chat", json={"message": "не сворачивай в трей"})
     assert control.desktop_settings()["close_to_tray"] is False
     user.post("/api/assistant/chat", json={"message": "сворачивай приложение в трей"})

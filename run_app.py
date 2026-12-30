@@ -15,6 +15,7 @@ import traceback
 import urllib.request
 import webbrowser
 from pathlib import Path
+from typing import Callable
 
 APP_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_ROOT))
@@ -132,7 +133,8 @@ def _launch_desktop_window(url: str) -> subprocess.Popen[bytes] | None:
     return subprocess.Popen(args)
 
 
-def main() -> None:
+def main(shown: Callable[[], None] = lambda: None) -> None:
+    """`shown` is called when there is something on the screen: the installed app closes its splash then."""
     _setup_streams()
     os.chdir(str(APP_ROOT))
 
@@ -217,12 +219,18 @@ def main() -> None:
             started = time.monotonic()
             shell.start(_window_url(args.port) + "&next=/?widget=1", port=args.port,
                         mode="companion" if args.companion else "app", character=overlay.should_autostart_overlay())
+            active = config.data_dir() / "youWon" / "active"
+            waiting = True
             while shell.is_running():
+                if waiting and active.is_file():
+                    waiting = False
+                    shown()
                 time.sleep(0.3)
             # The shell left at once: this computer cannot run it, so the window opens in the browser as before
             if args.companion or not shell.status()["error"] or time.monotonic() - started > 20:
                 return
         window = _launch_desktop_window(_window_url(args.port))
+        shown()
         while window.poll() is None if window else True:
             time.sleep(0.5)
     except KeyboardInterrupt:

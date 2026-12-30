@@ -1,5 +1,7 @@
-// Desktop shell: starts the Python backend, waits for its sign-in link, opens the native window,
-// and keeps the server alive in the system tray when a remote tunnel or Telegram bot is active (SPEC §9).
+// Desktop shell: starts the Python backend and shows a splash until there is something to see.
+// On Windows the backend opens the window, the tray and the character itself (desktop-ywon), and this process leaves.
+// Elsewhere it waits for a sign-in link, opens the native window, and keeps the server alive in the system tray when
+// a remote tunnel or Telegram bot is active (SPEC §9).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::error::Error;
@@ -66,6 +68,13 @@ fn start_backend(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         // Keep reading after the window opens, or the backend would block on a full pipe.
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let (false, Some(payload)) = (opened, line.strip_prefix("AIC_READY ")) {
+                let ready: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+                if ready["shell"].as_bool() == Some(true) {
+                    // Without the child in the state nobody waits for it at the exit: it lives on by itself
+                    drop(app.state::<Backend>().0.lock().unwrap().take());
+                    app.exit(0);
+                    return;
+                }
                 match open_main_window(&app, payload) {
                     Ok(()) => opened = true,
                     Err(err) => show_error(&app, &err.to_string()),
@@ -85,7 +94,8 @@ fn open_main_window(app: &AppHandle, payload: &str) -> Result<(), Box<dyn Error>
     let port = url.port();
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("AI Council")
-        .inner_size(1420.0, 900.0)
+        .inner_size(1180.0, 760.0)
+        .center()
         .min_inner_size(380.0, 560.0)
         // The app window never leaves the local server.
         .on_navigation(move |to| to.host_str() == Some("127.0.0.1") && to.port() == port)
@@ -102,6 +112,10 @@ fn open_main_window(app: &AppHandle, payload: &str) -> Result<(), Box<dyn Error>
     if let Some(splash) = app.get_webview_window("splash") {
         splash.close()?;
     }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = setup_tray(&handle);
+    })?;
     Ok(())
 }
 
@@ -162,7 +176,6 @@ fn main() {
     tauri::Builder::default()
         .manage(Backend(Mutex::new(None)))
         .setup(|app| {
-            let _ = setup_tray(app.handle());
             if let Err(err) = start_backend(app.handle()) {
                 show_error(app.handle(), &format!("Не удалось запустить локальный сервер: {err}"));
             }

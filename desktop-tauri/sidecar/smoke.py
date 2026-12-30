@@ -24,6 +24,15 @@ def status(opener: urllib.request.OpenerDirector, url: str) -> int:
         return exc.code
 
 
+def own_link(tmp: str) -> str:
+    runtime = next(Path(tmp).glob("runtime-*.json"))
+    base = "http://127.0.0.1:" + runtime.stem.removeprefix("runtime-")
+    request = urllib.request.Request(base + "/api/auth/bootstrap-code", method="POST",
+                                     headers={"Authorization": "Bearer " + json.loads(runtime.read_text(encoding="utf-8"))["token"]})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return f"{base}/auth/bootstrap?code={json.load(response)['code']}"
+
+
 def run(exe: Path, tmp: str) -> dict[str, float]:
     env = {**os.environ, "AI_COUNCIL_DATA_DIR": tmp, "AI_COUNCIL_LEGACY_DIR": str(Path(tmp) / "none")}
     started = time.monotonic()
@@ -32,7 +41,8 @@ def run(exe: Path, tmp: str) -> dict[str, float]:
         line = next((ln for ln in proc.stdout if ln.startswith("AIC_READY ")), "")
         ready = time.monotonic() - started
         assert line, "backend exited without AIC_READY"
-        url = json.loads(line.removeprefix("AIC_READY "))["url"]
+        payload = json.loads(line.removeprefix("AIC_READY "))
+        url = payload.get("url") or own_link(tmp)  # with its own shell the backend needs no window of Tauri
         base = url.split("/auth/")[0]
         signed = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
         anon = urllib.request.build_opener()
@@ -49,14 +59,22 @@ def run(exe: Path, tmp: str) -> dict[str, float]:
         request = urllib.request.Request(base + "/api/assistant/overlay/start", data=b"{}",
                                          headers={"Origin": base, "Content-Type": "application/json"})
         with signed.open(request, timeout=5) as response:
-            assert json.load(response).get("already_running"), "second launch was not suppressed"
+            assert json.load(response).get("running"), "the character is not shown"
         assert int(active.read_text()) == pid
+        if payload.get("shell"):
+            again = subprocess.run([str(exe)], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            assert again.returncode == 0 and "AIC_READY" in again.stdout and int(active.read_text()) == pid, "a second start must show the first window"
+            assert len(list(Path(tmp).glob("runtime-*.json"))) == 1
         widget = psutil.Process(pid)
         processes = [widget, *widget.children(recursive=True)]
         rss = sum(child.memory_info().rss for child in processes if child.is_running())
         proc.stdin.close()
+        if payload.get("shell"):
+            time.sleep(2)
+            assert proc.poll() is None and widget.is_running(), "the app must outlive its launcher"
+            active.with_name(f"stop-{pid}").touch()
         stopping = time.monotonic()
-        proc.wait(timeout=10)
+        proc.wait(timeout=20)
         assert proc.returncode == 0, f"backend failed to shut down cleanly ({proc.returncode})"
         _, alive = psutil.wait_procs(processes, timeout=10)
         assert not active.exists() and not alive, f"YouWon did not exit: {alive}"

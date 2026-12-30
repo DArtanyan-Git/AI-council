@@ -1,6 +1,10 @@
 """Backend process of the desktop app: started by the Tauri shell, packaged with PyInstaller.
 
-    council-sidecar                       serve; prints `AIC_READY {"url": ...}`; exits when stdin closes
+    council-sidecar                       serve. On Windows it owns the whole app: the window, the tray and the character
+                                          are the shell desktop-ywon, the same as from the shortcut (run_app.py). It prints
+                                          `AIC_READY {"shell": true}` and no longer needs Tauri. Elsewhere it prints
+                                          `AIC_READY {"url": ...}` for the window of Tauri and exits when stdin closes
+    council-sidecar --companion           only the character of an attached AI app (started by the MCP bridge)
     council-sidecar --mcp-bridge ...      stdio MCP bridge for desktop AI apps
     council-sidecar --pick-folder [dir]   OS folder dialog
 """
@@ -8,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -27,6 +32,37 @@ def _free_port(preferred: int) -> int:
             except OSError:
                 continue
     raise RuntimeError("Нет свободного порта")
+
+
+def _running_port() -> int:
+    """The port of AI Council that already works with the same data, or 0."""
+    import run_app
+    from backend import config
+
+    for file in config.data_dir().glob("runtime-*.json"):
+        port = file.stem.removeprefix("runtime-")
+        if port.isdigit() and "version" in (run_app._server_health(int(port)) or {}):
+            return int(port)
+    return 0
+
+
+def own_shell(companion: bool) -> None:
+    import run_app
+    from backend import config
+
+    said = False
+
+    def shown() -> None:
+        nonlocal said
+        if said:
+            return
+        said = True
+        print('AIC_READY {"shell": true}', flush=True)
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # Tauri leaves now, and the pipe breaks
+
+    sys.argv = [sys.argv[0], "--port", str(_running_port() or _free_port(config.DEFAULT_PORT)), *(["--companion"] if companion else [])]
+    run_app.main(shown)
+    shown()  # another copy was running: its window is on the screen
 
 
 def serve() -> None:
@@ -72,6 +108,8 @@ def main() -> None:
         if stream is not None:
             stream.reconfigure(encoding="utf-8")
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if "--data-dir" in sys.argv[:-1]:
+        os.environ["AI_COUNCIL_DATA_DIR"] = sys.argv[sys.argv.index("--data-dir") + 1]
     if mode == "--mcp-bridge":
         import mcp_bridge
 
@@ -82,7 +120,12 @@ def main() -> None:
 
         print(run_folder_dialog(*sys.argv[2:3]), end="")
     else:
-        serve()
+        from backend.assistant_core import overlay
+
+        if sys.platform == "win32" and overlay.overlay_manager.is_supported():
+            own_shell(mode == "--companion")
+        elif mode != "--companion":
+            serve()
 
 
 if __name__ == "__main__":

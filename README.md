@@ -57,8 +57,9 @@ Turn any council verdict—or a 1-on-1 chat—into real code changes without swi
   - Local **`whisper.cpp`** (auto-recommends model size for your RAM; pinned release tag `b5907`) or cloud **Groq / OpenAI Whisper**, with browser fallback.
   - **✨ AI Polish:** fixes punctuation, paragraphs, and IT terms (*FastAPI, Cloudflare, OpenRouter, GitHub*) without altering your meaning.
   - **0-Token Local Voice Commands:** *"be quiet"* (`замолчи`), *"gather the council"* (`собери совет`), *"hide"* (`спрячься`) trigger locally at zero token cost.
-- **YouWon desktop assistant** starts alongside the app. Toggle automatic startup in Security. Drag the character or right-click to open its menu.
-  See [desktop assistant build and checks](desktop-ywon/README.md).
+- **YouWon desktop assistant** answers to its name, speaks, controls windows, programs and sound, opens any section of AI Council, changes its settings and starts discussions. Everything is in Settings → Character: [how to use it](docs/en/character.md), [build and checks](desktop-ywon/README.md).
+  - **Lives with the app or with your IDE.** Attach it to Claude, Codex, Antigravity, Cursor, VS Code or Windsurf, and it appears together with that program even while AI Council is closed.
+  - **No keys or subscriptions needed:** hearing, voices and a built-in model are downloaded in the setup wizard and run on your computer.
 
 ---
 
@@ -148,7 +149,7 @@ python -m pytest
 
 ## Documentation & Licenses
 
-- **Built-in & GitHub Guides:** [Getting Started](docs/en/getting-started.md) · [Providers & Models](docs/en/providers.md) · [Token Economy & Security](docs/en/economy-and-security.md) · [Mobile PWA, Tunnels & Telegram](docs/en/remote-access.md)
+- **Built-in & GitHub Guides:** [Getting Started](docs/en/getting-started.md) · [Providers & Models](docs/en/providers.md) · [Token Economy & Security](docs/en/economy-and-security.md) · [Mobile PWA, Tunnels & Telegram](docs/en/remote-access.md) · [The Character](docs/en/character.md)
 - **Code License:** Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))
 - **Optional 3D Character Pack (`characters/`):** [characters/CHARACTERS_LICENSE.md](characters/CHARACTERS_LICENSE.md). Removing `characters/` automatically falls back to the Apache-2.0 geometric figures in `frontend/src/hall/bodies.js`.
 - **Trademarks & Contributing:** [TRADEMARKS.md](TRADEMARKS.md) · [CONTRIBUTING.md](CONTRIBUTING.md)

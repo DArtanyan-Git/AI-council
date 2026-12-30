@@ -1,0 +1,39 @@
+# The character on the screen
+
+Ywon lives on top of your windows, answers to its name, speaks, and controls the computer and AI Council itself. All its settings are in **Settings → Character**.
+
+## When it is on the screen
+
+| Attached to | When you see it |
+|---|---|
+| **AI Council** (default) | while the app window is open. When the window hides to the tray or closes, the character leaves too |
+| **Claude, Codex, Antigravity, Cursor, VS Code, Windsurf** | while that program is open. AI Council may stay closed: the character appears together with the program |
+
+By default the close button hides the app to the tray. To quit, use the menu of the tray icon. The switch is on the same Character page.
+
+After attaching, restart the chosen program once so that it finds the connection. The character becomes its eyes, ears and hands: the program can speak with its voice, ask you questions, look at the screen and press buttons, within the permissions you give.
+
+**To put it away:** collapse it to the reactor, switch on the quiet mode, or detach it in the settings. Closing the program it is attached to works too.
+
+## What to download
+
+The setup wizard and Character → Packs offer the sets. Everything runs on your computer, and sound is never sent anywhere.
+
+- **Hearing and voice:** speech recognition, the wake name, one or several voices.
+- **Built-in model** (Qwen3 4B, 2.5 GB on the disk): answers and simple tasks without keys or subscriptions. It needs about 3 GB of free memory. On a slow two-core processor an answer takes 15–40 seconds and the first load several minutes. For hard questions connect a subscription or an API.
+
+Common commands are carried out at once, without the model.
+
+## What to say
+
+Call it by name, hold the talk key, or type.
+
+- **Council:** "start a discussion about which database to choose", "next round", "stop the council".
+- **App:** "open settings voice", "switch to dark theme".
+- **Computer:** "what windows are open", "open notepad", "make it quieter".
+
+These run at once in Russian. In English most requests about the computer go through a model, so they take longer.
+
+Closing windows, sending messages and Windows commands always wait for your approval on a card. What is allowed at all is decided in Settings → Security.
+
+> Control of windows and input works only on Windows. From a phone the character answers but does not control the computer.
