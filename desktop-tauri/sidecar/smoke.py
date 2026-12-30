@@ -10,6 +10,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from http.cookiejar import CookieJar
 from pathlib import Path
 
@@ -31,6 +32,19 @@ def own_link(tmp: str) -> str:
                                      headers={"Authorization": "Bearer " + json.loads(runtime.read_text(encoding="utf-8"))["token"]})
     with urllib.request.urlopen(request, timeout=5) as response:
         return f"{base}/auth/bootstrap?code={json.load(response)['code']}"
+
+
+def explain(tmp: str, pids: list[int]) -> None:
+    """What was left when the app did not close: the build machine is out of reach, so everything goes to the log."""
+    for pid in pids:
+        with suppress(psutil.Error):
+            p = psutil.Process(pid)
+            print(pid, p.status(), " ".join(p.cmdline())[:200], file=sys.stderr)
+            if sys.platform == "darwin":
+                stacks = subprocess.run(["/usr/bin/sample", str(pid), "1", "-mayDie"], capture_output=True, text=True, errors="replace").stdout
+                print(stacks[:6000], file=sys.stderr)
+    for log in Path(tmp).rglob("*.log"):
+        print(f"--- {log.name}", log.read_text(encoding="utf-8", errors="replace")[-3000:], file=sys.stderr)
 
 
 def run(exe: Path, tmp: str) -> dict[str, float]:
@@ -74,7 +88,12 @@ def run(exe: Path, tmp: str) -> dict[str, float]:
             assert proc.poll() is None and widget.is_running(), "the app must outlive its launcher"
             active.with_name(f"stop-{pid}").touch()
         stopping = time.monotonic()
-        proc.wait(timeout=20)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            explain(tmp, [proc.pid, *[p.pid for p in processes]])
+            raise
+        print("shell.log:", (Path(tmp) / "youWon" / "shell.log").read_text(encoding="utf-8", errors="replace")[-2000:], file=sys.stderr)
         assert proc.returncode == 0, f"backend failed to shut down cleanly ({proc.returncode})"
         _, alive = psutil.wait_procs(processes, timeout=10)
         assert not active.exists() and not alive, f"YouWon did not exit: {alive}"

@@ -230,7 +230,6 @@ def main(shown: Callable[[], None] = lambda: None) -> None:
     try:
         storage.init_db()
         if shell.is_supported() and not args.browser:
-            started = time.monotonic()
             shell.start(_window_url(args.port) + "&next=/?widget=1", port=args.port,
                         mode="companion" if args.companion else "app", character=overlay.should_autostart_overlay())
             active = config.data_dir() / "youWon" / "active"
@@ -240,8 +239,8 @@ def main(shown: Callable[[], None] = lambda: None) -> None:
                     waiting = False
                     shown()
                 time.sleep(0.3)
-            # The shell left at once: this computer cannot run it, so the window opens in the browser as before
-            if args.companion or not shell.status()["error"] or time.monotonic() - started > 20:
+            # The shell has never shown itself: this computer cannot run it, so the window opens in the browser as before
+            if args.companion or not waiting or not shell.status()["error"]:
                 return
         window = _launch_desktop_window(_window_url(args.port))
         shown()
