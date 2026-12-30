@@ -44,7 +44,7 @@ def _to_seat(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["id"], "name": row["name"], "mention_handle": row["mention_handle"],
         "avatar_id": row["avatar_id"], "color": row["color"],
         "provider_id": row["provider_id"], "transport": transport, "app": app,
-        "model": row["model"], "effort": row["effort"],
+        "model": row["model"], "debate_model": row["debate_model"] or "", "effort": row["effort"],
         "is_executor": bool(row["is_executor"]), "enabled": bool(row["enabled"]), "paused_reason": row["paused_reason"],
         # Connections with tools: None is the choice of the room
         "integrations": None if row["integrations_json"] is None else json.loads(row["integrations_json"]),
@@ -175,11 +175,11 @@ def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str
 
 
 def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[str, Any]) -> None:
-    """Apply any of: name, provider_id, model, effort, is_executor, enabled."""
+    """Apply any of: name, provider_id, model, debate_model, effort, is_executor, enabled."""
     seats = load(conn, room_id).get(room_id, [])
     seat = _get(seats, seat_id)
     others = [s for s in seats if s is not seat]
-    new = {k: changes.get(k, seat[k]) for k in ("name", "provider_id", "model", "effort", "is_executor", "enabled")}
+    new = {k: changes.get(k, seat[k]) for k in ("name", "provider_id", "model", "debate_model", "effort", "is_executor", "enabled")}
 
     if new["name"] != seat["name"]:
         new["name"] = clean_name(new["name"], others)
@@ -188,6 +188,7 @@ def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[s
         transport, app, model = _check_provider(conn, new["provider_id"], others)
         if app != seat["app"]:  # another product: neither its models nor the old session fit
             new["model"], new["effort"] = changes.get("model", model), changes.get("effort", DEFAULT_EFFORTS.get(app, ""))
+            new["debate_model"] = changes.get("debate_model", "")
             conn.execute("DELETE FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id))
     if transport == "mcp" and new["is_executor"]:
         if changes.get("is_executor"):
@@ -197,12 +198,13 @@ def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[s
         conn.execute("UPDATE room_seats SET is_executor = 0 WHERE room_id = ?", (room_id,))
     # A limit belongs to the old model: with another one the member can answer again.
     same_brain = (new["provider_id"], new["model"]) == (seat["provider_id"], seat["model"])
+    debate_model = (new["debate_model"] or "").strip() or None
     conn.execute(
         """
-        UPDATE room_seats SET name=?, mention_handle=?, provider_id=?, model=?, effort=?, is_executor=?, enabled=?,
+        UPDATE room_seats SET name=?, mention_handle=?, provider_id=?, model=?, debate_model=?, effort=?, is_executor=?, enabled=?,
             paused_reason=? WHERE room_id=? AND id=?
         """,
-        (new["name"], handle_of(new["name"]), new["provider_id"], new["model"].strip(), new["effort"].strip(),
+        (new["name"], handle_of(new["name"]), new["provider_id"], new["model"].strip(), debate_model, new["effort"].strip(),
          int(new["is_executor"]), int(new["enabled"]), seat["paused_reason"] if same_brain else "", room_id, seat_id),
     )
     if new["name"] != seat["name"]:  # messages belong to the seat, so the whole conversation shows the new name

@@ -138,3 +138,174 @@ class Snapshots:
                 raise SnapshotError("неверный номер снимка")
         text = self._git("diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", before, after).decode("utf-8", "replace")
         return text if len(text) <= max_chars else text[:max_chars] + "\n… diff обрезан по размеру"
+
+    def file_hashes(self, paths: list[str]) -> dict[str, str]:
+        """SHA-256 of each changed file right after a round, used to detect manual edits before rollback (SPEC §7.3)."""
+        out: dict[str, str] = {}
+        for rel in paths:
+            target = (self.root / rel).resolve()
+            if not target.is_relative_to(self.root):
+                continue
+            if target.is_file():
+                try:
+                    out[rel] = hashlib.sha256(target.read_bytes()).hexdigest()
+                except OSError:
+                    continue
+            else:
+                out[rel] = "__deleted__"
+        return out
+
+    def _read_blob(self, tree: str, rel: str) -> bytes | None:
+        if not (tree and tree.isalnum() and tree.isascii()):
+            return None
+        try:
+            return self._git("show", f"{tree}:{rel}")
+        except SnapshotError:
+            return None
+
+    def _current_hash(self, rel: str) -> str:
+        target = (self.root / rel).resolve()
+        if not target.is_relative_to(self.root):
+            raise SnapshotError(f"Недопустимый путь: {rel}")
+        if not target.is_file():
+            return "__deleted__"
+        return hashlib.sha256(target.read_bytes()).hexdigest()
+
+    def _three_way_merge(self, current: bytes, base_after: bytes, target_before: bytes) -> tuple[bool, bytes]:
+        """Attempt a 3-way merge preserving user's manual edits while reverting the agent's round changes."""
+        import tempfile
+
+        exe = find_git()
+        if not exe:
+            raise SnapshotError(NO_GIT)
+        with tempfile.TemporaryDirectory(prefix="aic-merge-") as tmp:
+            t = Path(tmp)
+            f_cur, f_base, f_other = t / "current", t / "after", t / "before"
+            f_cur.write_bytes(current)
+            f_base.write_bytes(base_after)
+            f_other.write_bytes(target_before)
+            done = subprocess.run(
+                [exe, "merge-file", "-p", "-L", "ваши правки", "-L", "после раунда", "-L", "до раунда",
+                 str(f_cur), str(f_base), str(f_other)],
+                capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return done.returncode == 0, done.stdout
+
+    def rollback(
+        self,
+        before: str,
+        after: str,
+        *,
+        files: list[str] | None = None,
+        post_hashes: dict[str, str] | None = None,
+        force_files: list[str] | None = None,
+        merge: bool = False,
+    ) -> dict[str, Any]:
+        """Selectively roll back changed files from `after` back to `before`, NEVER clobbering user manual edits (SPEC §7.3).
+
+        - Unchanged files (current hash == post_round hash) are cleanly restored to `before` (or deleted if Added).
+        - Files edited manually by the user after the round are skipped by default (returned in `skipped_modified` with diff),
+          unless `merge=True` (3-way merge; clean merges applied, conflicts skipped without overwriting) or listed in `force_files`.
+        """
+        import difflib
+
+        if not self.root.is_dir():
+            raise SnapshotError("папки проекта нет")
+        changed = self.changes(before, after)
+        by_path = {c["path"]: c for c in changed}
+        selected = list(by_path) if files is None else [p for p in files if p in by_path]
+        forced = set(force_files or [])
+        hashes = post_hashes or {}
+
+        restored: list[str] = []
+        deleted: list[str] = []
+        merged: list[str] = []
+        skipped_modified: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
+
+        with self._lock:
+            for rel in selected:
+                info = by_path[rel]
+                target = (self.root / rel).resolve()
+                if not target.is_relative_to(self.root):
+                    continue
+
+                expected = hashes.get(rel)
+                if expected is None:
+                    after_blob = self._read_blob(after, rel)
+                    expected = "__deleted__" if after_blob is None else hashlib.sha256(after_blob).hexdigest()
+
+                actual = self._current_hash(rel)
+                user_edited = (actual != expected) and (rel not in forced)
+
+                before_blob = self._read_blob(before, rel)
+                after_blob = self._read_blob(after, rel)
+
+                if user_edited:
+                    cur_bytes = target.read_bytes() if target.is_file() else b""
+                    if merge and before_blob is not None and after_blob is not None and target.is_file():
+                        clean, merged_bytes = self._three_way_merge(cur_bytes, after_blob, before_blob)
+                        if clean:
+                            target.write_bytes(merged_bytes)
+                            merged.append(rel)
+                            continue
+                        conflicts.append({
+                            "path": rel,
+                            "reason": "Конфликт между откатом раунда и вашими ручными правками; файл сохранён без изменений.",
+                            "conflict_preview": merged_bytes.decode("utf-8", "replace")[:6000],
+                        })
+                        continue
+                    diff_txt = "".join(
+                        difflib.unified_diff(
+                            (after_blob or b"").decode("utf-8", "replace").splitlines(keepends=True),
+                            cur_bytes.decode("utf-8", "replace").splitlines(keepends=True),
+                            fromfile=f"after-round/{rel}",
+                            tofile=f"current-user/{rel}",
+                        )
+                    )[:6000]
+                    skipped_modified.append({
+                        "path": rel,
+                        "reason": "Файл был изменён вручную после раунда и не перезаписан.",
+                        "diff": diff_txt,
+                    })
+                    continue
+
+                if info["status"] == "A" or before_blob is None:
+                    if target.is_file():
+                        target.unlink()
+                    deleted.append(rel)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(before_blob)
+                    restored.append(rel)
+
+        return {
+            "ok": True,
+            "restored": restored,
+            "deleted": deleted,
+            "merged": merged,
+            "skipped_modified": skipped_modified,
+            "conflicts": conflicts,
+            "warning": "Снимки откатывают только локальные файлы в папке проекта и не отменяют внешние действия (API, удалённые БД, отправку писем).",
+        }
+
+    @classmethod
+    def prune_old(cls, max_age_days: int = 30) -> int:
+        """Remove unused shadow-git snapshot directories older than `max_age_days`."""
+        import time
+
+        root = config.data_dir() / "snapshots"
+        if not root.is_dir():
+            return 0
+        cutoff = time.time() - max(1, max_age_days) * 86400
+        removed = 0
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                if child.stat().st_mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                continue
+        return removed

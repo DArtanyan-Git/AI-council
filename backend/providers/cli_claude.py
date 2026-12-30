@@ -149,7 +149,11 @@ class ClaudeCli(CliProvider):
 
     def command(self, exe: str, req: TurnRequest) -> list[str]:
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-        cmd += ["--dangerously-skip-permissions"] if req.access_mode == "full" else ["--permission-mode", "plan"]
+        if req.access_mode == "full":
+            # SPEC §7.2: scoped acceptEdits by default (WITHOUT bare Write/Edit in --allowedTools!); YOLO is opt-in.
+            cmd += ["--dangerously-skip-permissions"] if req.yolo else ["--permission-mode", "acceptEdits"]
+        else:
+            cmd += ["--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit"]
         if req.model:
             # In plan mode the CLI runs Sonnet under the alias "haiku", but takes the full name as it is.
             alias = req.model == "haiku" and req.access_mode != "full"

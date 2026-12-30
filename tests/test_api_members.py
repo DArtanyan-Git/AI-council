@@ -415,14 +415,17 @@ def test_mixed_council_keeps_its_cached_prefix(api, council):
     fresh = second["messages"][-1]["content"]
     assert "Я за SQLite" in fresh and "Я за Postgres" in fresh and "Я за Redis" not in fresh
     assert {t["function"]["name"] for t in first["tools"]} == {
-        "list_project_tree", "read_project_file", "search_project_code", "web_search", "web_fetch"}
+        "list_project_tree", "read_project_file", "search_project_code", "web_search", "web_fetch",
+        "council_search_history", "council_read_message"}
     assert "MCP" not in json.dumps(first, ensure_ascii=False) and "note.txt" in first["messages"][0]["content"]
     assert "tools" not in api.bodies("/api/chat")[0]  # this local model has none
 
     storage.update_room(council, web_search_enabled=False)
     play(council)
     third = api.bodies("/chat/completions")[2]
-    assert {t["function"]["name"] for t in third["tools"]} == {"list_project_tree", "read_project_file", "search_project_code"}
+    assert {t["function"]["name"] for t in third["tools"]} == {
+        "list_project_tree", "read_project_file", "search_project_code",
+        "council_search_history", "council_read_message"}
     assert len(third["messages"]) == 2  # other tools, so a new conversation with everything said before
 
 

@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from .. import project_context
+from .. import memory, project_context
 from .base import Status, ToolUse
 from .cli_common import short
 
@@ -66,8 +66,17 @@ WEB_TOOLS = [
     _spec("web_fetch", "Открыть публичную страницу и получить её текст.", ("url",),
           url=("string", "Полный адрес с http или https."), max_chars=("integer", "Сколько знаков вернуть, по умолчанию 8000.")),
 ]
+MEMORY_TOOLS = [
+    _spec("council_search_history", "Поиск по прошлым обсуждениям и решениям AI Council (локальная память SQLite FTS5, "
+          "до 1500 токенов). Вызывай, когда нужно вспомнить прошлые решения или аргументы по теме.", ("query",),
+          query=("string", "Ключевые слова для поиска."), max_results=("integer", "Сколько фрагментов (1–5), по умолчанию 5.")),
+    _spec("council_read_message", "Прочитать полный текст конкретного сообщения по его id (например, если в Раунде 2+ "
+          "показана только краткая позиция <stance> коллеги или ссылка из памяти).", ("message_id",),
+          message_id=("integer", "Идентификатор сообщения (id).")),
+]
 STATUS: dict[str, Status] = {
     "read_project_file": "reading_file", "web_search": "searching_web", "web_fetch": "searching_web",
+    "council_search_history": "searching_memory", "council_read_message": "searching_memory",
 }
 TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict}
 
@@ -89,23 +98,44 @@ class ToolBox:
     max_usd: float | None = None  # what is left of the budget of the room
     in_order = False  # reading may go in parallel, writing may not
 
-    def __init__(self, room_id: str, project_dir: str = "", extra_dirs: list[str] | None = None, web: WebTools | None = None) -> None:
+    def __init__(
+        self,
+        room_id: str,
+        project_dir: str = "",
+        extra_dirs: list[str] | None = None,
+        web: WebTools | None = None,
+        *,
+        seat_id: str = "",
+        isolate_round1: bool = False,
+        enable_memory: bool = False,
+    ) -> None:
         self.room_id = room_id
+        self.seat_id = seat_id
+        self.isolate_round1 = isolate_round1
+        self.enable_memory = enable_memory
         self.roots = [str(Path(d).resolve()) for d in (project_dir, *(extra_dirs or [])) if d and Path(d).is_dir()]
         self.has_project = bool(project_dir and self.roots and Path(self.roots[0]) == Path(project_dir).resolve())
         self.web = web
         self.links: Gate | None = None  # connections of the user
         self.titles: dict[str, str] = {}  # url -> title, everything the search has shown
+        self.citations: list[dict[str, Any]] = []  # memory sources pulled in this turn
         self.waited = 0.0  # seconds spent waiting for the user
         self.progress: Callable[[str], None] = lambda _line: None  # the last line of a running command
 
     def specs(self) -> list[ToolSpec]:
-        return [*(FILE_TOOLS if self.roots else []), *(WEB_TOOLS if self.web else []), *(self.links.specs() if self.links else [])]
+        return [
+            *(FILE_TOOLS if self.roots else []),
+            *(WEB_TOOLS if self.web else []),
+            *(MEMORY_TOOLS if self.enable_memory else []),
+            *(self.links.specs() if self.links else []),
+        ]
 
     def describe(self, name: str, args: dict[str, Any] | None, ok: bool = True, url: str = "") -> ToolUse:
         args = args or {}
         if name == "read_project_file":
             detail = Path(str(args.get("path") or "")).name
+        elif name == "council_read_message":
+            detail = f"#{args.get('message_id', '')}"
         else:
             detail = short(args.get("tool") or args.get("query") or args.get("url") or args.get("folder") or "")
         return ToolUse(name, STATUS.get(name, "running_tool"), detail, ok, url)
@@ -123,6 +153,12 @@ class ToolBox:
             if name in ("web_search", "web_fetch"):
                 text, url = await (self._search(**args) if name == "web_search" else self._fetch(**args))
                 return text, self.describe(name, args, True, url)
+            if name == "council_search_history":
+                text = await asyncio.to_thread(self._search_history, **args)
+                return text, self.describe(name, args, True)
+            if name == "council_read_message":
+                text, ok = await asyncio.to_thread(self._read_message, **args)
+                return text, self.describe(name, args, ok)
             if self.links and name in ("connection_tools", "connection_call"):
                 waited = self.links.waited
                 text, ok = await self.links.run(name, args)
@@ -230,3 +266,44 @@ class ToolBox:
         final, title, text = await self.web.fetch(self.room_id, url, max_chars)
         self.titles[final] = title or self.titles.get(url, "")
         return f"{title}\n{final}\n{WEB_NOTE}\n\n{text or 'На странице нет текста.'}", final
+
+    # ---------- Memory (SPEC §6) ----------
+
+    def _search_history(self, query: str, max_results: int = 5) -> str:
+        res = memory.search_history(
+            query,
+            self.room_id,
+            max_results=max_results,
+            isolate_round1=self.isolate_round1,
+        )
+        hits = res.get("hits") or []
+        if not hits:
+            return "В памяти прошлых обсуждений ничего не найдено."
+        lines: list[str] = []
+        for idx, hit in enumerate(hits, 1):
+            self.citations.append({
+                "source_room_id": hit["source_room_id"],
+                "source_message_id": hit["source_message_id"],
+                "snippet": hit["snippet"][:260],
+            })
+            mid = f", id:{hit['source_message_id']}" if hit["source_message_id"] else ""
+            rtag = f", Раунд {hit['round_num']}" if hit["round_num"] else ""
+            lines.append(f"{idx}. [{hit['room_title']} | {hit['sender_label']}{rtag}{mid}]\n{hit['snippet']}")
+        return "\n\n".join(lines)
+
+    def _read_message(self, message_id: int) -> tuple[str, bool]:
+        res = memory.read_message(
+            message_id,
+            caller_room_id=self.room_id,
+            caller_seat_id=self.seat_id,
+            isolate_round1=self.isolate_round1,
+        )
+        if not res.get("ok"):
+            return str(res.get("error") or "Сообщение недоступно."), False
+        if res["room_id"] != self.room_id:
+            self.citations.append({
+                "source_room_id": res["room_id"],
+                "source_message_id": res["id"],
+                "snippet": res["content"][:260],
+            })
+        return f"[{res['room_title']} | {res['sender_label']} (Раунд {res['round_num']}, id:{res['id']})]:\n{res['content']}", True

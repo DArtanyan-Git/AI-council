@@ -68,9 +68,13 @@ class WorkspaceTools(ToolBox):
     in_order = True
 
     def __init__(
-        self, room_id: str, project_dir: str, extra_dirs: list[str] | None, web: WebTools | None, before: str, approve: Approve
+        self, room_id: str, project_dir: str, extra_dirs: list[str] | None, web: WebTools | None, before: str, approve: Approve,
+        *, seat_id: str = "", isolate_round1: bool = False, enable_memory: bool = False,
     ) -> None:
-        super().__init__(room_id, project_dir, extra_dirs, web)
+        super().__init__(
+            room_id, project_dir, extra_dirs, web,
+            seat_id=seat_id, isolate_round1=isolate_round1, enable_memory=enable_memory,
+        )
         self.snapshots = Snapshots(project_dir)
         self.before = before
         self.approve = approve

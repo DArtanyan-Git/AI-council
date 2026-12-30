@@ -162,6 +162,41 @@ def council_search_project(query: str, room_id: str = "", max_results: int = 40)
     return json.dumps(res, ensure_ascii=False, indent=2)
 
 
+@mcp.tool()
+def council_search_history(query: str, room_id: str = "", max_results: int = 5) -> str:
+    """Search past AI Council discussions and decision boards via SQLite FTS5 (hard cap <= 1500 tokens)."""
+    qs = urllib.parse.urlencode({"room_id": room_id, "q": query, "max_results": max(1, min(5, max_results))})
+    res = _api("GET", f"/api/mcp/memory/search?{qs}")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_read_message(message_id: int, room_id: str = "") -> str:
+    """Read the full text of a specific message by ID (for pulling details behind a compact <stance> or memory hit)."""
+    qs = urllib.parse.urlencode({"room_id": room_id})
+    res = _api("GET", f"/api/mcp/memory/message/{int(message_id)}?{qs}")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_get_task(task_id: str) -> str:
+    """Read a council task card (.council/tasks/<id>.md) and its current status."""
+    res = _api("GET", f"/api/mcp/tasks/{urllib.parse.quote(task_id, safe='')}")
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def council_update_task(task_id: str, status: str = "", log_entry: str = "", error: str = "") -> str:
+    """Update a council task card's status or append a progress note to its log."""
+    payload: dict[str, Any] = {"log_entry": log_entry}
+    if status:
+        payload["status"] = status
+    if error:
+        payload["error"] = error
+    res = _api("POST", f"/api/mcp/tasks/{urllib.parse.quote(task_id, safe='')}", payload)
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
 def serve_turn(turn_file: str) -> None:
     """The connections of the user for a CLI that the council has started, for the time of one turn (SPEC §19.4)."""
     with open(turn_file, encoding="utf-8") as fh:

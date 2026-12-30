@@ -164,18 +164,27 @@ def get_conn():
 def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, Any]:
     keys = row.keys()
     ids = [s["id"] for s in members]
+    try:
+        board = json.loads(row["summary_board_json"] or "{}") if "summary_board_json" in keys else {}
+        if not isinstance(board, dict):
+            board = {}
+    except ValueError:
+        board = {}
     return {
         "id": row["id"],
         "title": row["title"],
         "project_dir": row["project_dir"],
         "pinned_files": json.loads(row["pinned_files"] or "[]"),
         "discussion_mode": row["discussion_mode"],
+        "discussion_profile": str(row["discussion_profile"] or "balance") if "discussion_profile" in keys else "balance",
         "seats": members,
         "same_model_groups": seats.same_model_groups(members),
         "input_mode": str(row["input_mode"]) if "input_mode" in keys and row["input_mode"] else "council",
         "max_handoffs": int(row["max_handoffs"]) if "max_handoffs" in keys and row["max_handoffs"] is not None else 2,
         "summary_digest": str(row["summary_digest"] or "") if "summary_digest" in keys else "",
+        "summary_board": board,
         "access_mode": "full" if "access_mode" in keys and row["access_mode"] == "full" else "readonly",
+        "yolo_mode": bool(row["yolo_mode"]) if "yolo_mode" in keys else False,
         "extra_dirs": json.loads(row["extra_dirs"] or "[]") if "extra_dirs" in keys else [],
         "web_search_enabled": bool(row["web_search_enabled"]),
         "integrations": json.loads(row["integrations_json"]),
@@ -184,22 +193,33 @@ def _row_to_room(row: sqlite3.Row, members: list[dict[str, Any]]) -> dict[str, A
         "summary_seat_id": row["summary_agent"] if row["summary_agent"] in ids else seats.next_after(members, ""),
         "current_round": int(row["current_round"]) if "current_round" in keys else 0,
         "round_status": str(row["round_status"]) if "round_status" in keys else "idle",
+        "round1_snapshot_id": int(row["round1_snapshot_id"] or 0) if "round1_snapshot_id" in keys else 0,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
 
 
 def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
+    raw_stance = row["stance_json"] if "stance_json" in keys else ""
+    try:
+        stance = json.loads(raw_stance) if raw_stance else None
+    except ValueError:
+        stance = None
     return {
         "id": row["id"],
         "room_id": row["room_id"],
+        "client_request_id": row["client_request_id"] if "client_request_id" in keys else None,
         "sender": row["sender"],
         "sender_label": row["sender_label"],
         "via": row["via"],
         "content": row["content"],
         "sender_type": row["sender_type"],
+        "stance": stance,
+        "phase": row["phase"] if "phase" in keys else "",
         "round_num": row["round_num"],
         "is_error": bool(row["is_error"]),
+        "is_pass": bool(row["is_pass"]) if "is_pass" in keys else False,
         "meta": json.loads(row["meta_json"] or "{}"),
         "created_at": row["created_at"],
     }
@@ -265,8 +285,11 @@ def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
         return None
     updates: list[str] = []
     params: list[Any] = []
-    allowed_scalar = {"title", "project_dir", "discussion_mode", "round_status", "input_mode", "summary_digest", "access_mode"}
-    allowed_int = {"current_round", "max_handoffs", "web_search_enabled"}
+    allowed_scalar = {
+        "title", "project_dir", "discussion_mode", "discussion_profile", "round_status",
+        "input_mode", "summary_digest", "access_mode",
+    }
+    allowed_int = {"current_round", "max_handoffs", "web_search_enabled", "yolo_mode", "round1_snapshot_id"}
     allowed_json = {"pinned_files", "extra_dirs"}
 
     for key, val in fields.items():
@@ -279,7 +302,16 @@ def update_room(room_id: str, **fields: Any) -> dict[str, Any] | None:
         elif key in allowed_json and val is not None:
             updates.append(f"{key} = ?")
             params.append(json.dumps(val, ensure_ascii=False))
-
+        elif key == "summary_board" and val is not None:
+            updates.append("summary_board_json = ?")
+            params.append(json.dumps(val, ensure_ascii=False))
+        elif key == "budget_limit_usd":
+            # Explicit None clears the limit when passed via clear_budget_limit=True; numeric sets it
+            if val is not None:
+                updates.append("budget_limit_usd = ?")
+                params.append(float(val))
+        elif key == "clear_budget_limit" and val:
+            updates.append("budget_limit_usd = NULL")
         elif key == "summary_seat_id" and val is not None:
             updates.append("summary_agent = ?")  # the v1 name of the column
             params.append(str(val))
@@ -322,22 +354,37 @@ def add_message(
     round_num: int = 0,
     is_error: bool = False,
     meta: dict[str, Any] | None = None,
+    client_request_id: str | None = None,
+    stance: dict[str, Any] | None = None,
+    phase: str = "",
 ) -> dict[str, Any]:
-    """`sender` is "user", "system" or a seat id. A seat signs with the name it has now, not at the start of the turn."""
+    """`sender` is "user", "system" or a seat id. A seat signs with the name it has now, not at the start of the turn.
+
+    If `client_request_id` was already saved, returns the existing message instead of creating a duplicate (SPEC §9.3).
+    """
     now = utc_now()
     seat_id = None if sender in ("user", "system") else sender
+    req_id = (client_request_id or "").strip() or None
+    stance_str = json.dumps(stance, ensure_ascii=False) if stance else ""
     with get_conn() as conn:
+        if req_id:
+            existing = conn.execute(
+                "SELECT * FROM messages WHERE client_request_id = ?", (req_id,)
+            ).fetchone()
+            if existing:
+                return _row_to_message(existing)
         if seat_id:
             row = conn.execute("SELECT name FROM room_seats WHERE room_id = ? AND id = ?", (room_id, seat_id)).fetchone()
             sender_label = row["name"] if row else sender_label
         cur = conn.execute(
             """
-            INSERT INTO messages (room_id, sender, sender_type, seat_id, is_pass, sender_label, via, content, round_num,
-                                  is_error, meta_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (room_id, client_request_id, sender, sender_type, seat_id, is_pass, sender_label,
+                                  via, content, stance_json, phase, round_num, is_error, meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 room_id,
+                req_id,
                 sender,
                 "seat" if seat_id else sender,
                 seat_id,
@@ -345,6 +392,8 @@ def add_message(
                 sender_label,
                 via,
                 content,
+                stance_str,
+                phase,
                 round_num,
                 1 if is_error else 0,
                 json.dumps(meta or {}, ensure_ascii=False),
@@ -355,6 +404,15 @@ def add_message(
         conn.execute("UPDATE rooms SET updated_at = ? WHERE id = ?", (now, room_id))
         row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
     return _row_to_message(row)
+
+
+def get_message_by_client_request_id(client_request_id: str) -> dict[str, Any] | None:
+    req_id = (client_request_id or "").strip()
+    if not req_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE client_request_id = ?", (req_id,)).fetchone()
+    return _row_to_message(row) if row else None
 
 
 def get_message(room_id: str, message_id: int) -> dict[str, Any] | None:
@@ -459,8 +517,10 @@ def clear_room_messages(room_id: str) -> None:
         conn.execute("DELETE FROM seat_message_deliveries WHERE room_id = ?", (room_id,))
         conn.execute("DELETE FROM messages WHERE room_id = ?", (room_id,))
         conn.execute("DELETE FROM seat_sessions WHERE room_id = ?", (room_id,))
+        conn.execute("DELETE FROM round_state WHERE room_id = ?", (room_id,))
         conn.execute(
-            "UPDATE rooms SET current_round = 0, round_status = 'idle', updated_at = ? WHERE id = ?",
+            "UPDATE rooms SET current_round = 0, round_status = 'idle', round1_snapshot_id = 0, "
+            "summary_board_json = '{}', updated_at = ? WHERE id = ?",
             (utc_now(), room_id),
         )
 
@@ -471,12 +531,17 @@ def get_seat_session(room_id: str, seat_id: str) -> dict[str, Any]:
             "SELECT * FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id)
         ).fetchone()
     if not row:
-        return {"session_id": "", "last_seen_msg_id": 0, "delivered_ids": [], "usage_totals": {}, "updated_at": ""}
+        return {
+            "session_id": "", "last_seen_msg_id": 0, "delivered_ids": [], "usage_totals": {},
+            "rollover_count": 0, "context_tokens_est": 0, "updated_at": "",
+        }
     return {
         "session_id": row["provider_session_id"],
         "last_seen_msg_id": row["last_seen_msg_id"],
         "delivered_ids": json.loads(row["delivered_ids"] or "[]"),
         "usage_totals": json.loads(row["usage_totals_json"] or "{}"),
+        "rollover_count": int(row["rollover_count"] or 0),
+        "context_tokens_est": int(row["context_tokens_est"] or 0),
         "updated_at": row["updated_at"],
     }
 
@@ -503,36 +568,211 @@ def save_seat_session(
     delivered_ids: list[int] | None = None,
     usage_totals: dict[str, Any] | None = None,
     history: dict[str, Any] | None = None,
+    rollover_count: int | None = None,
+    context_tokens_est: int | None = None,
+    reset_session: bool = False,
 ) -> None:
     existing = get_seat_session(room_id, seat_id)
     delivered = sorted({*existing["delivered_ids"], *(delivered_ids or [])})[-500:]
     totals = existing["usage_totals"] if usage_totals is None else usage_totals
+    new_sid = session_id if reset_session else (session_id or existing["session_id"])
+    new_rollover = existing["rollover_count"] if rollover_count is None else rollover_count
+    new_ctx = existing["context_tokens_est"] if context_tokens_est is None else context_tokens_est
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO seat_sessions (room_id, seat_id, provider_session_id, last_seen_msg_id, delivered_ids,
-                                       usage_totals_json, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                       usage_totals_json, rollover_count, context_tokens_est, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(room_id, seat_id) DO UPDATE SET
                 provider_session_id = excluded.provider_session_id,
                 last_seen_msg_id = excluded.last_seen_msg_id,
                 delivered_ids = excluded.delivered_ids,
                 usage_totals_json = excluded.usage_totals_json,
+                rollover_count = excluded.rollover_count,
+                context_tokens_est = excluded.context_tokens_est,
                 updated_at = excluded.updated_at
             """,
-            (room_id, seat_id, session_id or existing["session_id"], max(existing["last_seen_msg_id"], last_seen_msg_id),
-             json.dumps(delivered), json.dumps(totals), utc_now()),
+            (room_id, seat_id, new_sid, max(existing["last_seen_msg_id"], last_seen_msg_id),
+             json.dumps(delivered), json.dumps(totals), new_rollover, new_ctx, utc_now()),
         )
-        if history:
+        if history is not None:
             conn.execute(
                 "UPDATE seat_sessions SET history_json = ? WHERE room_id = ? AND seat_id = ?",
                 (json.dumps(history, ensure_ascii=False), room_id, seat_id),
             )
 
 
+def record_deliveries(room_id: str, seat_id: str, deliveries: list[tuple[int, str]]) -> None:
+    """Record strictly the message IDs that actually entered a seat's prompt and their delivery mode (SPEC §5.4)."""
+    if not deliveries:
+        return
+    now = utc_now()
+    with get_conn() as conn:
+        conn.executemany(
+            """
+            INSERT INTO seat_message_deliveries (room_id, seat_id, message_id, delivery_mode, delivered_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(room_id, seat_id, message_id) DO UPDATE SET
+                delivery_mode = excluded.delivery_mode,
+                delivered_at = excluded.delivered_at
+            """,
+            [(room_id, seat_id, int(mid), mode, now) for mid, mode in deliveries],
+        )
+
+
+def get_deliveries(room_id: str, seat_id: str) -> dict[int, str]:
+    """Return {message_id: delivery_mode} actually delivered to this seat."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT message_id, delivery_mode FROM seat_message_deliveries WHERE room_id = ? AND seat_id = ?",
+            (room_id, seat_id),
+        ).fetchall()
+    return {int(r["message_id"]): str(r["delivery_mode"]) for r in rows}
+
+
 def reset_seat_session(room_id: str, seat_id: str) -> None:
     with get_conn() as conn:
         conn.execute("DELETE FROM seat_sessions WHERE room_id = ? AND seat_id = ?", (room_id, seat_id))
+        conn.execute("DELETE FROM seat_message_deliveries WHERE room_id = ? AND seat_id = ?", (room_id, seat_id))
+
+
+# ---------- Crash recovery state (SPEC §9.3) ----------
+
+def save_round_state(
+    room_id: str,
+    round_num: int,
+    phase: str,
+    status: str,
+    target_seats: list[str],
+    completed_seats: list[str],
+    snapshot_msg_id: int = 0,
+    user_text: str = "",
+    force_sequential: bool = False,
+) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO round_state (room_id, round_num, phase, status, target_seats_json, completed_seats_json,
+                                     snapshot_msg_id, user_text, force_sequential, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(room_id) DO UPDATE SET
+                round_num = excluded.round_num,
+                phase = excluded.phase,
+                status = excluded.status,
+                target_seats_json = excluded.target_seats_json,
+                completed_seats_json = excluded.completed_seats_json,
+                snapshot_msg_id = excluded.snapshot_msg_id,
+                user_text = excluded.user_text,
+                force_sequential = excluded.force_sequential,
+                updated_at = excluded.updated_at
+            """,
+            (room_id, round_num, phase, status, json.dumps(target_seats), json.dumps(completed_seats),
+             snapshot_msg_id, user_text, int(force_sequential), utc_now()),
+        )
+
+
+def get_round_state(room_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM round_state WHERE room_id = ?", (room_id,)).fetchone()
+    if not row:
+        return None
+    return {
+        "room_id": row["room_id"],
+        "round_num": int(row["round_num"]),
+        "phase": row["phase"],
+        "status": row["status"],
+        "target_seats": json.loads(row["target_seats_json"] or "[]"),
+        "completed_seats": json.loads(row["completed_seats_json"] or "[]"),
+        "snapshot_msg_id": int(row["snapshot_msg_id"] or 0),
+        "user_text": row["user_text"],
+        "force_sequential": bool(row["force_sequential"]),
+        "updated_at": row["updated_at"],
+    }
+
+
+def clear_round_state(room_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM round_state WHERE room_id = ?", (room_id,))
+
+
+def mark_interrupted_rounds() -> list[str]:
+    """On startup, any room left 'collecting' becomes 'interrupted' so the user can resume without losing replies."""
+    now = utc_now()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT id FROM rooms WHERE round_status = 'collecting'").fetchall()
+        ids = [r["id"] for r in rows]
+        if ids:
+            conn.execute("UPDATE rooms SET round_status = 'interrupted', updated_at = ? WHERE round_status = 'collecting'", (now,))
+            conn.execute("UPDATE round_state SET status = 'interrupted', updated_at = ? WHERE status = 'collecting'", (now,))
+    return ids
+
+
+# ---------- Round snapshots (SPEC §7.3) ----------
+
+def add_round_snapshot(
+    room_id: str,
+    round_num: int,
+    project_dir: str,
+    pre_commit: str,
+    post_commit: str,
+    changed_files: list[dict[str, Any]],
+    post_hashes: dict[str, str],
+    seat_id: str = "",
+    message_id: int | None = None,
+) -> dict[str, Any]:
+    now = utc_now()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO round_snapshots (room_id, round_num, project_dir, pre_commit, post_commit,
+                                         changed_files_json, seat_id, message_id, post_hashes_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (room_id, round_num, project_dir, pre_commit, post_commit,
+             json.dumps(changed_files, ensure_ascii=False), seat_id, message_id,
+             json.dumps(post_hashes, ensure_ascii=False), now),
+        )
+        row = conn.execute("SELECT * FROM round_snapshots WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_snapshot(row)
+
+
+def _row_to_snapshot(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "room_id": row["room_id"],
+        "round_num": row["round_num"],
+        "project_dir": row["project_dir"],
+        "pre_commit": row["pre_commit"],
+        "post_commit": row["post_commit"],
+        "changed_files": json.loads(row["changed_files_json"] or "[]"),
+        "post_hashes": json.loads(row["post_hashes_json"] or "{}"),
+        "seat_id": row["seat_id"],
+        "message_id": row["message_id"],
+        "rolled_back_at": row["rolled_back_at"],
+        "created_at": row["created_at"],
+    }
+
+
+def list_round_snapshots(room_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM round_snapshots WHERE room_id = ? ORDER BY id DESC LIMIT ?", (room_id, limit)
+        ).fetchall()
+    return [_row_to_snapshot(r) for r in rows]
+
+
+def get_round_snapshot(room_id: str, snapshot_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM round_snapshots WHERE room_id = ? AND id = ?", (room_id, snapshot_id)
+        ).fetchone()
+    return _row_to_snapshot(row) if row else None
+
+
+def mark_snapshot_rolled_back(snapshot_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE round_snapshots SET rolled_back_at = ? WHERE id = ?", (utc_now(), snapshot_id))
 
 
 def add_usage(

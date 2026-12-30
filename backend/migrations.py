@@ -264,8 +264,59 @@ CREATE TABLE IF NOT EXISTS integrations (
     _add_columns(conn, "room_seats", {"integrations_json": "TEXT"})  # NULL: the same as the room
 
 
+def _migration_7(conn: sqlite3.Connection) -> None:
+    """P2: personal preferences, tasks, crash-recovery round state, YOLO opt-in, and snapshot hashes for safe rollback."""
+    _exec_script(conn, """
+CREATE TABLE IF NOT EXISTS user_preferences (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    project_dir TEXT NOT NULL DEFAULT '',
+    file_path TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    executor_seat_id TEXT NOT NULL DEFAULT '',
+    launch_path TEXT NOT NULL DEFAULT 'internal',
+    iteration INTEGER NOT NULL DEFAULT 0,
+    max_iterations INTEGER NOT NULL DEFAULT 3,
+    budget_limit_usd REAL,
+    budget_spent_usd REAL NOT NULL DEFAULT 0,
+    snapshot_id INTEGER,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_room ON tasks(room_id, updated_at);
+CREATE TABLE IF NOT EXISTS round_state (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    round_num INTEGER NOT NULL DEFAULT 0,
+    phase TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'idle',
+    target_seats_json TEXT NOT NULL DEFAULT '[]',
+    completed_seats_json TEXT NOT NULL DEFAULT '[]',
+    snapshot_msg_id INTEGER NOT NULL DEFAULT 0,
+    user_text TEXT NOT NULL DEFAULT '',
+    force_sequential INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+""")
+    _add_columns(conn, "rooms", {
+        "yolo_mode": "INTEGER NOT NULL DEFAULT 0",
+        "round1_snapshot_id": "INTEGER NOT NULL DEFAULT 0",
+    })
+    _add_columns(conn, "round_snapshots", {
+        "seat_id": "TEXT NOT NULL DEFAULT ''",
+        "message_id": "INTEGER",
+        "post_hashes_json": "TEXT NOT NULL DEFAULT '{}'",
+    })
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
-    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5, 6: _migration_6,
+    2: _migration_2, 3: _migration_3, 4: _migration_4, 5: _migration_5, 6: _migration_6, 7: _migration_7,
 }
 LATEST = max(MIGRATIONS)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -389,5 +390,56 @@ def build_project_context_summary(
                 lines.append(res["content"])
             except Exception:
                 continue
+
+    return "\n".join(lines)
+
+
+def build_cli_project_summary(
+    project_dir: str,
+    pinned_files: list[str] | None = None,
+    extra_dirs: list[str] | None = None,
+) -> str:
+    """Lazy project summary for CLI agents (SPEC §5.5): pinned files are sent as path + size + sha256 hash."""
+    extra_valid = [str(Path(d).resolve()) for d in (extra_dirs or []) if d and Path(d).is_dir()]
+    if not project_dir or not Path(project_dir).is_dir():
+        base = "Основная папка проекта пока не выбрана."
+        if extra_valid:
+            base += "\nДополнительные папки-референсы:\n" + "\n".join(f"  - {d}" for d in extra_valid)
+        return base
+
+    info = list_project_tree(project_dir, max_files=140, max_depth=3, for_model=True)
+    lines: list[str] = [f"Основная папка проекта: {info['project_dir']}"]
+    if extra_valid:
+        lines.append("Дополнительные папки-референсы (можно читать и сравнивать):")
+        lines.extend(f"  - {d}" for d in extra_valid)
+    if info["stack"]:
+        lines.append(f"Стек: {', '.join(info['stack'])}")
+
+    file_paths = [f["path"] for f in info["files"][:60]]
+    if file_paths:
+        lines.append("Структура файлов (часть):")
+        lines.extend(f"  - {p}" for p in file_paths)
+        if info["truncated"] or len(info["files"]) > 60:
+            lines.append("  ... (в папке есть ещё файлы; читай нужные своими инструментами)")
+
+    pinned = list(pinned_files or [])
+    if pinned:
+        root = Path(project_dir).resolve()
+        hidden = hidden_from_models(project_dir)
+        meta_lines: list[str] = []
+        for rel in pinned:
+            try:
+                target = _safe_resolve(project_dir, rel)
+                if not target.is_file() or hidden(target):
+                    continue
+                raw = target.read_bytes()
+                sha = hashlib.sha256(raw).hexdigest()[:16]
+                rel_posix = target.relative_to(root).as_posix()
+                meta_lines.append(f"  - {rel_posix} ({len(raw)} байт, sha256:{sha})")
+            except Exception:
+                continue
+        if meta_lines:
+            lines.append("\nЗакреплённые файлы (читай по мере необходимости; перечитывай только при смене sha256):")
+            lines.extend(meta_lines)
 
     return "\n".join(lines)

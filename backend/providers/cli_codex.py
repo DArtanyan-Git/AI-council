@@ -133,8 +133,12 @@ class CodexCli(CliProvider):
     def command(self, exe: str, req: TurnRequest) -> list[str]:
         resume = bool(req.session_id)
         cmd = [exe, "exec", *(["resume"] if resume else []), "--skip-git-repo-check", "--json"]
-        if req.access_mode == "full":
+        if req.access_mode == "full" and req.yolo:
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        elif req.access_mode == "full":
+            # SPEC §7.2: scoped workspace-write by default; `exec resume` uses -c sandbox_mode="workspace-write"
+            cmd += ["-c", 'sandbox_mode="workspace-write"'] if resume else ["--sandbox", "workspace-write"]
+            cmd += ["-c", 'approval_policy="never"']
         else:
             # `exec resume` has no --sandbox flag: without the override the sandbox would come from config.toml
             cmd += ["-c", 'sandbox_mode="read-only"'] if resume else ["--sandbox", "read-only"]

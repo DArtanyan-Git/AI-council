@@ -20,11 +20,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, config, connections, mcp_installer, project_context, seats, storage, web_tools
+from . import agents, config, connections, mcp_installer, memory, project_context, seats, storage, tasks, web_tools
 from .config import DEFAULT_PORT
 from .integrations import importer, store as integrations
 from .integrations.hub import SignInNeeded
-from .security import paths as safe_paths, vault
+from .security import paths as safe_paths, permissions, vault
 from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
 from .workspace.snapshots import SnapshotError, Snapshots
 
@@ -34,6 +34,7 @@ FRONTEND_DIR = config.RESOURCE_ROOT / "frontend"
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     storage.init_db()
+    storage.mark_interrupted_rounds()
     yield
     await orchestrator.hub.close_all()
 
@@ -77,6 +78,7 @@ orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
 @app.exception_handler(seats.SeatError)
 @app.exception_handler(connections.ConnectionProblem)
 @app.exception_handler(integrations.IntegrationProblem)
+@app.exception_handler(tasks.TaskError)
 @app.exception_handler(web_tools.WebError)
 @app.exception_handler(vault.VaultUnavailable)
 async def _told_to_user(_: Request, exc: Exception) -> JSONResponse:
@@ -97,11 +99,16 @@ class UpdateRoomReq(BaseModel):
     pinned_files: list[str] | None = None
     extra_dirs: list[str] | None = None
     discussion_mode: str | None = None
+    discussion_profile: Literal["economy", "balance", "deep"] | None = None
     input_mode: str | None = None
     access_mode: Literal["readonly", "full"] | None = None
+    yolo_mode: bool | None = None
+    yolo_confirmed: bool = False
     summary_seat_id: str | None = None
     max_handoffs: int | None = None
     web_search_enabled: bool | None = None
+    budget_limit_usd: float | None = None
+    clear_budget_limit: bool = False
 
 
 class ConnectReq(BaseModel):
@@ -137,6 +144,7 @@ class UpdateSeatReq(BaseModel):
     name: str = ""
     provider_id: str = ""
     model: str = ""
+    debate_model: str = ""
     effort: str = ""
     is_executor: bool = False
     enabled: bool = True
@@ -147,12 +155,14 @@ class SendMessageReq(BaseModel):
     mode: str = "smart"  # "smart" | "note" | "round"
     target_seats: list[str] | None = None
     attachments: list[dict[str, str]] = []
+    client_request_id: str | None = None
 
 
 class NextRoundReq(BaseModel):
     comment: str = ""
     target_seats: list[str] | None = None
     attachments: list[dict[str, str]] = []
+    client_request_id: str | None = None
 
 
 class ConsolidateReq(BaseModel):
@@ -277,6 +287,12 @@ async def api_get_room(room_id: str) -> dict[str, Any]:
 
 @app.patch("/api/rooms/{room_id}")
 async def api_update_room(room_id: str, req: UpdateRoomReq) -> dict[str, Any]:
+    if req.yolo_mode is True and not req.yolo_confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="Режим «Без ограничений (YOLO)» требует явного подтверждения (yolo_confirmed=true).",
+        )
+    yolo_val = False if req.access_mode == "readonly" else req.yolo_mode
     room = storage.update_room(
         room_id,
         title=req.title,
@@ -284,14 +300,20 @@ async def api_update_room(room_id: str, req: UpdateRoomReq) -> dict[str, Any]:
         pinned_files=req.pinned_files,
         extra_dirs=req.extra_dirs,
         discussion_mode=req.discussion_mode,
+        discussion_profile=req.discussion_profile,
         input_mode=req.input_mode,
         access_mode=req.access_mode,
+        yolo_mode=yolo_val,
         summary_seat_id=req.summary_seat_id,
         max_handoffs=req.max_handoffs,
         web_search_enabled=req.web_search_enabled,
+        budget_limit_usd=req.budget_limit_usd,
+        clear_budget_limit=req.clear_budget_limit,
     )
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
+    if req.access_mode == "full" and room.get("project_dir"):
+        permissions.grant(room["project_dir"], trust_level=2)
     await ws_manager.broadcast(
         {
             "type": "room_updated",
@@ -299,7 +321,11 @@ async def api_update_room(room_id: str, req: UpdateRoomReq) -> dict[str, Any]:
             "round_summary": storage.get_round_summary(room_id),
         }
     )
-    return {"room": room, "recent_projects": storage.get_recent_projects()}
+    return {
+        "room": room,
+        "recent_projects": storage.get_recent_projects(),
+        "folder_warnings": permissions.folder_warnings(room.get("project_dir", "")),
+    }
 
 
 @app.delete("/api/rooms/{room_id}")
@@ -442,6 +468,12 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
     if should_trigger and not targets:
         raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
 
+    # Idempotency check (SPEC §9.3): a retried mobile/PWA request returns the saved message without duplicating a round
+    if req.client_request_id:
+        existing = storage.get_message_by_client_request_id(req.client_request_id)
+        if existing and existing["room_id"] == room_id:
+            return {"message": existing, "round": {"started": False, "deduplicated": True}, "addressing": addr_kind, "deduplicated": True}
+
     cur_round = int(room.get("current_round", 0))
     msg_round = (cur_round + 1) if (should_trigger and (advance_counter or cur_round == 0)) else cur_round
 
@@ -453,6 +485,7 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
         via="ui",
         round_num=msg_round,
         meta={"images": attachments} if attachments else {},
+        client_request_id=req.client_request_id,
     )
     await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
 
@@ -480,6 +513,11 @@ async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
     if not req.target_seats and not any(seats.is_available(s) for s in room["seats"]):
         raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
 
+    if req.client_request_id:
+        existing = storage.get_message_by_client_request_id(req.client_request_id)
+        if existing and existing["room_id"] == room_id:
+            return {"ok": True, "deduplicated": True, "message": existing, "started": False, "round": existing["round_num"]}
+
     next_round_num = int(room.get("current_round", 0)) + 1
     comment = req.comment.strip()
     attachments = _room_attachments(room_id, req.attachments)
@@ -493,6 +531,7 @@ async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
             via="ui",
             round_num=next_round_num,
             meta={"images": attachments} if attachments else {},
+            client_request_id=req.client_request_id,
         )
         await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
 
@@ -613,6 +652,264 @@ async def api_get_local_image(path: str = Query(...), room_id: str = Query("")) 
 async def api_cancel_room(room_id: str) -> dict[str, Any]:
     cancelled = await orchestrator.cancel_room(room_id)
     return {"ok": True, "cancelled": cancelled}
+
+
+@app.post("/api/rooms/{room_id}/resume-round")
+async def api_resume_round(room_id: str) -> dict[str, Any]:
+    """Resume an interrupted round after crash/restart without losing already received replies (SPEC §9.3)."""
+    res = orchestrator.resume_interrupted_round(room_id)
+    if not res.get("started") and not res.get("already_complete"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "Не удалось продолжить раунд")
+    return {"ok": True, **res}
+
+
+# ---------- Memory, Global Ctrl+K Search, and Preferences (SPEC §6) ----------
+
+class PreferenceReq(BaseModel):
+    key: str
+    value: str
+
+
+@app.get("/api/search")
+async def api_global_search(q: str = Query(""), room_id: str = Query(""), limit: int = Query(25, ge=1, le=60)) -> dict[str, Any]:
+    return memory.global_search(q, active_room_id=room_id or storage.get_active_room_id(), limit=limit)
+
+
+@app.get("/api/memory/search")
+async def api_memory_search(
+    q: str = Query(""),
+    room_id: str = Query(""),
+    max_results: int = Query(5, ge=1, le=5),
+) -> dict[str, Any]:
+    return memory.search_history(q, room_id=room_id, max_results=max_results)
+
+
+@app.get("/api/memory/messages/{message_id}")
+async def api_memory_read_message(message_id: int, room_id: str = Query(""), seat_id: str = Query("")) -> dict[str, Any]:
+    res = memory.read_message(message_id, caller_room_id=room_id, caller_seat_id=seat_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=403 if res.get("blocked") else 404, detail=res.get("error", "Не найдено"))
+    return res
+
+
+@app.get("/api/messages/{message_id}/citations")
+async def api_message_citations(message_id: int) -> dict[str, Any]:
+    return {"citations": memory.get_citations(message_id)}
+
+
+@app.get("/api/preferences")
+async def api_list_preferences() -> dict[str, Any]:
+    return {"preferences": memory.list_preferences()}
+
+
+@app.put("/api/preferences")
+async def api_set_preference(req: PreferenceReq) -> dict[str, Any]:
+    try:
+        item = memory.set_preference(req.key, req.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"preference": item, "preferences": memory.list_preferences()}
+
+
+@app.delete("/api/preferences/{key}")
+async def api_delete_preference(key: str) -> dict[str, Any]:
+    memory.delete_preference(key)
+    return {"ok": True, "preferences": memory.list_preferences()}
+
+
+# ---------- Two-level folder permissions (SPEC §7.2) ----------
+
+class GrantPermissionReq(BaseModel):
+    path: str
+    trust_level: Literal[1, 2] = 1
+    allow_remote_write: bool = False
+    remember: bool = True
+
+
+class RevokePermissionReq(BaseModel):
+    path: str
+
+
+@app.get("/api/permissions")
+async def api_list_permissions(include_revoked: bool = Query(False)) -> dict[str, Any]:
+    return {"permissions": permissions.list_permissions(include_revoked=include_revoked)}
+
+
+@app.post("/api/permissions")
+async def api_grant_permission(req: GrantPermissionReq, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if authorization:
+        raise HTTPException(status_code=403, detail="Права папок меняет только пользователь в окне приложения")
+    try:
+        item = permissions.grant(req.path, req.trust_level, allow_remote_write=req.allow_remote_write, remember=req.remember)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"permission": item, "permissions": permissions.list_permissions()}
+
+
+@app.post("/api/permissions/revoke")
+async def api_revoke_permission(req: RevokePermissionReq, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if authorization:
+        raise HTTPException(status_code=403, detail="Права папок меняет только пользователь в окне приложения")
+    ok = permissions.revoke(req.path)
+    await ws_manager.broadcast({"type": "rooms_updated"})
+    return {"ok": ok, "permissions": permissions.list_permissions()}
+
+
+@app.post("/api/permissions/revoke-all")
+async def api_revoke_all_permissions(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if authorization:
+        raise HTTPException(status_code=403, detail="Права папок меняет только пользователь в окне приложения")
+    count = permissions.revoke_all()
+    await ws_manager.broadcast({"type": "rooms_updated"})
+    return {"ok": True, "revoked": count, "permissions": permissions.list_permissions()}
+
+
+# ---------- Round snapshots & safe selective rollback (SPEC §7.3) ----------
+
+class RollbackReq(BaseModel):
+    files: list[str] | None = None
+    force_files: list[str] | None = None
+    merge: bool = False
+
+
+class PruneSnapshotsReq(BaseModel):
+    max_age_days: int = 30
+
+
+@app.get("/api/rooms/{room_id}/snapshots")
+async def api_list_snapshots(room_id: str) -> dict[str, Any]:
+    if not storage.get_room(room_id):
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    return {"snapshots": storage.list_round_snapshots(room_id)}
+
+
+@app.get("/api/rooms/{room_id}/snapshots/{snapshot_id}/diff")
+async def api_snapshot_diff(room_id: str, snapshot_id: int) -> dict[str, Any]:
+    snap = storage.get_round_snapshot(room_id, snapshot_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="Снимок не найден")
+    try:
+        patch = await asyncio.to_thread(Snapshots(snap["project_dir"]).patch, snap["pre_commit"], snap["post_commit"])
+    except (SnapshotError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=410, detail=f"Diff больше недоступен: {exc}") from exc
+    return {"snapshot": snap, "patch": patch}
+
+
+@app.post("/api/rooms/{room_id}/snapshots/{snapshot_id}/rollback")
+async def api_rollback_snapshot(
+    room_id: str, snapshot_id: int, req: RollbackReq, authorization: str | None = Header(default=None)
+) -> dict[str, Any]:
+    if authorization:
+        raise HTTPException(status_code=403, detail="Откат подтверждает только пользователь в окне приложения")
+    snap = storage.get_round_snapshot(room_id, snapshot_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="Снимок не найден")
+    try:
+        result = await asyncio.to_thread(
+            Snapshots(snap["project_dir"]).rollback,
+            snap["pre_commit"],
+            snap["post_commit"],
+            files=req.files,
+            post_hashes=snap["post_hashes"],
+            force_files=req.force_files,
+            merge=req.merge,
+        )
+    except (SnapshotError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result["restored"] or result["deleted"] or result["merged"]:
+        storage.mark_snapshot_rolled_back(snapshot_id)
+        await ws_manager.broadcast({"type": "project_files_maybe_changed", "room_id": room_id})
+    return result
+
+
+@app.post("/api/snapshots/prune")
+async def api_prune_snapshots(req: PruneSnapshotsReq) -> dict[str, Any]:
+    removed = await asyncio.to_thread(Snapshots.prune_old, req.max_age_days)
+    return {"ok": True, "removed": removed}
+
+
+# ---------- Task cards & closed-loop execution (SPEC §18) ----------
+
+class CreateTaskReq(BaseModel):
+    title: str = ""
+    goal: str = ""
+    decision: str = ""
+    steps: list[str] = []
+    acceptance_criteria: list[str] = []
+    minority_risks: list[str] | None = None
+    executor_seat_id: str = ""
+    launch_path: Literal["internal", "external"] = "internal"
+    max_iterations: int = 3
+    budget_limit_usd: float | None = None
+
+
+class ApproveTaskReq(BaseModel):
+    executor_seat_id: str = ""
+
+
+class UpdateTaskReq(BaseModel):
+    status: str | None = None
+    log_entry: str = ""
+    error: str | None = None
+
+
+@app.get("/api/rooms/{room_id}/tasks")
+async def api_list_room_tasks(room_id: str) -> dict[str, Any]:
+    return {"tasks": tasks.list_tasks(room_id)}
+
+
+@app.post("/api/rooms/{room_id}/tasks")
+async def api_create_task(room_id: str, req: CreateTaskReq) -> dict[str, Any]:
+    item = tasks.create_task(
+        room_id,
+        title=req.title,
+        goal=req.goal,
+        decision=req.decision,
+        steps=req.steps,
+        acceptance_criteria=req.acceptance_criteria,
+        minority_risks=req.minority_risks,
+        executor_seat_id=req.executor_seat_id,
+        launch_path=req.launch_path,
+        max_iterations=req.max_iterations,
+        budget_limit_usd=req.budget_limit_usd,
+    )
+    await ws_manager.broadcast({"type": "task_updated", "room_id": room_id, "task": item})
+    return {"task": item}
+
+
+@app.get("/api/tasks/{task_id}")
+async def api_get_task(task_id: str) -> dict[str, Any]:
+    item = tasks.get_task(task_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    return {"task": item}
+
+
+@app.post("/api/tasks/{task_id}/approve")
+async def api_approve_task(task_id: str, req: ApproveTaskReq) -> dict[str, Any]:
+    item = tasks.approve_task(task_id, executor_seat_id=req.executor_seat_id)
+    await ws_manager.broadcast({"type": "task_updated", "room_id": item["room_id"], "task": item})
+    return {"task": item}
+
+
+@app.post("/api/tasks/{task_id}/run")
+async def api_run_task(task_id: str) -> dict[str, Any]:
+    item = tasks.get_task(task_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    if orchestrator.is_room_busy(item["room_id"]):
+        raise HTTPException(status_code=409, detail="Совет сейчас занят другим ходом.")
+    if item["status"] != "approved":
+        raise HTTPException(status_code=400, detail="Сначала утвердите задание («утверждено»).")
+    result = await tasks.run_task_loop(orchestrator, task_id, ws_manager.broadcast)
+    return {"task": result}
+
+
+@app.patch("/api/tasks/{task_id}")
+async def api_update_task(task_id: str, req: UpdateTaskReq) -> dict[str, Any]:
+    item = tasks.update_task(task_id, status=req.status, error=req.error, log_entry=req.log_entry)
+    await ws_manager.broadcast({"type": "task_updated", "room_id": item["room_id"], "task": item})
+    return {"task": item}
 
 
 # ---------- The member that writes: approvals and changes ----------
@@ -1022,6 +1319,8 @@ def _compute_mcp_round_context(room: dict[str, Any], app_id: str) -> dict[str, A
     real_msgs = [m for m in msgs if m["sender"] != "system" and not m.get("is_error")]
 
     prev_round = max(0, cur_round - 1)
+    # SPEC §5.2 Anti-Anchoring: during independent Round 1, colleagues' Round 1 replies are strictly hidden!
+    isolate_r1 = cur_round == 1 and status == "collecting"
     other_replies = [
         {
             "id": m["id"],
@@ -1029,12 +1328,13 @@ def _compute_mcp_round_context(room: dict[str, Any], app_id: str) -> dict[str, A
             "sender_label": m["sender_label"],
             "round_num": m["round_num"],
             "content": m["content"],
+            "stance": m.get("stance"),
             "is_pass": bool(m.get("meta", {}).get("is_pass")),
         }
         for m in real_msgs
         if m["sender_type"] == "seat"
         and m["sender"] != seat_id
-        and (m["round_num"] == prev_round or (cur_round == 1 and m["round_num"] == 1))
+        and (m["round_num"] == prev_round if prev_round > 0 else (not isolate_r1 and m["round_num"] == 1))
     ]
     user_messages = [
         {
@@ -1134,6 +1434,16 @@ async def api_mcp_messages(
             msgs = storage.get_messages(room["id"], since_id=since_id, limit=limit)
             if msgs:
                 break
+    # Phase 1 Anti-Anchoring (SPEC §5.2): hide colleagues' Round 1 answers while Round 1 is collecting
+    if int(room.get("current_round") or 0) == 1 and room.get("round_status") == "collecting" and x_council_agent in agents.AGENT_CATALOG:
+        try:
+            caller_seat_id = _seat_of_app(room, x_council_agent)["id"]
+        except HTTPException:
+            caller_seat_id = ""
+        msgs = [
+            m for m in msgs
+            if not (m.get("round_num") == 1 and m.get("sender_type") == "seat" and m["sender"] != caller_seat_id)
+        ]
     return {
         "room_id": room["id"],
         "room_title": room["title"],
@@ -1144,6 +1454,57 @@ async def api_mcp_messages(
         "round_summary": storage.get_round_summary(room["id"]),
         "messages": msgs,
     }
+
+
+@app.get("/api/mcp/memory/search")
+async def api_mcp_memory_search(
+    q: str = Query(""),
+    room_id: str = Query(""),
+    max_results: int = Query(5, ge=1, le=5),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    room = _resolve_mcp_room(room_id)
+    return memory.search_history(q, room_id=room["id"], max_results=max_results)
+
+
+@app.get("/api/mcp/memory/message/{message_id}")
+async def api_mcp_memory_read_message(
+    message_id: int,
+    room_id: str = Query(""),
+    x_council_agent: str | None = Header(default=None),
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    room = _resolve_mcp_room(room_id)
+    caller_seat_id = ""
+    if x_council_agent in agents.AGENT_CATALOG:
+        try:
+            caller_seat_id = _seat_of_app(room, x_council_agent)["id"]
+        except HTTPException:
+            pass
+    res = memory.read_message(message_id, caller_room_id=room["id"], caller_seat_id=caller_seat_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=403 if res.get("blocked") else 404, detail=res.get("error", "Не найдено"))
+    return res
+
+
+@app.get("/api/mcp/tasks/{task_id}")
+async def api_mcp_get_task(task_id: str, x_council_agent: str | None = Header(default=None)) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    item = tasks.get_task(task_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    return {"task": item}
+
+
+@app.post("/api/mcp/tasks/{task_id}")
+async def api_mcp_update_task(
+    task_id: str, req: UpdateTaskReq, x_council_agent: str | None = Header(default=None)
+) -> dict[str, Any]:
+    await _touch_presence(x_council_agent)
+    item = tasks.update_task(task_id, status=req.status, error=req.error, log_entry=req.log_entry)
+    await ws_manager.broadcast({"type": "task_updated", "room_id": item["room_id"], "task": item})
+    return {"task": item}
 
 
 @app.post("/api/mcp/post")

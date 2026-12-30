@@ -99,6 +99,7 @@ class TurnRequest:
     effort: str = ""
     session_id: str = ""
     access_mode: str = "readonly"
+    yolo: bool = False  # SPEC §7.2: Unrestricted/YOLO mode off by default; opt-in only
     extra_dirs: list[str] = field(default_factory=list)
     image_paths: list[str] = field(default_factory=list)
     # What the previous turn of this session left in TurnResult.session_totals.

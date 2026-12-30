@@ -121,7 +121,11 @@ class AntigravityCli(CliProvider):
 
     def command(self, exe: str, req: TurnRequest) -> list[str]:
         cmd = [exe, "--input-format", "stream-json", "--output-format", "stream-json"]
-        cmd += ["--dangerously-skip-permissions"] if req.access_mode == "full" else ["--mode", "plan"]
+        if req.access_mode == "full":
+            # SPEC §7.2: scoped accept-edits by default; YOLO is opt-in only.
+            cmd += ["--dangerously-skip-permissions"] if req.yolo else ["--mode", "accept-edits"]
+        else:
+            cmd += ["--mode", "plan"]
         if req.model:
             cmd += ["--model", req.model]
         # A model without levels, or with the level in its name, refuses a separate --effort.
