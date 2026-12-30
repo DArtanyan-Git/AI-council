@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -51,7 +51,7 @@ jobs:
         if: ${{ runner.os == 'macOS' }}
         continue-on-error: true
         run: |
-          mkdir -p pictures/black; cd pictures/black
+          set +e; mkdir -p pictures/black; cd pictures/black; sw_vers
           size() { sips -g pixelWidth -g pixelHeight "$1" | tail -2 | tr -d '\n'; python -c "
           import sys,zlib;d=open(sys.argv[1],'rb').read();print(' bytes',len(d))" "$1"; }
           open -a TextEdit; sleep 3

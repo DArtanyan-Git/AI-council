@@ -3,6 +3,7 @@
 // for example tests/fixtures/wake/e2e-call.wav of the original project with a few seconds of silence added ("Ювон, который час?").
 const {app}=require('electron');
 if(process.env.COUNCIL_SMOKE!=='1')throw Error('Run python desktop-ywon/smoke.py');
+if(process.platform==='darwin')app.commandLine.appendSwitch('no-sandbox'); // else the sound process may not read the recording
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 app.commandLine.appendSwitch('use-file-for-fake-audio-capture',process.env.COUNCIL_SMOKE_WAV);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
