@@ -2205,10 +2205,10 @@ class TurnCallReq(BaseModel):
 
 @app.get("/api/turn/tools")
 async def api_turn_tools(x_council_turn: str = Header(default="")) -> dict[str, Any]:
-    gate = orchestrator.turns.gate(x_council_turn)
-    if not gate:
+    offer = orchestrator.turns.offer(x_council_turn)
+    if offer is None:
         raise HTTPException(status_code=403, detail="Ход уже закончен")
-    return {"tools": [t.as_dict() for t in gate.specs()], "only_reads": all(tool["reads"] for _, tool in gate.tools().values())}
+    return offer
 
 
 @app.post("/api/turn/call")

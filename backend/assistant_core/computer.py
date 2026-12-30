@@ -21,14 +21,16 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, storage
+from . import companion
 
 DEFAULT_PERMS: dict[str, Any] = {
     "open_links_apps": True,
-    "read_screen": False,
-    "input_control": False,
+    "read_screen": True,
+    "input_control": True,
     "app_control": True,
     "overlay_autostart": True,
-    "target_mode": "ai_council",  # ai_council | antigravity | codex | claude
+    "shell": False,  # command line at the request of the user, a card before every command
+    "target_mode": "ai_council",  # ai_council or an app from companion.TARGETS
 }
 
 KNOWN_SITES: dict[str, tuple[str, str]] = {
@@ -82,12 +84,13 @@ def get_permissions() -> dict[str, Any]:
 
 def set_permissions(updates: dict[str, Any]) -> dict[str, Any]:
     cur = get_permissions()
-    for k in ("open_links_apps", "read_screen", "input_control", "app_control", "overlay_autostart"):
+    for k in ("open_links_apps", "read_screen", "input_control", "app_control", "overlay_autostart", "shell"):
         if k in updates and updates[k] is not None:
             cur[k] = bool(updates[k])
-    if updates.get("target_mode") in ("ai_council", "antigravity", "codex", "claude"):
+    if updates.get("target_mode") in (companion.NONE, *companion.TARGETS):
         cur["target_mode"] = updates["target_mode"]
     storage.set_setting("assistant_permissions", json.dumps(cur, ensure_ascii=False))
+    companion.save_link(cur["target_mode"], cur["overlay_autostart"])
     return cur
 
 

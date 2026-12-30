@@ -41,7 +41,7 @@ class ToolSpec:
         return asdict(self)
 
 
-def _spec(name: str, description: str, required: tuple[str, ...] = (), **props: tuple[str, str]) -> ToolSpec:
+def _spec(name: str, description: str, required: tuple[str, ...] = (), /, **props: tuple[str, str]) -> ToolSpec:
     return ToolSpec(name, description, {
         "type": "object",
         "properties": {k: {"type": kind, "description": text} for k, (kind, text) in props.items()},

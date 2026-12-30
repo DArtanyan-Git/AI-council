@@ -54,6 +54,7 @@ def isolated_dirs(tmp_path, monkeypatch):
         folder.mkdir(parents=True, exist_ok=True)
         monkeypatch.setenv(name, str(folder))
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("AI_COUNCIL_NO_HANDS", "1")  # a test never touches the windows and the sound of this computer
     return data
 
 

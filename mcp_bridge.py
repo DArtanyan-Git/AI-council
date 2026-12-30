@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Annotated, Any, Callable
 
 from mcp.server.mcpserver import MCPServer as _BaseMCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
+from pydantic import Field
 
 from backend import config
 
@@ -197,6 +199,27 @@ def council_update_task(task_id: str, status: str = "", log_entry: str = "", err
     return json.dumps(res, ensure_ascii=False, indent=2)
 
 
+def _as_function(tool: dict[str, Any], call: Callable[[str, dict[str, Any]], str]) -> Callable[..., str]:
+    """The library reads the parameters of a tool from the signature of a function, so one is made for every tool."""
+    kinds = {"string": str, "integer": int, "boolean": bool, "object": dict[str, Any]}
+    schema = tool["parameters"]
+    needed = schema.get("required", [])
+
+    def run(**kwargs: Any) -> str:
+        return call(tool["name"], {k: v for k, v in kwargs.items() if v is not None})
+
+    params, notes = [], {}
+    for name, about in sorted(schema["properties"].items(), key=lambda p: p[0] not in needed):
+        kind = kinds[about["type"]]
+        note = Annotated[kind if name in needed else kind | None, Field(description=about.get("description", ""))]
+        params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=inspect.Parameter.empty if name in needed else None, annotation=note))
+        notes[name] = note
+    run.__name__ = tool["name"]
+    run.__signature__ = inspect.Signature(params, return_annotation=str)  # type: ignore[attr-defined]
+    run.__annotations__ = {**notes, "return": str}
+    return run
+
+
 def serve_turn(turn_file: str) -> None:
     """The connections of the user for a CLI that the council has started, for the time of one turn (SPEC §19.4)."""
     with open(turn_file, encoding="utf-8") as fh:
@@ -220,18 +243,16 @@ def serve_turn(turn_file: str) -> None:
             raise ToolError(answer["text"])
         return answer["text"]
 
-    def connection_tools(query: str) -> str:
-        return call("connection_tools", {"query": query})
-
-    def connection_call(tool: str, arguments: dict[str, Any]) -> str:
-        return call("connection_call", {"tool": tool, "arguments": arguments})
-
     offer = ask("/api/turn/tools")
-    texts = {t["name"]: t["description"] for t in offer["tools"]}
     server = _BaseMCPServer("council")
     # Claude in its plan mode calls only what is known to read
-    server.add_tool(connection_tools, description=texts["connection_tools"], annotations=ToolAnnotations(read_only_hint=True))
-    server.add_tool(connection_call, description=texts["connection_call"], annotations=ToolAnnotations(read_only_hint=offer["only_reads"]))
+    reads = {"connection_tools": True, "connection_call": offer["only_reads"]}
+    for tool in offer["tools"]:
+        name = tool["name"]
+        server.add_tool(
+            _as_function(tool, call), name=name, description=tool["description"],
+            annotations=ToolAnnotations(read_only_hint=reads.get(name, name.endswith(("_overview", "_read", "_settings", "_read_screen", "_doctor")))),
+        )
     server.run()
 
 

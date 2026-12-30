@@ -1,0 +1,1 @@
+"use strict";var e=require("electron");e.contextBridge.exposeInMainWorld("ywonMarks",{uiLocale:()=>e.ipcRenderer.invoke("ui:locale"),onUiLocale:o=>{e.ipcRenderer.on("ui:locale",(i,n)=>o(n==="en"?"en":"ru"))},onMarks:o=>{e.ipcRenderer.on("marks:state",(i,n)=>o(n))}});

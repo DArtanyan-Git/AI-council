@@ -67,6 +67,20 @@ def _window_url(port: int) -> str:
         return f"{base}/auth/bootstrap?code={json.loads(resp.read().decode('utf-8'))['code']}"
 
 
+def _open_running(port: int) -> bool:
+    """Ask the running shell to show its window. False: there is no shell, a browser window has to do."""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/desktop/open",
+        method="POST",
+        headers={"Authorization": f"Bearer {config.read_runtime(port).get('token', '')}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            return bool(json.loads(resp.read().decode("utf-8")).get("shell"))
+    except (OSError, ValueError):
+        return False
+
+
 def _find_chromium_browser() -> str:
     candidates = [
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
@@ -79,6 +93,18 @@ def _find_chromium_browser() -> str:
         if p.is_file():
             return str(p)
     return ""
+
+
+def _first_window_place() -> list[str]:
+    """A moderate window in the middle of the screen."""
+    try:
+        area = (ctypes.c_long * 4)()
+        ctypes.windll.user32.SystemParametersInfoW(0x30, 0, area, 0)  # SPI_GETWORKAREA
+        left, top, right, bottom = area
+    except AttributeError:
+        return ["--window-size=1200,800"]
+    width, height = min(1280, int((right - left) * 0.8)), min(840, int((bottom - top) * 0.86))
+    return [f"--window-size={width},{height}", f"--window-position={left + (right - left - width) // 2},{top + (bottom - top - height) // 2}"]
 
 
 def _launch_desktop_window(url: str) -> subprocess.Popen[bytes] | None:
@@ -94,10 +120,12 @@ def _launch_desktop_window(url: str) -> subprocess.Popen[bytes] | None:
         browser,
         f"--app={url}",
         f"--user-data-dir={profile_dir}",
-        "--window-size=1420,900",
         "--no-first-run",
         "--no-default-browser-check",
     ]
+    # Chrome itself remembers where the window was and whether it was maximized. Only the first start is ours to place.
+    if not (profile_dir / "Default" / "Preferences").is_file():
+        args += _first_window_place()
     return subprocess.Popen(args)
 
 
@@ -108,15 +136,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AI Council Windows Desktop App")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--server-only", action="store_true", help="Run only the backend HTTP/WS server without opening a window.")
+    parser.add_argument("--companion", action="store_true", help="Only the character for the AI app it is attached to, without the main window.")
+    parser.add_argument("--browser", action="store_true", help="Open the main window in Chrome or Edge instead of the desktop shell.")
     args = parser.parse_args()
 
     url = f"http://127.0.0.1:{args.port}"
     health = _server_health(args.port)
     if health is not None and "version" not in health:
-        _show_error_box(
-            "AI Council",
-            f"На порту {args.port} уже работает AI Council v1. Закройте его окно и запустите приложение снова.",
-        )
+        if not args.companion:
+            _show_error_box(
+                "AI Council",
+                f"На порту {args.port} уже работает AI Council v1. Закройте его окно и запустите приложение снова.",
+            )
+        return
+    if health is not None and args.companion:
+        return  # the character is already here, or the user has the app open without it
+
+    if health is not None and not args.server_only:  # a second launcher only shows the window of the first
+        if args.browser or not _open_running(args.port):
+            try:
+                _launch_desktop_window(_window_url(args.port))
+            except (OSError, ValueError, KeyError) as exc:
+                _show_error_box("AI Council — Ошибка запуска", f"Не удалось войти в локальный сервер {url}: {exc}")
         return
 
     import uvicorn
@@ -136,86 +177,59 @@ def main() -> None:
             config.clear_runtime(args.port)
         return
 
-    already_running = health is not None
-    server_instance: uvicorn.Server | None = None
-    server_error: list[str] = []
+    from backend import storage
+    from backend.assistant_core import overlay
 
-    if not already_running:
-        config.write_runtime(args.port, server.auth.master_token)
-        uv_config = uvicorn.Config(
-            server.app,
-            host="127.0.0.1",
-            port=args.port,
-            log_config=None,
-            access_log=False,
-        )
-        server_instance = uvicorn.Server(uv_config)
-
-        def _serve() -> None:
-            try:
-                server_instance.run()
-            except Exception:
-                err = traceback.format_exc()
-                server_error.append(err)
-                print(err, file=sys.stderr, flush=True)
-
-        t = threading.Thread(target=_serve, daemon=True)
-        t.start()
-
-        started = False
-        for _ in range(60):
-            if server_error:
-                break
-            if _server_health(args.port) is not None:
-                started = True
-                break
-            time.sleep(0.15)
-
-        if not started:
-            details = server_error[0] if server_error else f"Сервер не ответил на {url}. Подробности в {LOG_FILE}"
-            _show_error_box("AI Council — Ошибка запуска", details[:1200])
-            config.clear_runtime(args.port)
-            return
-
-    try:
-        window_url = _window_url(args.port)
-    except (OSError, ValueError, KeyError) as exc:
-        _show_error_box("AI Council — Ошибка запуска", f"Не удалось войти в локальный сервер {url}: {exc}")
+    shell = overlay.overlay_manager
+    if args.companion and not shell.is_supported():
         return
 
-    # Unified 3D Ywon desktop overlay autostart (same setting as cli.py and desktop-tauri)
-    from backend import assistant_core, storage as _storage
+    config.write_runtime(args.port, server.auth.master_token)
+    instance = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=args.port, log_config=None, access_log=False))
+    server_error: list[str] = []
 
-    _storage.init_db()
-    # A second launcher only opens the panel. The running server owns its desktop assistant.
-    if not already_running and assistant_core.overlay.should_autostart_overlay():
+    def _serve() -> None:
         try:
-            w_url = _window_url(args.port) + "&next=/?widget=1"
-            assistant_core.overlay.overlay_manager.start(w_url, port=args.port)
-        except Exception:
-            pass
+            instance.run()
+        except BaseException:  # uvicorn leaves with SystemExit when the port is taken
+            server_error.append(traceback.format_exc())
+            print(server_error[-1], file=sys.stderr, flush=True)
 
-    proc = _launch_desktop_window(window_url)
-    if proc is not None and server_instance is not None:
-        try:
-            proc.wait()
-            # Keep the assistant and its server alive after closing the main window.
-            while assistant_core.overlay.overlay_manager.is_running():
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            assistant_core.overlay.overlay_manager.stop()
-            server_instance.should_exit = True
-            time.sleep(0.3)
-            config.clear_runtime(args.port)
-    elif server_instance is not None:
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            server_instance.should_exit = True
-            config.clear_runtime(args.port)
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not instance.started and not server_error and thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not instance.started:
+        details = server_error[0] if server_error else f"Сервер не ответил на {url}. Подробности в {LOG_FILE}"
+        if not args.companion:
+            _show_error_box("AI Council — Ошибка запуска", details[:1200])
+        config.clear_runtime(args.port)
+        return
+
+    try:
+        storage.init_db()
+        if shell.is_supported() and not args.browser:
+            started = time.monotonic()
+            shell.start(_window_url(args.port) + "&next=/?widget=1", port=args.port,
+                        main=not args.companion, character=overlay.should_autostart_overlay())
+            while shell.is_running():
+                time.sleep(0.3)
+            # The shell left at once: this computer cannot run it, so the window opens in the browser as before
+            if args.companion or not shell.status()["error"] or time.monotonic() - started > 20:
+                return
+        window = _launch_desktop_window(_window_url(args.port))
+        while window.poll() is None if window else True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    except (OSError, ValueError, KeyError) as exc:
+        _show_error_box("AI Council — Ошибка запуска", f"Не удалось войти в локальный сервер {url}: {exc}")
+    finally:
+        shell.stop()
+        instance.should_exit = True
+        thread.join(timeout=8)
+        config.clear_runtime(args.port)
 
 
 if __name__ == "__main__":

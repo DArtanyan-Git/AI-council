@@ -106,6 +106,7 @@ class TurnRequest:
     session_totals: dict[str, Any] = field(default_factory=dict)
     web: bool = True  # may the member use the internet
     council: CouncilTools | None = None  # only for a CLI
+    acts: bool = False  # the tools of the council act on the computer; the files of the project stay read-only
     # Only for providers without a native session: the rules, the tools and the conversation so far.
     system: list[str] = field(default_factory=list)
     toolbox: ToolBox | None = None

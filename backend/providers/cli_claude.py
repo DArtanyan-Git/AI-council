@@ -152,11 +152,13 @@ class ClaudeCli(CliProvider):
         if req.access_mode == "full":
             # SPEC §7.2: scoped acceptEdits by default (WITHOUT bare Write/Edit in --allowedTools!); YOLO is opt-in.
             cmd += ["--dangerously-skip-permissions"] if req.yolo else ["--permission-mode", "acceptEdits"]
+        elif req.acts:  # the plan mode refuses every tool that is not marked as reading
+            cmd += ["--permission-mode", "default", "--disallowedTools", "Edit,Write,NotebookEdit,Bash"]
         else:
             cmd += ["--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit"]
         if req.model:
             # In plan mode the CLI runs Sonnet under the alias "haiku", but takes the full name as it is.
-            alias = req.model == "haiku" and req.access_mode != "full"
+            alias = req.model == "haiku" and req.access_mode != "full" and not req.acts
             cmd += ["--model", "claude-haiku-5-5" if alias else req.model]
         if req.effort:
             cmd += ["--effort", req.effort]

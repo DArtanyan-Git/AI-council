@@ -1,0 +1,501 @@
+{
+ "voice": [
+  {
+   "id": "vad-silero-v5",
+   "group": "hearing",
+   "required": true,
+   "title": "Определение начала речи",
+   "file": "silero_vad_v5.onnx",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx",
+   "bytes": 2313101,
+   "sha256": "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
+   "license": {
+    "name": "MIT (Silero Team)",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models",
+    "commercial": true
+   },
+   "about": "Понимает, когда вы начали и закончили говорить. Совсем маленькая."
+  },
+  {
+   "id": "stt-gigaam-v2-ctc",
+   "group": "hearing",
+   "required": true,
+   "title": "Распознавание речи (русский)",
+   "file": "sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19.tar.bz2",
+   "bytes": 166917722,
+   "sha256": "777be8717d8aaf04861823671290f7687f7579fd9ac63a2124955573f920caf5",
+   "license": {
+    "name": "MIT (GigaAM v2, Sber)",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models",
+    "commercial": true
+   },
+   "about": "Переводит вашу речь в текст на этом компьютере, около половины секунды на фразу. Без интернета.",
+   "lang": "ru"
+  },
+  {
+   "id": "kws-vosk-small-streaming",
+   "group": "hearing",
+   "required": false,
+   "title": "Отклик на имя (русский)",
+   "file": "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16.tar.bz2",
+   "bytes": 24110855,
+   "sha256": "6ba68a01ff3c5445aaf2d61e9b97b026f1149dcc9049d11af3f44f55176341d8",
+   "license": {
+    "name": "Apache-2.0 (Alpha Cephei Vosk)",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models",
+    "commercial": true
+   },
+   "about": "Нужна только для «Откликаться на имя»: узнаёт «Ювон» по звуку прямо на этом компьютере. Без неё всё остальное работает."
+  },
+  {
+   "id": "tts-vosk-ru-0.9",
+   "group": "voice",
+   "required": false,
+   "title": "Голоса Ywon (русский): два женских и два мужских",
+   "file": "vosk-model-tts-ru-0.9-multi.zip",
+   "unpack": "zip",
+   "folder": "vosk-model-tts-ru-0.9-multi",
+   "url": "https://alphacephei.com/vosk/models/vosk-model-tts-ru-0.9-multi.zip",
+   "bytes": 782787154,
+   "sha256": "0aa332451ce46bfdbd620e74765fc16a4087988067c299969121ed0f8ed5bdf2",
+   "license": {
+    "name": "Apache-2.0 (Alpha Cephei)",
+    "url": "https://alphacephei.com/vosk/models",
+    "commercial": true
+   },
+   "about": "Все голоса Ywon в одной модели: женские 1 (основной) и 2, мужские 1 и 2. Большая: после включения голоса грузится около двух минут, до этого Ywon пишет облачком.",
+   "voices": [
+    "vosk-female_1",
+    "vosk-female_2",
+    "vosk-male_0",
+    "vosk-male_1"
+   ],
+   "lang": "ru"
+  },
+  {
+   "id": "kws-gigaspeech-en",
+   "group": "hearing",
+   "required": false,
+   "title": "Отклик на имя (английский, «You won»)",
+   "file": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+   "bytes": 17626723,
+   "sha256": "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
+   "license": {
+    "name": "Apache-2.0 (k2-fsa / sherpa-onnx, обучена на GigaSpeech)",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models",
+    "commercial": true
+   },
+   "about": "Нужна только для «Откликаться на имя» по-английски: узнаёт «You won» по звуку на этом компьютере. Предупреждение: фраза «you won» в обычном разговоре («you won the game») тоже её вызовет.",
+   "lang": "en"
+  },
+  {
+   "id": "stt-gigaam-v3-punct",
+   "group": "hearing",
+   "required": false,
+   "title": "Распознавание со знаками препинания (русский)",
+   "file": "sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16.files",
+   "folder": "sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16",
+   "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16/resolve/main/model.int8.onnx",
+   "bytes": 224895668,
+   "sha256": "d5fea8df94263c285e54b21e5774b707c707192d3bdbeffd7b1eb07fb6743b35",
+   "files": [
+    {
+     "name": "model.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16/resolve/main/model.int8.onnx",
+     "bytes": 224893661,
+     "sha256": "d5fea8df94263c285e54b21e5774b707c707192d3bdbeffd7b1eb07fb6743b35"
+    },
+    {
+     "name": "tokens.txt",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16/resolve/main/tokens.txt",
+     "bytes": 2007,
+     "sha256": "142de7570b3de5b3035ce111a89c228e80e6085273731d944093ddf24fa539cd"
+    }
+   ],
+   "license": {
+    "name": "MIT (GigaAM v3, © GigaChat Team)",
+    "url": "https://huggingface.co/ai-sage/GigaAM-v3",
+    "commercial": true
+   },
+   "about": "Необязательная. Слышит по-русски со знаками препинания и заглавными буквами («Привет, как дела?»), в диктовке и в разговоре с агентом; числа пишет цифрами («25 минут»). Грузится в фоне около минуты, пока работает прежний слух. Не скачана или выключена — всё как раньше.",
+   "lang": "ru"
+  },
+  {
+   "id": "stt-parakeet-110m-en",
+   "group": "hearing",
+   "required": true,
+   "title": "Распознавание речи (английский)",
+   "file": "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
+   "bytes": 108035095,
+   "sha256": "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b",
+   "license": {
+    "name": "CC-BY-4.0 (NVIDIA, Parakeet TDT-CTC 110M)",
+    "url": "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m",
+    "commercial": true
+   },
+   "about": "Понимает английскую речь на этом компьютере, без интернета. Нужна, чтобы говорить с Ywon по-английски. Лицензия CC-BY-4.0 требует указать автора модели (NVIDIA): он назван здесь и в списке сторонних компонентов (docs/LICENSES.md).",
+   "lang": "en"
+  },
+  {
+   "id": "tts-piper-en_US-ljspeech",
+   "group": "voice",
+   "required": false,
+   "title": "Голос Ywon по-английски: LJ (жен., США)",
+   "file": "vits-piper-en_US-ljspeech-medium-int8.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "vits-piper-en_US-ljspeech-medium-int8",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-medium-int8.tar.bz2",
+   "bytes": 21090429,
+   "sha256": "24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b",
+   "license": {
+    "name": "Piper (MIT), данные LJ Speech — общественное достояние",
+    "url": "https://huggingface.co/rhasspy/piper-voices",
+    "commercial": true
+   },
+   "about": "Быстрый английский голос (главный по умолчанию): отвечает сразу, на любом компьютере.",
+   "voices": [
+    "en_US-ljspeech"
+   ],
+   "lang": "en"
+  },
+  {
+   "id": "tts-piper-en_GB-alba",
+   "group": "voice",
+   "required": false,
+   "title": "Голос Ywon по-английски: Alba (жен., Британия)",
+   "file": "vits-piper-en_GB-alba-medium-int8.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "vits-piper-en_GB-alba-medium-int8",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-alba-medium-int8.tar.bz2",
+   "bytes": 21104326,
+   "sha256": "f7581d123ae977f64f3032bb247d4deeac8440e881d918d36fdd36d8f1030fb7",
+   "license": {
+    "name": "Piper (MIT), данные Alba — CC-BY-4.0 (авторство указано в docs/LICENSES.md)",
+    "url": "https://huggingface.co/rhasspy/piper-voices",
+    "commercial": true
+   },
+   "about": "Быстрый женский голос с британским произношением.",
+   "voices": [
+    "en_GB-alba"
+   ],
+   "lang": "en"
+  },
+  {
+   "id": "tts-piper-en_US-john",
+   "group": "voice",
+   "required": false,
+   "title": "Голос Ywon по-английски: John (муж., США)",
+   "file": "vits-piper-en_US-john-medium-int8.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "vits-piper-en_US-john-medium-int8",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-john-medium-int8.tar.bz2",
+   "bytes": 20800096,
+   "sha256": "2ea2f6cf88bba033be71c941d00cd4d2af35d23655b5d68b7fe8239d519f17b4",
+   "license": {
+    "name": "Piper (MIT), данные LibriVox — общественное достояние",
+    "url": "https://huggingface.co/rhasspy/piper-voices",
+    "commercial": true
+   },
+   "about": "Быстрый мужской голос, американский.",
+   "voices": [
+    "en_US-john"
+   ],
+   "lang": "en"
+  },
+  {
+   "id": "tts-piper-en_US-joe",
+   "group": "voice",
+   "required": false,
+   "title": "Голос Ywon по-английски: Joe (муж., США)",
+   "file": "vits-piper-en_US-joe-medium-int8.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "vits-piper-en_US-joe-medium-int8",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-joe-medium-int8.tar.bz2",
+   "bytes": 21230019,
+   "sha256": "644527f29eca0ada5595d7b6e4daf6388f5ac0c4870b4d42996a6687fcefeb37",
+   "license": {
+    "name": "Piper (MIT), данные — CC0",
+    "url": "https://huggingface.co/rhasspy/piper-voices",
+    "commercial": true
+   },
+   "about": "Быстрый мужской голос, американский, чуть мягче John.",
+   "voices": [
+    "en_US-joe"
+   ],
+   "lang": "en"
+  },
+  {
+   "id": "tts-kokoro-en-v0_19",
+   "group": "voice",
+   "required": false,
+   "title": "Голоса Ywon по-английски, высокое качество: для мощных ПК",
+   "file": "kokoro-int8-en-v0_19.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "kokoro-int8-en-v0_19",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2",
+   "bytes": 103248205,
+   "sha256": "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd",
+   "license": {
+    "name": "Apache-2.0 (Kokoro-82M, hexgrad)",
+    "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+    "commercial": true
+   },
+   "about": "Необязательные «красивые» голоса: Bella и Emma (женские), Michael и George (мужские). Звучат естественнее Piper, но тяжёлые: на слабом компьютере (замер на ноутбуке с Core i5-7200U: втрое медленнее речи) отвечают с паузами. Берите на мощном ПК.",
+   "voices": [
+    "kokoro-af_bella",
+    "kokoro-bf_emma",
+    "kokoro-am_michael",
+    "kokoro-bm_george"
+   ],
+   "lang": "en"
+  },
+  {
+   "id": "tts-kitten-nano-en",
+   "group": "voice",
+   "required": false,
+   "title": "Голоса Ywon по-английски: KittenTTS (8 голосов, быстрые)",
+   "file": "kitten-nano-en-v0_8-int8.tar.bz2",
+   "unpack": "tar.bz2",
+   "folder": "kitten-nano-en-v0_8-int8",
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kitten-nano-en-v0_8-int8.tar.bz2",
+   "bytes": 31220690,
+   "sha256": "6fa5be852612ce761094ba74ee6123b4fc4acfefa79bf64dc63acae4a83af2fd",
+   "license": {
+    "name": "Apache-2.0 (KittenTTS v0.8)",
+    "url": "https://github.com/KittenML/KittenTTS",
+    "commercial": true
+   },
+   "about": "Лёгкие и естественные английские голоса (Bella, Luna, Rosie, Kiki и мужские Jasper, Bruno, Hugo, Leo). Работают быстрее речи даже на слабом процессоре.",
+   "voices": [
+    "kitten-bella",
+    "kitten-jasper",
+    "kitten-luna",
+    "kitten-bruno",
+    "kitten-rosie",
+    "kitten-hugo",
+    "kitten-kiki",
+    "kitten-leo"
+   ],
+   "lang": "en"
+  },
+  {
+   "id": "tts-supertonic-3",
+   "group": "voice",
+   "required": false,
+   "title": "Голоса Ywon: Supertonic 3 (русский и английский, быстрые)",
+   "file": "supertonic-3.files",
+   "folder": "supertonic-3",
+   "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/vector_estimator.onnx",
+   "bytes": 399548162,
+   "sha256": "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c",
+   "files": [
+    {
+     "name": "duration_predictor.onnx",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/duration_predictor.onnx",
+     "bytes": 3700147,
+     "sha256": "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"
+    },
+    {
+     "name": "text_encoder.onnx",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/text_encoder.onnx",
+     "bytes": 36416150,
+     "sha256": "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"
+    },
+    {
+     "name": "vector_estimator.onnx",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/vector_estimator.onnx",
+     "bytes": 256534781,
+     "sha256": "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"
+    },
+    {
+     "name": "vocoder.onnx",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/vocoder.onnx",
+     "bytes": 101424195,
+     "sha256": "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"
+    },
+    {
+     "name": "tts.json",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/tts.json",
+     "bytes": 8253,
+     "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"
+    },
+    {
+     "name": "unicode_indexer.json",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/unicode_indexer.json",
+     "bytes": 277676,
+     "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"
+    },
+    {
+     "name": "F1.json",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/voice_styles/F1.json",
+     "bytes": 292046,
+     "sha256": "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"
+    },
+    {
+     "name": "F2.json",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/voice_styles/F2.json",
+     "bytes": 292423,
+     "sha256": "7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6"
+    },
+    {
+     "name": "M1.json",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/voice_styles/M1.json",
+     "bytes": 291748,
+     "sha256": "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b"
+    },
+    {
+     "name": "M2.json",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/voice_styles/M2.json",
+     "bytes": 292055,
+     "sha256": "b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50"
+    },
+    {
+     "name": "LICENSE",
+     "url": "https://huggingface.co/Supertone/supertonic-3/resolve/main/LICENSE",
+     "bytes": 15007,
+     "sha256": "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f"
+    }
+   ],
+   "license": {
+    "name": "OpenRAIL-M (Supertone, код MIT)",
+    "url": "https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE",
+    "commercial": true
+   },
+   "about": "Быстрые двуязычные голоса (русский и английский) на ONNX Runtime: быстрее речи на CPU, стартуют примерно за 20 с.",
+   "voices": [
+    "supertonic-ru-f1",
+    "supertonic-ru-f2",
+    "supertonic-ru-m1",
+    "supertonic-ru-m2",
+    "supertonic-en-f1",
+    "supertonic-en-f2",
+    "supertonic-en-m1",
+    "supertonic-en-m2"
+   ]
+  },
+  {
+   "id": "stress-ruaccent-tiny",
+   "group": "voice",
+   "required": false,
+   "title": "Ударения и «ё» для русского голоса (RUAccent)",
+   "file": "ruaccent-tiny.files",
+   "folder": "ruaccent-tiny",
+   "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/nn/nn_omograph/tiny2.1/model.onnx",
+   "bytes": 44331396,
+   "sha256": "2f60ac3391b6ac2500792dc9125414c95767b6b3c49adb8472b7ab6574fe84e8",
+   "files": [
+    {
+     "name": "omographs.json.gz",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/dictionary/omographs.json.gz",
+     "bytes": 219047,
+     "sha256": "04a9e81c68d65f65ba493fe0110f99e79087548c2beeec3032e2b66e28706f36"
+    },
+    {
+     "name": "yo_words.json.gz",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/dictionary/yo_words.json.gz",
+     "bytes": 548914,
+     "sha256": "a19fa89a964a0691d9fe4ee384783e3934904891843d8f59a1c480d67947a82a"
+    },
+    {
+     "name": "accents_nn.json.gz",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/dictionary/accents_nn.json.gz",
+     "bytes": 845996,
+     "sha256": "8395664000b80c1afe09bfea3650945b0933482b8e3dee5bb9d429eb18c44935"
+    },
+    {
+     "name": "omograph_model.onnx",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/nn/nn_omograph/tiny2.1/model.onnx",
+     "bytes": 41532080,
+     "sha256": "2f60ac3391b6ac2500792dc9125414c95767b6b3c49adb8472b7ab6574fe84e8"
+    },
+    {
+     "name": "omograph_vocab.txt",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/nn/nn_omograph/tiny2.1/vocab.txt",
+     "bytes": 381781,
+     "sha256": "5b82e9d5c28625805757557736f86188ed82346775f39f4c498abb01bf1da3e3"
+    },
+    {
+     "name": "omograph_added_tokens.json",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/nn/nn_omograph/tiny2.1/added_tokens.json",
+     "bytes": 36,
+     "sha256": "abee052bca60ebefc3414f975f60953f71b2a69ed905da19e8b4f7a718f5e425"
+    },
+    {
+     "name": "accent_model.onnx",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/nn/nn_accent/model.onnx",
+     "bytes": 803402,
+     "sha256": "4e393144e45626f6f1062a0784ef06f921b97321a8e7b87ac2a09a892286500a"
+    },
+    {
+     "name": "accent_vocab.txt",
+     "url": "https://huggingface.co/ruaccent/accentuator/resolve/main/nn/nn_accent/vocab.txt",
+     "bytes": 140,
+     "sha256": "242882b2f27800e49a6babf46867dabf6dc9b6535b600776a68815fe4d4f4382"
+    }
+   ],
+   "license": {
+    "name": "MIT (RUAccent, Den4ikAI)",
+    "url": "https://huggingface.co/ruaccent/accentuator",
+    "commercial": true
+   },
+   "about": "Нейромодель для русского голоса Vosk: расставляет «ё», ударения в редких словах и омографах («замок», «горит/гора», «стоит») по смыслу фразы.",
+   "lang": "ru"
+  }
+ ],
+ "brain": [
+  {
+   "id": "qwen3-4b-q4km",
+   "title": "Встроенная модель Qwen3 4B",
+   "profile": "light",
+   "file": "Qwen3-4B-Q4_K_M.gguf",
+   "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
+   "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+   "bytes": 2497280256,
+   "license": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/bc640142c66e1fdd12af0bd68f40445458f3869b/LICENSE",
+    "commercial": true
+   },
+   "about": "Короткие ответы по-русски без интернета. На ноутбуке без видеокарты первый ответ — до 30 секунд (модель загружается), дальше — около 10 секунд. Сложные задачи — агенту."
+  }
+ ],
+ "glow": [
+  {
+   "id": "brand",
+   "label": "Фирменный",
+   "hex": null
+  },
+  {
+   "id": "sky",
+   "label": "Небесный",
+   "hex": "#5B9BFF"
+  },
+  {
+   "id": "rose",
+   "label": "Розовый",
+   "hex": "#FF6FB0"
+  },
+  {
+   "id": "amber",
+   "label": "Янтарный",
+   "hex": "#FFB547"
+  },
+  {
+   "id": "moon",
+   "label": "Лунный",
+   "hex": "#E4E2FF"
+  }
+ ]
+}

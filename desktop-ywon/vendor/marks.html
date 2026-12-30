@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<title>Ywon показывает</title>
+<link rel="stylesheet" href="ywon://app/ui/tokens.css">
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; }
+  body { --glow: #8A78FF; font-family: var(--font); }
+  .mark { position: absolute; box-sizing: border-box; border-radius: 12px; border: 3px solid var(--glow); pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(10,10,16,.35), 0 0 18px var(--glow), inset 0 0 12px color-mix(in srgb, var(--glow) 35%, transparent);
+    animation: pulse 1.6s ease-in-out infinite; opacity: 0; transition: opacity .25s ease; }
+  .mark.on { opacity: 1; }
+  .mark.point { border-radius: 50%; }
+  @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 1px rgba(10,10,16,.35), 0 0 10px var(--glow); } 50% { box-shadow: 0 0 0 1px rgba(10,10,16,.35), 0 0 26px 4px var(--glow); } }
+  /* Своя ширина: у маленькой цели (пункт меню) подпись не сжимается в столбик. */
+  .label { position: absolute; left: -3px; width: max-content; max-width: 420px; padding: 6px 12px; border-radius: 12px; background: #2f313a; color: #ecebf4;
+    font-size: 14px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid color-mix(in srgb, var(--glow) 60%, transparent);
+    box-shadow: 0 6px 16px rgba(10,10,16,.45); }
+  .label.above { bottom: calc(100% + 8px); }
+  .label.below { top: calc(100% + 8px); }
+  .label b { color: var(--glow); font-weight: 500; margin-right: 6px; }
+  .ghost { position: absolute; width: 26px; height: 26px; pointer-events: none; filter: drop-shadow(0 0 6px var(--glow)); transition: opacity .2s ease; }
+  .ripple { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 2px solid var(--glow);
+    pointer-events: none; animation: ripple .9s ease-out forwards; }
+  @keyframes ripple { from { transform: scale(.4); opacity: 1; } to { transform: scale(3.2); opacity: 0; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="marks.js"></script>
+</body>
+</html>

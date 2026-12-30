@@ -1,13 +1,18 @@
-"""Own the independent YouWon Electron desktop process and its private session."""
+"""Own the Electron desktop shell: the main window, the tray icon and the screen character with its voice.
+
+One process shows all three. While it runs, the server talks to it through its WebSocket session (`desktop_command`).
+"""
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
 import threading
+from typing import Any
 from urllib.parse import urlsplit
 
 from .. import config
+from . import packs
 
 ROOT = config.RESOURCE_ROOT / "desktop-ywon"
 DIST = ROOT / "node_modules" / "electron" / "dist"
@@ -29,6 +34,7 @@ class OverlayManager:
         self._proc: subprocess.Popen[str] | None = None
         self._lock = threading.RLock()
         self._last_error: str = ""
+        self.visible = True  # the character; the window and the tray live without it
 
     @staticmethod
     def is_supported() -> bool:
@@ -61,11 +67,13 @@ class OverlayManager:
             running = self._poll_locked()
             return {
                 "supported": self.is_supported(),
-                "running": running,
+                "running": running and self.visible,
+                "shell": running,
                 "error": self._last_error,
             }
 
-    def start(self, bootstrap_url: str, port: int = 0) -> dict[str, Any]:
+    def start(self, bootstrap_url: str, port: int = 0, *, main: bool = False, character: bool = True) -> dict[str, Any]:
+        """`main`: open the window of the app too. Without it the shell is only the character (and its tray icon)."""
         if not self.is_supported():
             with self._lock:
                 self._last_error = "Установите Electron в desktop-ywon командой npm ci"
@@ -84,6 +92,7 @@ class OverlayManager:
                     "error": self._last_error,
                 }
             self._last_error = ""
+            self.visible = character
             (config.data_dir() / "youWon").mkdir(parents=True, exist_ok=True)
             cmd = [str(ELECTRON), str(ROOT)]
             env = os.environ.copy()
@@ -91,6 +100,9 @@ class OverlayManager:
             env["COUNCIL_YWON_URL"] = bootstrap_url
             env["COUNCIL_YWON_OWNER"] = str(os.getpid())
             env["COUNCIL_YWON_PROFILE"] = str(config.data_dir() / "youWon")
+            env["COUNCIL_SHELL_MAIN"] = "1" if main else ""
+            env["COUNCIL_CHARACTER"] = "1" if character else ""
+            env["COUNCIL_MODELS"] = os.pathsep.join(map(str, packs.folders()))
             kwargs: dict[str, Any] = {
                 "env": env,
                 "stdin": subprocess.DEVNULL,

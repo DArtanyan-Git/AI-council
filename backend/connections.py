@@ -93,6 +93,10 @@ def _build(app: str, name: str, base_url: str, kind: str, default_model: str, qu
         return AnthropicProvider(**common)
     if app == "openrouter":
         return OpenRouterProvider(**common)
+    if app == "ywon":  # the built-in model: its address appears when its process starts
+        from .assistant_core.local_brain import LocalBrain
+
+        return LocalBrain(**{**common, "key": lambda: None}, needs_key=False)
     if app == "ollama":
         return OllamaProvider(**common)
     if key is None and not needs_key:
