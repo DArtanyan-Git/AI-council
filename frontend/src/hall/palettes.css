@@ -1,0 +1,6 @@
+/* Obsidian, bone and nephrite, in two themes.
+   Saturated colour belongs to the members, the interface and the hall stay quiet.
+   --main accent, --ok agreement, --stone* the table, --lens the bowl in its middle, --groove the channel along the bowl. Contrast: palette_check.py.
+   --risk-text differs from --risk only where the brand colour misses 4.5:1 on a tinted surface. */
+:root[data-theme=dark]{--bg:#111315;--side:#181b1e;--card:#181b1e;--field:#20252a;--active:#2c3237;--line:#2c3237;--ink:#ece8e1;--soft:#9ea3a6;--main:#6cc3a0;--on-main:#0d1713;--second:#6cc3a0;--ok:#6cc3a0;--risk:#ff6b5b;--air:#22282c;--stone:#1b1f21;--stone-edge:#171b1d;--lens:#1c2326;--groove:#050606;--risk-text:#ff6b5b;--side-soft:#9ea3a6}
+:root[data-theme=light]{--bg:#f4f2ee;--side:#eae6df;--card:#ffffff;--field:#ffffff;--active:#e0dbd2;--line:#d9d4cb;--ink:#1a1d20;--soft:#5c6166;--main:#1f7a5a;--on-main:#ffffff;--second:#1f7a5a;--ok:#1f7a5a;--risk:#c8402f;--air:#ffffff;--stone:#cdc3b1;--stone-edge:#b5a994;--lens:#dfe2dc;--groove:#a79c88;--risk-text:#b83626;--side-soft:#5c6166}

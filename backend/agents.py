@@ -1704,9 +1704,48 @@ class CouncilOrchestrator:
         title = title or seat["name"]
         shown = None
         result: TurnResult | None = None
+        delta_buf: list[str] = []
+        last_flush = time.monotonic()
+
+        async def flush_delta() -> None:
+            nonlocal last_flush
+            if not delta_buf:
+                return
+            chunk = "".join(delta_buf)
+            delta_buf.clear()
+            last_flush = time.monotonic()
+            await self.broadcast({
+                "type": "text_delta",
+                "room_id": room_id,
+                "seat_id": seat["id"],
+                "text": chunk,
+            })
+
         async with aclosing(provider.stream(req)) as events:
             async for ev in events:
-                if ev.type == "status" and (ev.status, ev.detail) != shown:
+                if ev.type == "text_delta" and ev.text:
+                    delta_buf.append(ev.text)
+                    if time.monotonic() - last_flush >= 0.06 or len(delta_buf) >= 12:
+                        await flush_delta()
+                elif ev.type == "tool_call" and ev.tool:
+                    await flush_delta()
+                    await self.broadcast({
+                        "type": "tool_event",
+                        "room_id": room_id,
+                        "seat_id": seat["id"],
+                        "phase": "call",
+                        "tool": asdict(ev.tool),
+                    })
+                elif ev.type == "tool_result" and ev.tool:
+                    await self.broadcast({
+                        "type": "tool_event",
+                        "room_id": room_id,
+                        "seat_id": seat["id"],
+                        "phase": "result",
+                        "tool": asdict(ev.tool),
+                    })
+                elif ev.type == "status" and (ev.status, ev.detail) != shown:
+                    await flush_delta()
                     shown = (ev.status, ev.detail)
                     await self.broadcast(
                         {
@@ -1722,6 +1761,7 @@ class CouncilOrchestrator:
                 elif ev.type == "quota_update":
                     await self._store_quotas(provider.quota_group, ev.quotas)
                 elif ev.result:
+                    await flush_delta()
                     result = ev.result
         if result is None:
             raise RuntimeError(f"{provider.name}: stream ended without a result")

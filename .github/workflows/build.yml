@@ -38,6 +38,13 @@ jobs:
         with:
           workspaces: desktop-tauri/src-tauri
 
+      - name: Build Svelte 5 frontend
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run check
+          npm run build
+
       - name: Install Python dependencies
         run: python -m pip install . pytest httpx pyinstaller
       - name: Tests

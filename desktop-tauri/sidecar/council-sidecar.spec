@@ -6,10 +6,19 @@ from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).parents[1]
 
+DATAS = [
+    (str(ROOT / "frontend" / "dist" if (ROOT / "frontend" / "dist" / "index.html").is_file() else ROOT / "frontend"),
+     "frontend/dist" if (ROOT / "frontend" / "dist" / "index.html").is_file() else "frontend"),
+    (str(ROOT / "docs" / "ru"), "docs/ru"),
+    (str(ROOT / "docs" / "en"), "docs/en"),
+]
+if (ROOT / "characters").is_dir():
+    DATAS.append((str(ROOT / "characters"), "characters"))
+
 a = Analysis(
     [str(ROOT / "desktop-tauri" / "sidecar" / "main.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "frontend"), "frontend")],
+    datas=DATAS,
     hiddenimports=["mcp_bridge", *collect_submodules("uvicorn"), *collect_submodules("keyring.backends")],
     excludes=["pytest", "PyInstaller", "webview", "pystray", "PIL"],
 )

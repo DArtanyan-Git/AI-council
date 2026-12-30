@@ -20,15 +20,19 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, config, connections, mcp_installer, memory, project_context, seats, storage, tasks, web_tools
+from . import agents, config, connections, doctor, mcp_installer, memory, project_context, seats, storage, tasks, voice, web_tools
 from .config import DEFAULT_PORT
 from .integrations import importer, store as integrations
 from .integrations.hub import SignInNeeded
 from .security import paths as safe_paths, permissions, vault
 from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
+from .voice.engine import VoiceError
 from .workspace.snapshots import SnapshotError, Snapshots
 
-FRONTEND_DIR = config.RESOURCE_ROOT / "frontend"
+_DIST_DIR = config.RESOURCE_ROOT / "frontend" / "dist"
+FRONTEND_DIR = _DIST_DIR if (_DIST_DIR / "index.html").is_file() else (config.RESOURCE_ROOT / "frontend")
+CHARACTERS_DIR = config.RESOURCE_ROOT / "characters"
+DOCS_DIR = config.RESOURCE_ROOT / "docs"
 
 
 @asynccontextmanager
@@ -79,6 +83,7 @@ orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
 @app.exception_handler(connections.ConnectionProblem)
 @app.exception_handler(integrations.IntegrationProblem)
 @app.exception_handler(tasks.TaskError)
+@app.exception_handler(VoiceError)
 @app.exception_handler(web_tools.WebError)
 @app.exception_handler(vault.VaultUnavailable)
 async def _told_to_user(_: Request, exc: Exception) -> JSONResponse:
@@ -199,6 +204,8 @@ class SaveHandoffReq(BaseModel):
 
 if FRONTEND_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+if CHARACTERS_DIR.is_dir():
+    app.mount("/characters", StaticFiles(directory=str(CHARACTERS_DIR)), name="characters")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -207,6 +214,25 @@ async def serve_index() -> Any:
     if not index_path.is_file():
         return HTMLResponse("<h1>AI Council UI missing</h1>", status_code=500)
     return FileResponse(str(index_path))
+
+
+@app.get("/api/characters/manifest")
+async def api_characters_manifest() -> dict[str, Any]:
+    """Tell the 3D hall whether the optional Ywon characters pack is present (SPEC §17.2)."""
+    needed = ("ywon.glb", "ignis.glb", "face.webp", "skins.json", "stills.json")
+    has_cast = CHARACTERS_DIR.is_dir() and all((CHARACTERS_DIR / f).is_file() for f in needed)
+    if not has_cast:
+        return {"has_cast": False}
+    skins = json.loads((CHARACTERS_DIR / "skins.json").read_text(encoding="utf-8"))
+    stills = json.loads((CHARACTERS_DIR / "stills.json").read_text(encoding="utf-8"))
+    return {
+        "has_cast": True,
+        "ywon": "/characters/ywon.glb",
+        "ignis": "/characters/ignis.glb",
+        "face": "/characters/face.webp",
+        "skins": skins,
+        "stills": stills,
+    }
 
 
 @app.get("/api/health")
@@ -1030,6 +1056,224 @@ async def api_room_project_search(
     if not room:
         raise HTTPException(status_code=404, detail="Комната не найдена")
     return project_context.search_project(room.get("project_dir", ""), q, max_results=max_results)
+
+
+class SaveProjectFileReq(BaseModel):
+    path: str
+    content: str
+
+
+@app.post("/api/rooms/{room_id}/project/save-file")
+async def api_room_project_save_file(
+    room_id: str, req: SaveProjectFileReq, authorization: str | None = Header(default=None)
+) -> dict[str, Any]:
+    """Save an edited file or artifact card directly into the room's project folder (SPEC §10.4, §10.5)."""
+    if authorization:
+        raise HTTPException(status_code=403, detail="Файлы из редактора сохраняет только пользователь в окне приложения")
+    room = storage.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    proj = room.get("project_dir", "")
+    if not proj or not Path(proj).is_dir():
+        raise HTTPException(status_code=400, detail="Сначала выберите папку проекта.")
+    try:
+        target = project_context._safe_resolve(proj, req.path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if target.is_dir():
+        raise HTTPException(status_code=400, detail="Указана папка, а не файл.")
+    if project_context.hidden_from_models(proj)(target):
+        raise HTTPException(status_code=403, detail="Нельзя перезаписывать секретные или служебные файлы.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(req.content, encoding="utf-8")
+    await ws_manager.broadcast({"type": "project_files_maybe_changed", "room_id": room_id})
+    return {"ok": True, "path": target.relative_to(Path(proj).resolve()).as_posix()}
+
+
+# ---------- Voice, AI Polish, and 1-on-1 Personal Assistant (SPEC §8) ----------
+
+class VoiceSettingsReq(BaseModel):
+    engine: Literal["auto", "local", "groq", "openai", "browser"] | None = None
+    model: str | None = None
+    language: Literal["ru", "en", "auto"] | None = None
+    polish_enabled: bool | None = None
+    tts_enabled: bool | None = None
+
+
+class TranscribeReq(BaseModel):
+    audio_b64: str
+    filename: str = "dictation.webm"
+    engine: str | None = None
+    language: str | None = None
+
+
+class PolishReq(BaseModel):
+    text: str
+
+
+class AssistantChatReq(BaseModel):
+    room_id: str = ""
+    seat_id: str = ""
+    message: str
+    history: list[dict[str, str]] = []
+
+
+@app.get("/api/voice/status")
+async def api_voice_status() -> dict[str, Any]:
+    return voice.voice_status()
+
+
+@app.put("/api/voice/settings")
+async def api_voice_settings(req: VoiceSettingsReq) -> dict[str, Any]:
+    from .voice.engine import configure_voice
+
+    return configure_voice(
+        engine=req.engine,
+        model=req.model,
+        language=req.language,
+        polish_enabled=req.polish_enabled,
+        tts_enabled=req.tts_enabled,
+    )
+
+
+@app.post("/api/voice/transcribe")
+async def api_voice_transcribe(req: TranscribeReq) -> dict[str, Any]:
+    return await voice.transcribe_audio(
+        req.audio_b64, filename=req.filename, engine=req.engine, language=req.language
+    )
+
+
+@app.post("/api/voice/polish")
+async def api_voice_polish(req: PolishReq) -> dict[str, Any]:
+    return await voice.polish_transcript(req.text)
+
+
+@app.post("/api/voice/command")
+async def api_voice_command(req: PolishReq) -> dict[str, Any]:
+    cmd = voice.detect_local_command(req.text)
+    return {"command": cmd, "zero_tokens": True}
+
+
+@app.post("/api/assistant/chat")
+async def api_assistant_chat(req: AssistantChatReq) -> dict[str, Any]:
+    """1-on-1 chat with one chosen character; intercepts local 0-token voice commands before calling any model (SPEC §8.6)."""
+    text = req.message.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Пустое сообщение")
+    if local_cmd := voice.detect_local_command(text):
+        return {"reply": "", "command": local_cmd, "zero_tokens": True}
+
+    rid = req.room_id or storage.get_active_room_id()
+    room = storage.get_room(rid)
+    if not room:
+        raise HTTPException(status_code=404, detail="Комната не найдена")
+    seat = next((s for s in room["seats"] if s["id"] == req.seat_id), None) or next(
+        (s for s in room["seats"] if seats.is_available(s) and s["transport"] != "mcp"),
+        None,
+    )
+    if not seat:
+        raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
+
+    hist_lines = [
+        f"{'Пользователь' if m.get('role') == 'user' else seat['name']}: {m.get('content', '')}"
+        for m in req.history[-10:]
+    ]
+    hist_block = ("\n".join(hist_lines) + "\n") if hist_lines else ""
+    prompt = (
+        f"Ты личный помощник {seat['name']} в чате один на один (AI Council). "
+        "Отвечай коротко, ясно и по делу, удобно для чтения вслух.\n\n"
+        f"{hist_block}Пользователь: {text}\n{seat['name']}:"
+    )
+    turn_req = agents.TurnRequest(
+        prompt=prompt,
+        project_dir=room.get("project_dir", ""),
+        model=seat["model"],
+        effort=seat["effort"],
+        web=room["web_search_enabled"],
+        system=[f"Ты личный помощник {seat['name']}. Отвечай кратко и ясно на языке пользователя."],
+    )
+    res = await orchestrator._run_turn(rid, seat, turn_req, title=f"Помощник {seat['name']}")
+    orchestrator._record_usage(rid, seat, [res])
+    if res.is_error:
+        raise HTTPException(status_code=400, detail=res.content)
+    return {"reply": res.content, "seat_id": seat["id"], "seat_name": seat["name"], "command": None}
+
+
+# ---------- Doctor diagnostics, built-in docs, and UI preferences (SPEC §11) ----------
+
+class DoctorFixReq(BaseModel):
+    fix_id: str
+
+
+class UiPrefsReq(BaseModel):
+    theme: Literal["dark", "light"] | None = None
+    lang: Literal["ru", "en"] | None = None
+    wizard_done: bool | None = None
+    hall_compact: bool | None = None
+    feed_view: Literal["columns", "feed"] | None = None
+
+
+@app.get("/api/doctor")
+async def api_doctor() -> dict[str, Any]:
+    return await doctor.run_diagnostics()
+
+
+@app.post("/api/doctor/fix")
+async def api_doctor_fix(req: DoctorFixReq, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if authorization:
+        raise HTTPException(status_code=403, detail="Починку запускает только пользователь в окне приложения")
+    res = await doctor.autofix(req.fix_id)
+    return {**res, "diagnostics": await doctor.run_diagnostics()}
+
+
+@app.get("/api/doctor/report")
+async def api_doctor_report() -> dict[str, str]:
+    return {"report": await doctor.sanitized_report()}
+
+
+@app.get("/api/docs")
+async def api_list_docs(lang: Literal["ru", "en"] = Query("ru")) -> dict[str, Any]:
+    folder = DOCS_DIR / lang
+    if not folder.is_dir():
+        folder = DOCS_DIR / "ru"
+    items: list[dict[str, str]] = []
+    if folder.is_dir():
+        for path in sorted(folder.glob("*.md")):
+            first = next((ln.lstrip("# ").strip() for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()), path.stem)
+            items.append({"slug": path.stem, "title": first})
+    return {"lang": lang, "docs": items}
+
+
+@app.get("/api/docs/{slug}")
+async def api_read_doc(slug: str, lang: Literal["ru", "en"] = Query("ru")) -> dict[str, Any]:
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]", "", slug)
+    target = (DOCS_DIR / lang / f"{safe_slug}.md").resolve()
+    root = (DOCS_DIR / lang).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Статья справки не найдена")
+    return {"slug": safe_slug, "lang": lang, "content": target.read_text(encoding="utf-8")}
+
+
+@app.get("/api/ui/prefs")
+async def api_get_ui_prefs() -> dict[str, Any]:
+    raw = json.loads(storage.get_setting("ui_prefs", "{}") or "{}")
+    return {
+        "theme": raw.get("theme", "dark"),
+        "lang": raw.get("lang", "ru"),
+        "wizard_done": bool(raw.get("wizard_done", False)),
+        "hall_compact": bool(raw.get("hall_compact", False)),
+        "feed_view": raw.get("feed_view", "columns"),
+    }
+
+
+@app.put("/api/ui/prefs")
+async def api_set_ui_prefs(req: UiPrefsReq) -> dict[str, Any]:
+    cur = await api_get_ui_prefs()
+    for k, v in req.model_dump(exclude_unset=True).items():
+        if v is not None:
+            cur[k] = v
+    storage.set_setting("ui_prefs", json.dumps(cur, ensure_ascii=False))
+    return cur
 
 
 # ---------- Agents & MCP Setup ----------
