@@ -383,6 +383,9 @@ async def warm() -> None:
         if local_brain.ready():
             await local_brain.warm(AssistantToolBox(own["id"], ask_user, short=True, seat_id=SEAT), _recent(own["id"], 0))
         return
+    first = connections.resolve(order[0]["provider_id"])
+    if isinstance(first, CliProvider):
+        await first.refresh_models()  # which model is the fast one; without the page of the Council nobody else asks
     provider, box, request, _ = _plan(own, own, order[0], settings["pace"] == "fast", True)
     if isinstance(provider, HttpProvider):
         if request.model and time.monotonic() - _warmed.get(provider.id, -1e9) > 60:

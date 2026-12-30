@@ -185,11 +185,13 @@ class CliProvider(BaseProvider):
     def __init__(self) -> None:
         self.models = self.static_models
         self._models_read_at = -MODELS_TTL
+        self._models_lock = asyncio.Lock()
 
     async def refresh_models(self) -> None:
-        if time.monotonic() - self._models_read_at >= MODELS_TTL and self.available():
-            self._models_read_at = time.monotonic()
-            self.models = await self.list_models()
+        async with self._models_lock:  # the page and the character ask at the same moment: the second one waits for the list
+            if time.monotonic() - self._models_read_at >= MODELS_TTL and self.available():
+                self._models_read_at = time.monotonic()
+                self.models = await self.list_models()
 
     @abstractmethod
     def find(self) -> str:

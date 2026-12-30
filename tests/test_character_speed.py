@@ -201,6 +201,45 @@ def test_the_pause_depends_on_the_words():
     assert json.loads(out) == [600, 850, None, None, None]
 
 
+def test_the_fast_model_is_known_before_the_character_gets_ready(monkeypatch):
+    """Without the page of the Council nobody asked for the models, and Codex answered with its slow one."""
+    from backend.assistant_core import dialog
+    from backend.providers.cli_codex import CodexCli
+
+    codex, planned = CodexCli(), []
+
+    async def models():
+        await asyncio.sleep(0.05)
+        codex.light_model = "small"
+        return []
+
+    async def opened(*_):
+        return True
+
+    async def ready():
+        pass
+
+    def plan(*_):
+        planned.append(codex.quick("", ""))
+        return codex, None, None, True
+
+    monkeypatch.setattr(codex, "available", lambda: True)
+    monkeypatch.setattr(codex, "list_models", models)
+    monkeypatch.setattr(dialog, "_hands_ready", ready)
+    monkeypatch.setattr(dialog.storage, "ensure_assistant_room", lambda: {"id": "r"})
+    monkeypatch.setattr(dialog.character, "get_settings", lambda: {"brain": "auto", "pace": "fast"})
+    monkeypatch.setattr(dialog, "_order", lambda *_: [{"provider_id": "codex"}])
+    monkeypatch.setattr(dialog.connections, "resolve", lambda _: codex)
+    monkeypatch.setattr(dialog, "_plan", plan)
+    monkeypatch.setattr(dialog.talk.conversation, "open", opened)
+
+    async def both():  # the page asks at the same moment
+        await asyncio.gather(codex.refresh_models(), dialog.warm())
+
+    asyncio.run(both())
+    assert planned == [("small", "low")]
+
+
 HANDS = ROOT / "desktop-ywon" / "hands" / ("ywon-hands" if MAC else "ywon-hands.exe")
 
 
