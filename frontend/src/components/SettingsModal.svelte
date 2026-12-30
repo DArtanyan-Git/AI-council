@@ -1301,6 +1301,10 @@
               <input type="checkbox" checked={assistantPerms.app_control} onchange={(e) => saveAssistantPerms({ app_control: (e.target as HTMLInputElement).checked })} />
               <span><strong>Управлять AI Council</strong> (создавать советы, отправлять вопросы в нужный совет, открывать настройки)</span>
             </label>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={assistantPerms.overlay_autostart !== false} onchange={(e) => saveAssistantPerms({ overlay_autostart: (e.target as HTMLInputElement).checked })} />
+              <span><strong>Автозапуск 3D виджета Ювона поверх всех окон Windows</strong> (остаётся на экране даже при свёрнутом приложении)</span>
+            </label>
 
             <div class="flex items-center gap-2 pt-2 mt-1 border-t flex-wrap" style="border-color:var(--line)">
               <span class="font-semibold">Режим надстройки помощника:</span>

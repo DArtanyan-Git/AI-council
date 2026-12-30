@@ -13,6 +13,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct Backend(Mutex<Option<Child>>);
+struct ServerBase(Mutex<Option<String>>);
 
 fn data_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("AI_COUNCIL_DATA_DIR") {
@@ -83,6 +84,9 @@ fn open_main_window(app: &AppHandle, payload: &str) -> Result<(), Box<dyn Error>
     let ready: serde_json::Value = serde_json::from_str(payload)?;
     let url: tauri::Url = ready["url"].as_str().ok_or("backend sent no url")?.parse()?;
     let port = url.port();
+    if let Some(p) = port {
+        app.state::<ServerBase>().0.lock().unwrap().replace(format!("http://127.0.0.1:{p}"));
+    }
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("AI Council")
         .inner_size(1420.0, 900.0)
@@ -91,33 +95,75 @@ fn open_main_window(app: &AppHandle, payload: &str) -> Result<(), Box<dyn Error>
         .on_navigation(move |to| to.host_str() == Some("127.0.0.1") && to.port() == port)
         .build()?;
     let win_handle = window.clone();
+    let app_for_close = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
-            if remote_access_active() {
+            let has_overlay = app_for_close.get_webview_window("ywon-overlay").is_some();
+            if remote_access_active() || has_overlay {
                 api.prevent_close();
                 let _ = win_handle.hide();
             }
         }
     });
+    if let Some(widget_url_str) = ready.get("widget_url").and_then(|v| v.as_str()) {
+        if let Ok(wurl) = widget_url_str.parse::<tauri::Url>() {
+            let _ = spawn_ywon_overlay(app, wurl, port);
+        }
+    }
     if let Some(splash) = app.get_webview_window("splash") {
         splash.close()?;
     }
     Ok(())
 }
 
+fn spawn_ywon_overlay(app: &AppHandle, url: tauri::Url, port: Option<u16>) -> Result<(), Box<dyn Error>> {
+    if let Some(existing) = app.get_webview_window("ywon-overlay") {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let _overlay = WebviewWindowBuilder::new(app, "ywon-overlay", WebviewUrl::External(url))
+        .title("Ywon Screen Assistant")
+        .inner_size(540.0, 420.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .on_navigation(move |to| to.host_str() == Some("127.0.0.1") && to.port() == port)
+        .build()?;
+    Ok(())
+}
+
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let show_item = MenuItem::with_id(app, "show", "Открыть AI Council", true, None::<&str>)?;
+    let toggle_ywon = MenuItem::with_id(app, "toggle_ywon", "Показать / скрыть виджет Ювона", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show_item, &toggle_ywon, &quit_item])?;
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("AI Council")
+        .tooltip("AI Council + Ювон")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
+                }
+            }
+            "toggle_ywon" => {
+                if let Some(w) = app.get_webview_window("ywon-overlay") {
+                    if w.is_visible().unwrap_or(false) {
+                        let _ = w.hide();
+                    } else {
+                        let _ = w.show();
+                    }
+                } else if let Some(base) = app.state::<ServerBase>().0.lock().unwrap().clone() {
+                    if let Ok(u) = format!("{base}/?widget=1").parse::<tauri::Url>() {
+                        let p = u.port();
+                        let _ = spawn_ywon_overlay(app, u, p);
+                    }
                 }
             }
             "quit" => {
@@ -155,6 +201,7 @@ fn show_error(app: &AppHandle, message: &str) {
 fn main() {
     tauri::Builder::default()
         .manage(Backend(Mutex::new(None)))
+        .manage(ServerBase(Mutex::new(None)))
         .setup(|app| {
             let _ = setup_tray(app.handle());
             if let Err(err) = start_backend(app.handle()) {

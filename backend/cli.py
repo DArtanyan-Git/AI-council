@@ -21,6 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--web", action="store_true", help="Open AI Council in the default web browser (default mode).")
     parser.add_argument("--server-only", action="store_true", help="Run the local HTTP/WS server without opening a browser.")
     parser.add_argument("--no-browser", action="store_true", help="Alias for --server-only.")
+    parser.add_argument("--no-widget", action="store_true", help="Do not auto-launch the 3D Ywon desktop overlay window.")
     parser.add_argument("--version", action="version", version=f"{config.APP_NAME} {config.APP_VERSION}")
     return parser
 
@@ -43,9 +44,30 @@ def main(argv: list[str] | None = None) -> int:
         code = server.auth.issue_code()
         url = f"http://127.0.0.1:{port}/auth/bootstrap?code={code}"
 
+        # Also auto-start the always-on-top transparent 3D Ywon desktop overlay if enabled
+        from . import assistant_core, storage
+
+        storage.init_db()
+        perms = assistant_core.computer.get_permissions()
+        auto_widget = (
+            not args.no_widget
+            and bool(perms.get("overlay_autostart", True))
+            and assistant_core.overlay.overlay_manager.is_supported()
+        )
+        widget_url = ""
+        main_reopen_url = ""
+        if auto_widget:
+            wcode = server.auth.issue_code()
+            mcode = server.auth.issue_code()
+            widget_url = f"http://127.0.0.1:{port}/auth/bootstrap?code={wcode}&next=/?widget=1"
+            main_reopen_url = f"http://127.0.0.1:{port}/auth/bootstrap?code={mcode}"
+
         def _open_later() -> None:
-            time.sleep(0.8)
+            time.sleep(0.85)
             webbrowser.open(url)
+            if auto_widget and widget_url:
+                time.sleep(0.4)
+                assistant_core.overlay.overlay_manager.start(widget_url, main_url=main_reopen_url)
 
         threading.Thread(target=_open_later, daemon=True).start()
         print(f"AI Council {config.APP_VERSION} -> http://127.0.0.1:{port}/ (opening browser...)", flush=True)

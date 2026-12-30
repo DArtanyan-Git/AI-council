@@ -859,7 +859,7 @@
         </div>
 
         <form
-          class="flex items-end gap-2 p-3 pr-28 border-t shrink-0 max-w-4xl w-full mx-auto"
+          class="flex items-end gap-2 p-3 border-t shrink-0 max-w-4xl w-full mx-auto"
           style="border-color:var(--line)"
           onsubmit={(e) => { e.preventDefault(); sendWorkChat(); }}
         >
@@ -1001,7 +1001,7 @@
       <div class="flex flex-col h-full min-h-0 p-2.5 gap-2" style="background:var(--bg)">
         <div class="flex-1 min-h-0 w-full rounded-xl overflow-hidden border" style="border-color:var(--line)" bind:this={termHost}></div>
         <form
-          class="flex items-center gap-2 px-3 py-2 mr-24 rounded-xl border shrink-0 text-xs"
+          class="flex items-center gap-2 px-3 py-2 rounded-xl border shrink-0 text-xs"
           style="background:var(--field);border-color:var(--line)"
           onsubmit={(e) => { e.preventDefault(); runTermCommand(); }}
         >

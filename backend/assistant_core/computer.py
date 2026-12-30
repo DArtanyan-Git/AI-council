@@ -27,6 +27,7 @@ DEFAULT_PERMS: dict[str, Any] = {
     "read_screen": False,
     "input_control": False,
     "app_control": True,
+    "overlay_autostart": True,
     "target_mode": "ai_council",  # ai_council | antigravity | codex | claude
 }
 
@@ -207,12 +208,57 @@ def capture_screenshot() -> dict[str, Any]:
     return {"ok": True, "path": str(target), "url": f"/api/uploads/assistant/{fname}", "message": "Снимок экрана сохранён."}
 
 
+def focus_window(query: str) -> dict[str, Any]:
+    if err := _require_perm("input_control", "Управление вводом и окнами"):
+        return {"ok": False, "error": err}
+    if sys.platform != "win32":
+        return {"ok": False, "error": "Переключение окон поддерживается только на Windows."}
+    q = (query or "").strip().lower()
+    if not q:
+        return {"ok": False, "error": "Не указано название окна."}
+    wins = list_windows()
+    if not wins.get("ok"):
+        return wins
+    match = next((w for w in wins.get("windows", []) if q in w["title"].lower()), None)
+    if not match:
+        return {"ok": False, "error": f"Окно «{query}» не найдено среди открытых."}
+    hwnd = int(match["hwnd"])
+    user32 = ctypes.windll.user32
+    SW_RESTORE = 9
+    user32.ShowWindow(hwnd, SW_RESTORE)
+    user32.SetForegroundWindow(hwnd)
+    return {"ok": True, "window": match, "message": f"Переключил на окно «{match['title']}»."}
+
+
+def get_clipboard() -> dict[str, Any]:
+    if err := _require_perm("read_screen", "Чтение экрана и буфера"):
+        return {"ok": False, "error": err}
+    if sys.platform != "win32":
+        return {"ok": False, "error": "Чтение буфера пока поддерживается только на Windows."}
+    res = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+        capture_output=True, text=True, errors="replace", timeout=5,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    txt = (res.stdout or "").strip()
+    return {"ok": True, "text": txt, "message": f"В буфере обмена:\n\n{txt[:600]}" if txt else "Буфер обмена пуст."}
+
+
 def try_direct_pc_action(text: str) -> dict[str, Any] | None:
-    """Fast 0-token router for clear PC commands ('открой YouTube', 'запусти блокнот', 'сделай тише', 'какие окна открыты')."""
+    """Fast 0-token router for clear PC commands ('открой YouTube', 'запусти блокнот', 'сделай тише', 'какие окна открыты', 'переключись на...')."""
     raw = (text or "").strip()
     low = raw.lower()
 
-    # 1. Open explicit URL or known site (e.g., "открой YouTube" / "открой https://...")
+    # 1. Switch / focus window
+    m_focus = re.match(r"^(?:пожалуйста,?\s*)?(?:переключись\s+на|перейди\s+в|покажи\s+окно|фокус\s+на)\s+(.+?)[.!?]*$", low)
+    if m_focus:
+        return focus_window(m_focus.group(1).strip())
+
+    # 2. Clipboard read
+    if re.search(r"\b(?:что\s+в\s+буфере|прочитай\s+буфер|буфер\s+обмена)\b", low):
+        return get_clipboard()
+
+    # 3. Open explicit URL or known site (e.g., "открой YouTube" / "открой https://...")
     m_open = re.match(r"^(?:пожалуйста,?\s*)?(?:открой|открыть|запусти|запустить|включи|open|launch)\s+(.+?)[.!?]*$", low)
     if m_open:
         target = m_open.group(1).strip()
@@ -228,7 +274,7 @@ def try_direct_pc_action(text: str) -> dict[str, Any] | None:
         # Try launching a local app
         return launch_app(target)
 
-    # 2. Volume / media shortcuts
+    # 4. Volume / media shortcuts
     if re.search(r"\b(?:выключи\s+звук|без\s+звука|mute)\b", low):
         return media_or_volume("mute")
     if re.search(r"\b(?:сделай\s+тише|убавь\s+звук|тише\s+звук)\b", low):
@@ -238,7 +284,7 @@ def try_direct_pc_action(text: str) -> dict[str, Any] | None:
     if re.search(r"\b(?:поставь\s+на\s+паузу|пауза\s+музык|продолжи\s+музык)\b", low):
         return media_or_volume("play_pause")
 
-    # 3. Open windows list
+    # 5. Open windows list
     if re.search(r"\b(?:какие\s+окна\s+открыты|список\s+окон|открытые\s+окна)\b", low):
         res = list_windows()
         if res.get("ok"):
@@ -246,7 +292,7 @@ def try_direct_pc_action(text: str) -> dict[str, Any] | None:
             res["message"] = f"Сейчас открыты окна:\n{lines}" if lines else "Видимых окон не найдено."
         return res
 
-    # 4. Screenshot
+    # 6. Screenshot
     if re.search(r"\b(?:сделай\s+скриншот|снимок\s+экрана|сфоткай\s+экран)\b", low):
         return capture_screenshot()
 

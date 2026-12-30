@@ -51,7 +51,11 @@
   import WizardModal from "./components/WizardModal.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import AssistantView from "./components/AssistantView.svelte";
+  import YwonScreenWidget, { type WidgetViewMode } from "./components/YwonScreenWidget.svelte";
   import MarkdownView from "./components/MarkdownView.svelte";
+
+  const isStandaloneWidget =
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("widget") === "1";
 
   type MainMode = "council" | "work" | "assistant" | "chat";
 
@@ -112,13 +116,48 @@
   // Free Chat mode (ordinary 1-on-1 chat)
   let freeChatSeatId = $state("");
 
-  // Floating Screen Assistant Quick Widget (Block 7)
-  let widgetOpen = $state(false);
-  let widgetInput = $state("");
-  let widgetSending = $state(false);
-  let widgetReply = $state("");
-  let widgetRecording = $state(false);
-  let widgetSpeechRec: any = null;
+  // Real 3D / Reactor Ywon Screen Widget state + Desktop Always-on-Top Overlay status
+  let widgetViewMode = $state<WidgetViewMode>(
+    (typeof localStorage !== "undefined" && (localStorage.getItem("ywon_widget_mode") as WidgetViewMode)) || "character"
+  );
+  let desktopOverlayRunning = $state(false);
+  let desktopOverlaySupported = $state(false);
+
+  function setWidgetViewMode(next: WidgetViewMode) {
+    widgetViewMode = next;
+    try { localStorage.setItem("ywon_widget_mode", next); } catch { /* ignore */ }
+  }
+
+  async function refreshOverlayStatus() {
+    try {
+      const st = await get("/api/assistant/overlay/status");
+      desktopOverlayRunning = !!st.running;
+      desktopOverlaySupported = !!st.supported;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function toggleDesktopOverlay() {
+    try {
+      if (desktopOverlayRunning) {
+        const res = await post("/api/assistant/overlay/stop", {});
+        desktopOverlayRunning = !!res.running;
+        toast("Экранный виджет Ювона на рабочем столе закрыт");
+      } else {
+        const res = await post("/api/assistant/overlay/start", {});
+        desktopOverlayRunning = !!res.running;
+        if (res.ok) {
+          setWidgetViewMode("hidden");
+          toast("3D Ювон закреплён на рабочем столе поверх всех окон");
+        } else {
+          toast(res.error || "Не удалось запустить экранный виджет");
+        }
+      }
+    } catch (err: any) {
+      toast(err?.message || "Ошибка запуска виджета");
+    }
+  }
 
   // Toast
   let toastText = $state("");
@@ -846,64 +885,12 @@
     }, delay);
   }
 
-  // Floating Quick Assistant Widget (works from ANY mode)
-  async function sendWidgetCommand() {
-    const text = widgetInput.trim();
-    if (!text || widgetSending) return;
-    widgetSending = true;
-    widgetInput = "";
-    try {
-      const res = await post("/api/assistant/chat", {
-        message: text,
-        active_room_id: activeRoom?.id,
-      });
-      widgetReply = res.reply || "Готово";
-      if (res.actions?.length) {
-        for (const a of res.actions) {
-          if (a.action === "open_settings") settingsTab = a.tab || "connections";
-          else if (a.action === "create_council" || a.action === "send_to_council") {
-            await refreshAll();
-            if (a.room_id) await loadRoom(a.room_id, true);
-          }
-        }
-      }
-    } catch (err: any) {
-      widgetReply = err?.message || "Ошибка помощника";
-    } finally {
-      widgetSending = false;
-    }
-  }
-
-  function toggleWidgetVoice() {
-    if (widgetRecording) {
-      widgetSpeechRec?.stop();
-      widgetRecording = false;
-      return;
-    }
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      toast("Голосовой вызов использует микрофон браузера");
-      return;
-    }
-    widgetSpeechRec = new SR();
-    widgetSpeechRec.lang = lang === "ru" ? "ru-RU" : "en-US";
-    widgetSpeechRec.interimResults = false;
-    widgetSpeechRec.onresult = (ev: any) => {
-      const txt = ev.results?.[0]?.[0]?.transcript || "";
-      if (txt) {
-        widgetInput = txt;
-        sendWidgetCommand();
-      }
-    };
-    widgetSpeechRec.onend = () => (widgetRecording = false);
-    widgetSpeechRec.onerror = () => (widgetRecording = false);
-    widgetRecording = true;
-    widgetSpeechRec.start();
-  }
-
   let disconnectWs: (() => void) | null = null;
 
   onMount(() => {
+    if (isStandaloneWidget) {
+      document.documentElement.dataset.widget = "1";
+    }
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -913,7 +900,6 @@
         showDrawer = false;
         sidePeek = false;
         forceMentionMenu = false;
-        widgetOpen = false;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -925,13 +911,16 @@
         applyLang(prefs.lang === "en" ? "en" : "ru", false);
         hallCompact = !!prefs.hall_compact;
         feedView = prefs.feed_view === "feed" ? "feed" : "columns";
-        if (!prefs.wizard_done) showWizard = true;
+        if (!prefs.wizard_done && !isStandaloneWidget) showWizard = true;
       } else {
         applyTheme("dark", false);
       }
       await refreshAll();
-      disconnectWs = connectWs(handleWsEvent, (ok) => (wsConnected = ok));
-      post("/api/agents/refresh").then((st) => (agentsStatus = st)).catch(() => {});
+      if (!isStandaloneWidget) {
+        await refreshOverlayStatus();
+        disconnectWs = connectWs(handleWsEvent, (ok) => (wsConnected = ok));
+        post("/api/agents/refresh").then((st) => (agentsStatus = st)).catch(() => {});
+      }
     })();
 
     return () => window.removeEventListener("keydown", onKey);
@@ -943,6 +932,21 @@
   });
 </script>
 
+{#if isStandaloneWidget}
+  <!-- Standalone Transparent Always-On-Top 3D Ywon Desktop Overlay (?widget=1) -->
+  <div class="ywon-standalone-stage">
+    <YwonScreenWidget
+      {activeRoom}
+      {lang}
+      standalone={true}
+      viewMode={widgetViewMode === "hidden" ? "character" : widgetViewMode}
+      onChangeViewMode={(m) => setWidgetViewMode(m)}
+      onOpenFullChat={() => { (window as any).pywebview?.api?.open_main?.(); }}
+      onOpenSettings={() => { (window as any).pywebview?.api?.open_main?.(); }}
+      onToast={toast}
+    />
+  </div>
+{:else}
 <div class="app-shell" class:side-off={!sidePinned} class:side-peek={sidePeek}>
   <!-- Sidebar with clear 3-mode switcher & separated lists -->
   <nav
@@ -1082,6 +1086,54 @@
           <small class="block truncate">Единый чат · ПК · память</small>
         </div>
       </button>
+
+      <!-- Real 3D / Reactor Screen Widget Controls -->
+      <div class="p-2 rounded-xl border flex flex-col gap-1.5 text-[11px]" style="background:var(--field);border-color:var(--line)">
+        <div class="flex items-center justify-between" style="color:var(--soft)">
+          <span>Экранный виджет</span>
+          {#if desktopOverlayRunning}<span style="color:var(--ok)">поверх окон</span>{/if}
+        </div>
+        <div class="grid grid-cols-3 gap-1">
+          <button
+            type="button"
+            class="py-1 rounded-lg"
+            style:background={widgetViewMode === "character" && !desktopOverlayRunning ? "var(--main)" : "var(--card)"}
+            style:color={widgetViewMode === "character" && !desktopOverlayRunning ? "var(--on-main)" : "var(--ink)"}
+            onclick={() => setWidgetViewMode("character")}
+          >
+            3D Ювон
+          </button>
+          <button
+            type="button"
+            class="py-1 rounded-lg"
+            style:background={widgetViewMode === "reactor" && !desktopOverlayRunning ? "var(--main)" : "var(--card)"}
+            style:color={widgetViewMode === "reactor" && !desktopOverlayRunning ? "var(--on-main)" : "var(--ink)"}
+            onclick={() => setWidgetViewMode("reactor")}
+          >
+            Реактор
+          </button>
+          <button
+            type="button"
+            class="py-1 rounded-lg"
+            style:background={widgetViewMode === "hidden" && !desktopOverlayRunning ? "var(--active)" : "var(--card)"}
+            onclick={() => setWidgetViewMode("hidden")}
+          >
+            Скрыт
+          </button>
+        </div>
+        {#if desktopOverlaySupported}
+          <button
+            type="button"
+            class="w-full py-1 px-2 rounded-lg border text-[11px] font-medium"
+            style:background={desktopOverlayRunning ? "color-mix(in srgb, var(--risk) 15%, var(--card))" : "var(--card)"}
+            style:border-color={desktopOverlayRunning ? "var(--risk)" : "var(--main)"}
+            style:color={desktopOverlayRunning ? "var(--risk-text)" : "var(--main)"}
+            onclick={toggleDesktopOverlay}
+          >
+            {desktopOverlayRunning ? "Снять с рабочего стола" : "Закрепить поверх окон Windows"}
+          </button>
+        {/if}
+      </div>
 
       <div class="flex items-center justify-between px-2 pt-2 text-[11px] uppercase tracking-wider font-semibold" style="color:var(--soft)">
         <span>Обычные чаты</span>
@@ -1538,64 +1590,23 @@
       </div>
     {/if}
 
-    <!-- Always-available Compact Floating Screen Assistant Widget (Ywon) -->
-    {#if mode !== "assistant" && activeRoom}
-      <div class="fixed bottom-1.5 right-3 z-30 flex flex-col items-end gap-2">
-        {#if widgetOpen}
-          <div class="w-[min(340px,calc(100vw-2rem))] rounded-2xl border shadow-2xl p-3 flex flex-col gap-2" style="background:var(--side);border-color:var(--main)">
-            <div class="flex items-center justify-between text-xs">
-              <strong class="inline-flex items-center gap-1.5"><Bot size={14} style="color:var(--main)" /> Экранный помощник Ювон</strong>
-              <div class="flex items-center gap-1">
-                <button type="button" class="ghost text-[11px] px-1.5 py-0.5" style="color:var(--main)" onclick={() => { widgetOpen = false; switchSection("assistant"); }}>
-                  Весь чат
-                </button>
-                <button type="button" class="ghost p-0.5" onclick={() => (widgetOpen = false)}><X size={13} /></button>
-              </div>
-            </div>
-            {#if widgetReply}
-              <div class="text-xs p-2.5 rounded-xl max-h-40 overflow-y-auto" style="background:var(--card)">
-                <MarkdownView content={widgetReply} roomId={activeRoom.id} />
-              </div>
-            {/if}
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                class="btn-sec p-2 shrink-0"
-                style:background={widgetRecording ? "var(--main)" : undefined}
-                style:color={widgetRecording ? "var(--on-main)" : undefined}
-                onclick={toggleWidgetVoice}
-                title="Сказать команду Ювону"
-              >
-                {#if widgetRecording}<MicOff size={14} />{:else}<Mic size={14} />{/if}
-              </button>
-              <input
-                class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border text-xs"
-                style="background:var(--field);border-color:var(--line)"
-                bind:value={widgetInput}
-                placeholder="Команда: «Открой YouTube», «Напомни…»"
-                onkeydown={(e) => e.key === "Enter" && sendWidgetCommand()}
-              />
-              <button type="button" class="btn-main p-2 shrink-0" disabled={widgetSending || !widgetInput.trim()} onclick={sendWidgetCommand}>
-                <Send size={13} />
-              </button>
-            </div>
-          </div>
-        {/if}
-
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded-full shadow-md border inline-flex items-center gap-1.5 text-xs font-semibold"
-          style="background:var(--side);border-color:var(--main);color:var(--ink)"
-          onclick={() => (widgetOpen = !widgetOpen)}
-          title="Вызвать экранного помощника Ювона из любого режима"
-        >
-          <Bot size={14} style="color:var(--main)" />
-          <span class="hidden sm:inline">Ювон</span>
-        </button>
-      </div>
+    <!-- Real Floating 3D Character / Arc Reactor Ywon Screen Widget (hidden when OS desktop overlay is already running!) -->
+    {#if !desktopOverlayRunning}
+      <YwonScreenWidget
+        {activeRoom}
+        {lang}
+        standalone={false}
+        viewMode={widgetViewMode}
+        onChangeViewMode={(m) => { setWidgetViewMode(m); refreshOverlayStatus(); }}
+        onOpenFullChat={() => switchSection("assistant")}
+        onOpenSettings={(tb) => (settingsTab = tb)}
+        onRoomChanged={(rid) => { refreshAll(); loadRoom(rid, true); }}
+        onToast={toast}
+      />
     {/if}
   </main>
 </div>
+{/if}
 
 <!-- Drawers & Modals -->
 {#if showDrawer && activeRoom}

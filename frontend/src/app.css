@@ -182,7 +182,7 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 }
 .composer-box:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 .composer-box textarea { flex: 1; min-width: 0; background: none; border: 0; outline: 0; resize: none; padding: .38rem 0; max-height: 180px; line-height: 1.45; }
-.statusline { display: flex; gap: .2rem .55rem; flex-wrap: wrap; align-items: center; padding: .35rem 6.8rem .65rem 1.35rem; font-size: .8rem; color: var(--soft); }
+.statusline { display: flex; gap: .2rem .55rem; flex-wrap: wrap; align-items: center; padding: .35rem 1.35rem .65rem; font-size: .8rem; color: var(--soft); }
 .statusline button { padding: .18em .5em; font-size: .8rem; }
 
 /* Modals & Drawers */
@@ -235,6 +235,110 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
   .reply-card.collapsed-card { height: auto; max-height: 250px; }
   .statusline { padding: .25rem .85rem .55rem; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
 }
+/* Embedded & Standalone Transparent Ywon Screen Widget (3D Character + Arc Reactor + Quickbar + Speech Bubble) */
+html[data-widget="1"], html[data-widget="1"] body, html[data-widget="1"] #app {
+  background: transparent !important;
+  overflow: hidden !important;
+}
+.ywon-standalone-stage {
+  position: fixed; inset: 0; background: transparent;
+  display: flex; align-items: flex-end; justify-content: flex-end;
+  padding: 10px 14px; pointer-events: none;
+}
+.ywon-widget-root {
+  position: fixed; z-index: 45; user-select: none; touch-action: none;
+  cursor: grab; pointer-events: auto;
+}
+.ywon-widget-root.is-standalone {
+  position: relative; left: auto !important; top: auto !important;
+}
+.ywon-widget-root.is-dragging { cursor: grabbing; }
+.ywon-canvas { display: block; width: 100%; height: 100%; pointer-events: auto; filter: drop-shadow(0 12px 22px rgba(0, 0, 0, .38)); }
+
+/* Authentic Ywon Mic / Wake-Word dot (near left ear on 3D character or top-right on Reactor) */
+.ywon-mic-dot {
+  position: absolute; top: 21%; right: 18%; width: 11px; height: 11px; border-radius: 50%;
+  background: #ff5d6c; box-shadow: 0 0 0 3px rgba(255, 93, 108, .28);
+  display: none; pointer-events: none;
+}
+.ywon-mic-dot.reactor-mic { top: 14%; right: 14%; }
+.ywon-mic-dot.on { display: block; }
+.ywon-mic-dot.wake { background: transparent; border: 2.5px solid #ff5d6c; }
+.ywon-mic-dot.speaking { animation: ywon-micpulse .6s ease-in-out infinite alternate; }
+@keyframes ywon-micpulse { to { box-shadow: 0 0 0 8px rgba(255, 93, 108, .1); } }
+
+/* Authentic Ywon Arc Reactor (ported from ywon-widget/apps/desktop/src/renderer/reactor/reactor.html) */
+.ywon-reactor {
+  --blue: 125, 156, 255; --violet: 165, 140, 245;
+  position: relative; width: 100%; height: 100%;
+  display: grid; place-items: center;
+}
+.ywon-reactor-glow {
+  position: absolute; width: 92%; height: 92%; border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--blue), .58) 0%, rgba(var(--violet), .3) 40%, rgba(var(--blue), 0) 72%);
+  opacity: .62; transform: scale(.92);
+}
+.ywon-reactor-ring {
+  position: absolute; width: 78%; height: 78%; border-radius: 50%; opacity: .35;
+  background: conic-gradient(from 0deg, rgba(var(--blue), 0) 0deg, rgba(var(--blue), .95) 55deg, rgba(var(--violet), 0) 130deg, rgba(var(--blue), 0) 360deg);
+  -webkit-mask: radial-gradient(circle, transparent 58%, #000 60%, #000 67%, transparent 69%);
+  mask: radial-gradient(circle, transparent 58%, #000 60%, #000 67%, transparent 69%);
+}
+.ywon-reactor-glyph {
+  position: relative; width: 58%; height: 58%;
+  filter: drop-shadow(0 0 10px rgba(var(--blue), .65));
+}
+.ywon-widget-root[data-state="idle"] .ywon-reactor-glow { animation: ywon-idle 5s ease-in-out infinite; }
+.ywon-widget-root[data-state="listening"] .ywon-reactor-glow { animation: ywon-breathe 2.2s ease-in-out infinite; opacity: .9; }
+.ywon-widget-root[data-state="thinking"] .ywon-reactor-ring { opacity: 1; animation: ywon-spin 1.3s linear infinite; }
+.ywon-widget-root[data-state="speaking"] .ywon-reactor-glow { opacity: calc(.5 + var(--lvl, 0) * .5); transform: scale(calc(.9 + var(--lvl, 0) * .22)); }
+.ywon-widget-root[data-state="error"] .ywon-reactor { --blue: 255, 93, 108; --violet: 255, 120, 140; }
+@keyframes ywon-idle { 50% { opacity: .82; transform: scale(.97); } }
+@keyframes ywon-breathe { 50% { opacity: 1; transform: scale(1.06); } }
+@keyframes ywon-spin { to { transform: rotate(360deg); } }
+
+/* Authentic Ywon Quickbar tucked at bottom tail */
+.ywon-quickbar {
+  position: absolute; right: 2px; bottom: 2px; z-index: 4;
+  display: flex; align-items: center; gap: 4px; flex-direction: row-reverse;
+}
+.ywon-quickbar.flip-right { right: auto; left: 2px; flex-direction: row; }
+.ywon-qb-toggle {
+  width: 28px; height: 28px; padding: 0; border-radius: 99px;
+  background: #23262e; color: #9c8cff; border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: 0 0 12px rgba(138, 120, 255, .36), 0 4px 10px rgba(0, 0, 0, .4);
+  display: grid; place-items: center; opacity: .86;
+}
+.ywon-qb-toggle:hover, .ywon-quickbar.open .ywon-qb-toggle { opacity: 1; transform: scale(1.06); }
+.ywon-qb-bar {
+  display: flex; align-items: center; gap: 2px; padding: 3px 5px; border-radius: 99px;
+  background: color-mix(in srgb, var(--side) 95%, transparent);
+  border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, .42);
+  backdrop-filter: blur(12px);
+}
+.ywon-qb-bar button {
+  width: 28px; height: 28px; padding: 0; border-radius: 99px;
+  display: grid; place-items: center; color: var(--soft);
+}
+.ywon-qb-bar button:hover, .ywon-qb-bar button.is-active { background: var(--active); color: var(--main); }
+.ywon-qb-bar button.qb-stop { color: var(--risk-text); }
+.ywon-view-pop {
+  position: absolute; bottom: 36px; right: 0; width: 215px; padding: 10px;
+  border-radius: 14px; background: var(--side); border: 1px solid var(--line);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .5); z-index: 6;
+}
+.ywon-quickbar.flip-right .ywon-view-pop { right: auto; left: 0; }
+
+/* Authentic Ywon Speech Bubble */
+.ywon-bubble {
+  position: absolute; bottom: 38px; width: min(310px, calc(100vw - 120px));
+  background: var(--side); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 18px; padding: 10px 12px;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, .48); z-index: 5; cursor: default;
+}
+.ywon-bubble.side-left { right: calc(100% + 10px); }
+.ywon-bubble.side-right { left: calc(100% + 10px); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

@@ -80,6 +80,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         pass
     await telegram_bot.stop()
     await tunnel_manager.stop()
+    assistant_core.overlay.overlay_manager.stop()
     remote.wake_lock.release()
     await orchestrator.hub.close_all()
 
@@ -376,11 +377,12 @@ async def api_bootstrap_code(authorization: str | None = Header(default=None)) -
 
 
 @app.get("/auth/bootstrap")
-async def auth_bootstrap(request: Request, code: str = Query("")) -> Any:
+async def auth_bootstrap(request: Request, code: str = Query(""), next: str = Query("/")) -> Any:
     session = auth.redeem_code(code)
     if session is None:
         return HTMLResponse(LOGIN_PAGE, status_code=403)
-    response = RedirectResponse("/", status_code=303, headers={"Referrer-Policy": "no-referrer"})
+    target = "/?widget=1" if next == "/?widget=1" else "/"
+    response = RedirectResponse(target, status_code=303, headers={"Referrer-Policy": "no-referrer"})
     response.set_cookie(
         cookie_name(request.headers["host"]),
         session,
@@ -1662,6 +1664,7 @@ class AssistantPermsReq(BaseModel):
     read_screen: bool | None = None
     input_control: bool | None = None
     app_control: bool | None = None
+    overlay_autostart: bool | None = None
     target_mode: Literal["ai_council", "antigravity", "codex", "claude"] | None = None
 
 
@@ -1673,6 +1676,26 @@ async def api_get_assistant_perms() -> dict[str, Any]:
 @app.put("/api/assistant/permissions", dependencies=[Depends(_only_local_pc)])
 async def api_set_assistant_perms(req: AssistantPermsReq) -> dict[str, Any]:
     return {"permissions": assistant_core.computer.set_permissions(req.model_dump(exclude_none=True))}
+
+
+@app.get("/api/assistant/overlay/status")
+async def api_overlay_status() -> dict[str, Any]:
+    return assistant_core.overlay.overlay_manager.status()
+
+
+@app.post("/api/assistant/overlay/start", dependencies=[Depends(_only_local_pc)])
+async def api_overlay_start(request: Request) -> dict[str, Any]:
+    host = request.headers.get("host", f"127.0.0.1:{config.DEFAULT_PORT}")
+    code = auth.issue_code()
+    main_code = auth.issue_code()
+    widget_url = f"http://{host}/auth/bootstrap?code={code}&next=/?widget=1"
+    main_url = f"http://{host}/auth/bootstrap?code={main_code}"
+    return assistant_core.overlay.overlay_manager.start(widget_url, main_url=main_url)
+
+
+@app.post("/api/assistant/overlay/stop", dependencies=[Depends(_only_local_pc)])
+async def api_overlay_stop() -> dict[str, Any]:
+    return assistant_core.overlay.overlay_manager.stop()
 
 
 @app.get("/api/assistant/history")

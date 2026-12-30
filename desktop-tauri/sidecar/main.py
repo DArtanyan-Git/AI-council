@@ -41,7 +41,8 @@ def serve() -> None:
             await super().startup(sockets=sockets)
             if self.started:
                 url = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}"
-                print("AIC_READY " + json.dumps({"url": url}), flush=True)
+                widget_url = f"http://127.0.0.1:{port}/auth/bootstrap?code={server.auth.issue_code()}&next=/?widget=1"
+                print("AIC_READY " + json.dumps({"url": url, "widget_url": widget_url}), flush=True)
 
     instance = Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_config=None, access_log=False))
 

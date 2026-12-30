@@ -162,3 +162,22 @@ def test_assistant_pc_permissions_and_persistent_chat(user):
         storage.add_message(aroom["id"], "assistant", "Ювон", f"Ответ помощника {i}", round_num=0)
     summary = awareness.compress_assistant_history(aroom["id"], keep_recent=12)
     assert summary and "Повседневная просьба" in summary
+
+
+def test_desktop_overlay_status_and_bootstrap_widget_redirect(user):
+    from backend import server
+
+    st = user.get("/api/assistant/overlay/status").json()
+    assert "supported" in st and "running" in st
+
+    # Safe bootstrap redirect to standalone transparent 3D Ywon widget
+    code_ok = server.auth.issue_code()
+    r1 = user.get(f"/auth/bootstrap?code={code_ok}&next=/?widget=1", follow_redirects=False)
+    assert r1.status_code == 303
+    assert r1.headers["location"] == "/?widget=1"
+
+    # Untrusted external redirect must always fall back to /
+    code_ext = server.auth.issue_code()
+    r2 = user.get(f"/auth/bootstrap?code={code_ext}&next=https://evil.example/", follow_redirects=False)
+    assert r2.status_code == 303
+    assert r2.headers["location"] == "/"

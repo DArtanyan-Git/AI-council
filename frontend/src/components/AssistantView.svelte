@@ -40,6 +40,28 @@
   let recording = $state(false);
   let speechRec: any = null;
   let scrollEl: HTMLDivElement | null = null;
+  let overlayRunning = $state(false);
+  let overlaySupported = $state(false);
+
+  async function refreshOverlay() {
+    try {
+      const st = await get("/api/assistant/overlay/status");
+      overlayRunning = !!st.running;
+      overlaySupported = !!st.supported;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function toggleDesktopOverlay() {
+    try {
+      const res = await post(overlayRunning ? "/api/assistant/overlay/stop" : "/api/assistant/overlay/start", {});
+      overlayRunning = !!res.running;
+      onToast(overlayRunning ? "3D Ювон закреплён на рабочем столе поверх всех окон" : "Экранный виджет Ювона закрыт");
+    } catch (err: any) {
+      onToast(err?.message || "Не удалось переключить виджет");
+    }
+  }
 
   const availableSeats = $derived((assistantRoom || activeRoom).seats.filter((s) => s.transport !== "mcp"));
 
@@ -188,7 +210,10 @@
     speechRec.start();
   }
 
-  onMount(loadHistory);
+  onMount(() => {
+    loadHistory();
+    refreshOverlay();
+  });
 </script>
 
 <div class="flex flex-col h-full min-h-0">
@@ -206,6 +231,16 @@
     </div>
 
     <div class="flex items-center gap-2 text-xs flex-wrap">
+      {#if overlaySupported}
+        <button
+          type="button"
+          class={overlayRunning ? "btn-risk text-xs inline-flex items-center gap-1" : "btn-main text-xs inline-flex items-center gap-1"}
+          onclick={toggleDesktopOverlay}
+          title="3D экранный помощник Ювон поверх всех окон Windows (остаётся на экране при свёрнутом приложении)"
+        >
+          <Monitor size={14} /> {overlayRunning ? "Снять 3D виджет" : "3D виджет поверх окон"}
+        </button>
+      {/if}
       <select
         class="px-2 py-1.5 rounded-lg border"
         style="background:var(--field);border-color:var(--line)"
