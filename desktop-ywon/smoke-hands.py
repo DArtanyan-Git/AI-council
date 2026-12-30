@@ -4,6 +4,7 @@
 
 It takes the mouse and the keyboard for about a minute, so it is meant for a build machine. The same steps run on Windows and on a Mac."""
 import base64
+from contextlib import suppress
 import ctypes
 import json
 import os
@@ -294,6 +295,10 @@ def main() -> int:
                 mark, note = "skipped", str(exc)
             except Exception as exc:  # the other steps still tell something
                 mark, note, failed = "FAILED", f"{type(exc).__name__}: {exc}"[:600], failed + 1
+                with suppress(Exception):
+                    shot = desk.hands("screen.capture")
+                    (desk.pictures / f"failed-{failed}.jpg").write_bytes(base64.b64decode(shot["image"]))
+                    note += "\n        " + str([(w["process"], w["title"]) for w in desk.windows()])
             print(f"{mark:8}{name} ({time.monotonic() - started:.1f} s) {note}", flush=True)
         desk.hands.proc.kill()
     print("failed:", failed)
