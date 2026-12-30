@@ -47,6 +47,35 @@ jobs:
           npm ci --prefix frontend --no-audit --no-fund
           npm run build --prefix frontend
           python -m pip install . psutil
+      - name: Black pictures (temporary)
+        if: ${{ runner.os == 'macOS' }}
+        continue-on-error: true
+        run: |
+          mkdir -p pictures/black; cd pictures/black
+          size() { sips -g pixelWidth -g pixelHeight "$1" | tail -2 | tr -d '\n'; python -c "
+          import sys,zlib;d=open(sys.argv[1],'rb').read();print(' bytes',len(d))" "$1"; }
+          open -a TextEdit; sleep 3
+          screencapture -x plain.png; size plain.png
+          caffeinate -u -t 3; screencapture -x awake.png; size awake.png
+          screencapture -x -t jpg plain.jpg; size plain.jpg
+          cat > shot.swift <<'E'
+          import AppKit
+          import ScreenCaptureKit
+          @_silgen_name("CGWindowListCreateImage") func old(_ r: CGRect, _ o: UInt32, _ id: UInt32, _ how: UInt32) -> Unmanaged<CGImage>?
+          func save(_ i: CGImage, _ n: String) { try! NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: n)) }
+          if let i = old(.infinite, 1, 0, 0) { save(i.takeRetainedValue(), "old.png") } else { print("old: nil") }
+          let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+          let f = SCContentFilter(display: c.displays[0], excludingWindows: [])
+          let k = SCStreamConfiguration(); k.width = c.displays[0].width; k.height = c.displays[0].height
+          save(try await SCScreenshotManager.captureImage(contentFilter: f, configuration: k), "kit.png")
+          if let w = c.windows.first(where: { $0.owningApplication?.bundleIdentifier == "com.apple.TextEdit" && $0.frame.width > 200 }) {
+            let g = SCContentFilter(desktopIndependentWindow: w), q = SCStreamConfiguration(); q.width = Int(w.frame.width); q.height = Int(w.frame.height)
+            save(try await SCScreenshotManager.captureImage(contentFilter: g, configuration: q), "kit-window.png")
+          } else { print("no window") }
+          E
+          swiftc -o shot shot.swift && ./shot; rm -f shot
+          for f in old kit kit-window; do [ -f $f.png ] && size $f.png; done
+          osascript -e 'quit app "TextEdit"'
       - name: Hands on the desktop
         run: python desktop-ywon/smoke-hands.py --take-the-desktop pictures/hands
       - name: Character
@@ -61,7 +90,7 @@ jobs:
           from backend.assistant_core import packs
           d = packs.Downloads()
           d.start(packs.BUNDLES["hearing"]["ru"] + packs.BUNDLES["voice"]["ru"])
-          while d._thread.is_alive(): time.sleep(1)
+          while d.status()["busy"] or any(i["state"] == "queued" for i in d.status()["items"]): time.sleep(1)
           bad = [i for i in d.status()["items"] if i["state"] == "error"]
           assert not bad, bad
           E
