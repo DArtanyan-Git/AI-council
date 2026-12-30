@@ -5,7 +5,7 @@
   import type { Dict } from "../lib/i18n";
   import type { LiveSeatState, Room, Seat, Theme } from "../lib/types";
 
-  const SHAPES = ["orb", "visor", "prism", "dome", "kite"];
+  const SHAPES = ["orb", "cube", "stack", "wide", "gem"];
   const FALLBACK_COLORS = ["#9a7be0", "#f0773f", "#f2b632", "#35b3a6", "#e86a9c"];
 
   interface Props {
@@ -118,20 +118,39 @@
     hall.update(buildHallState());
   }
 
-  onMount(async () => {
-    if (!stageEl) return;
-    hall = createHall(stageEl, (id: string, x: number) => {
-      anchors = { ...anchors, [id]: x };
-    });
-    has3d = hall.has3d;
-    hall.setTheme(theme);
-    hall.setCompact(compact || !has3d);
-    syncSeats(true);
-    hall.start();
-    if (has3d) {
-      await loadCast();
+  onMount(() => {
+    if (!stageEl) {
       loadingCast = false;
+      return;
+    }
+    try {
+      hall = createHall(stageEl, (id: string, x: number) => {
+        if (Math.abs((anchors[id] ?? -9999) - x) > 0.6) {
+          anchors = { ...anchors, [id]: x };
+        }
+      });
+      has3d = hall.has3d;
+      hall.setTheme(theme);
+      hall.setCompact(compact || !has3d);
       syncSeats(true);
+      hall.start();
+    } catch (err) {
+      console.error("CouncilHall init failed:", err);
+      has3d = false;
+      loadingCast = false;
+      return;
+    }
+    if (has3d) {
+      loadCast()
+        .catch(() => false)
+        .finally(() => {
+          loadingCast = false;
+          try {
+            syncSeats(true);
+          } catch (err) {
+            console.error("CouncilHall cast sync failed:", err);
+          }
+        });
     } else {
       loadingCast = false;
     }

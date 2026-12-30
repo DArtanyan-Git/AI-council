@@ -175,11 +175,18 @@ def add(conn: sqlite3.Connection, room_id: str, provider_id: str = "", name: str
 
 
 def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[str, Any]) -> None:
-    """Apply any of: name, provider_id, model, debate_model, effort, is_executor, enabled."""
+    """Apply any of: name, avatar_id, color, provider_id, model, debate_model, effort, is_executor, enabled."""
     seats = load(conn, room_id).get(room_id, [])
     seat = _get(seats, seat_id)
     others = [s for s in seats if s is not seat]
-    new = {k: changes.get(k, seat[k]) for k in ("name", "provider_id", "model", "debate_model", "effort", "is_executor", "enabled")}
+    new = {
+        k: changes.get(k, seat[k])
+        for k in ("name", "avatar_id", "color", "provider_id", "model", "debate_model", "effort", "is_executor", "enabled")
+    }
+    if new["avatar_id"] not in AVATARS:
+        new["avatar_id"] = seat["avatar_id"] if seat["avatar_id"] in AVATARS else AVATARS[0]
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(new["color"] or "")):
+        new["color"] = seat["color"] or COLORS[0]
 
     if new["name"] != seat["name"]:
         new["name"] = clean_name(new["name"], others)
@@ -201,11 +208,12 @@ def update(conn: sqlite3.Connection, room_id: str, seat_id: str, changes: dict[s
     debate_model = (new["debate_model"] or "").strip() or None
     conn.execute(
         """
-        UPDATE room_seats SET name=?, mention_handle=?, provider_id=?, model=?, debate_model=?, effort=?, is_executor=?, enabled=?,
-            paused_reason=? WHERE room_id=? AND id=?
+        UPDATE room_seats SET name=?, mention_handle=?, avatar_id=?, color=?, provider_id=?, model=?, debate_model=?,
+            effort=?, is_executor=?, enabled=?, paused_reason=? WHERE room_id=? AND id=?
         """,
-        (new["name"], handle_of(new["name"]), new["provider_id"], new["model"].strip(), debate_model, new["effort"].strip(),
-         int(new["is_executor"]), int(new["enabled"]), seat["paused_reason"] if same_brain else "", room_id, seat_id),
+        (new["name"], handle_of(new["name"]), new["avatar_id"], new["color"], new["provider_id"], new["model"].strip(),
+         debate_model, new["effort"].strip(), int(new["is_executor"]), int(new["enabled"]),
+         seat["paused_reason"] if same_brain else "", room_id, seat_id),
     )
     if new["name"] != seat["name"]:  # messages belong to the seat, so the whole conversation shows the new name
         conn.execute("UPDATE messages SET sender_label = ? WHERE room_id = ? AND seat_id = ?", (new["name"], room_id, seat_id))

@@ -44,12 +44,39 @@ CHARACTERS_DIR = config.RESOURCE_ROOT / "characters"
 DOCS_DIR = config.RESOURCE_ROOT / "docs"
 
 
+async def _reminder_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(30)
+            for rem in memory.due_reminders():
+                updated = memory.update_reminder_status(rem["id"], "fired") or rem
+                await ws_manager.broadcast({"type": "reminder_due", "reminder": updated})
+                if telegram_bot._running:
+                    token = telegram_bot._get_token()
+                    for owner in remote.pairing.active_telegram_owners():
+                        if token:
+                            try:
+                                await telegram_bot._send_text(token, owner["telegram_user_id"], f"⏰ Напоминание: {updated['title']}")
+                            except Exception:
+                                pass
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     storage.init_db()
     storage.mark_interrupted_rounds()
     auth.load_persisted_devices(remote.pairing.active_session_hashes())
+    reminder_task = asyncio.create_task(_reminder_loop())
     yield
+    reminder_task.cancel()
+    try:
+        await reminder_task
+    except asyncio.CancelledError:
+        pass
     await telegram_bot.stop()
     await tunnel_manager.stop()
     remote.wake_lock.release()
@@ -220,6 +247,8 @@ class AddSeatReq(BaseModel):
 class UpdateSeatReq(BaseModel):
     """Only the sent fields change."""
     name: str = ""
+    avatar_id: str = ""
+    color: str = ""
     provider_id: str = ""
     model: str = ""
     debate_model: str = ""
@@ -838,6 +867,9 @@ async def api_send_message(room_id: str, req: SendMessageReq) -> dict[str, Any]:
         client_request_id=req.client_request_id,
     )
     await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
+    captured = memory.auto_capture_from_message(text, source=f"room:{room_id}")
+    if captured["preferences"] or captured["reminders"]:
+        await ws_manager.broadcast({"type": "memory_captured", "room_id": room_id, **captured})
 
     round_res: dict[str, Any] = {"started": False, "buffered": not should_trigger}
     if should_trigger:
@@ -884,6 +916,10 @@ async def api_next_round(room_id: str, req: NextRoundReq) -> dict[str, Any]:
             client_request_id=req.client_request_id,
         )
         await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": saved_msg})
+        if comment:
+            captured = memory.auto_capture_from_message(comment, source=f"room:{room_id}")
+            if captured["preferences"] or captured["reminders"]:
+                await ws_manager.broadcast({"type": "memory_captured", "room_id": room_id, **captured})
 
     res = orchestrator.start_next_round(
         room_id,
@@ -1467,6 +1503,58 @@ async def api_voice_transcribe(req: TranscribeReq) -> dict[str, Any]:
     )
 
 
+class VoiceInstallReq(BaseModel):
+    model: str | None = None
+
+
+@app.post("/api/voice/install", dependencies=[Depends(_only_local_pc)])
+async def api_voice_install(req: VoiceInstallReq) -> dict[str, Any]:
+    return {"install": voice.start_local_install(req.model), "status": voice.voice_status()}
+
+
+@app.get("/api/voice/install-status")
+async def api_voice_install_status() -> dict[str, Any]:
+    return {"install": voice.install_status(), "status": voice.voice_status()}
+
+
+class CreateReminderReq(BaseModel):
+    title: str
+    remind_at: str
+    note: str = ""
+
+
+class UpdateReminderReq(BaseModel):
+    status: Literal["pending", "fired", "done"]
+
+
+@app.get("/api/reminders")
+async def api_list_reminders(include_done: bool = Query(False)) -> dict[str, Any]:
+    return {"reminders": memory.list_reminders(include_done=include_done)}
+
+
+@app.post("/api/reminders")
+async def api_create_reminder(req: CreateReminderReq) -> dict[str, Any]:
+    try:
+        item = memory.create_reminder(req.title, req.remind_at, note=req.note, source="manual")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"reminder": item, "reminders": memory.list_reminders()}
+
+
+@app.patch("/api/reminders/{reminder_id}")
+async def api_update_reminder(reminder_id: str, req: UpdateReminderReq) -> dict[str, Any]:
+    item = memory.update_reminder_status(reminder_id, req.status)
+    if not item:
+        raise HTTPException(status_code=404, detail="Напоминание не найдено")
+    return {"reminder": item, "reminders": memory.list_reminders()}
+
+
+@app.delete("/api/reminders/{reminder_id}")
+async def api_delete_reminder(reminder_id: str) -> dict[str, Any]:
+    memory.delete_reminder(reminder_id)
+    return {"reminders": memory.list_reminders()}
+
+
 @app.post("/api/voice/polish")
 async def api_voice_polish(req: PolishReq) -> dict[str, Any]:
     return await voice.polish_transcript(req.text)
@@ -1486,6 +1574,10 @@ async def api_assistant_chat(req: AssistantChatReq) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Пустое сообщение")
     if local_cmd := voice.detect_local_command(text):
         return {"reply": "", "command": local_cmd, "zero_tokens": True}
+
+    captured = memory.auto_capture_from_message(text, source="assistant")
+    if captured["preferences"] or captured["reminders"]:
+        await ws_manager.broadcast({"type": "memory_captured", **captured})
 
     rid = req.room_id or storage.get_active_room_id()
     room = storage.get_room(rid)
@@ -1520,7 +1612,13 @@ async def api_assistant_chat(req: AssistantChatReq) -> dict[str, Any]:
     orchestrator._record_usage(rid, seat, [res])
     if res.is_error:
         raise HTTPException(status_code=400, detail=res.content)
-    return {"reply": res.content, "seat_id": seat["id"], "seat_name": seat["name"], "command": None}
+    return {
+        "reply": res.content,
+        "seat_id": seat["id"],
+        "seat_name": seat["name"],
+        "command": None,
+        "captured": captured,
+    }
 
 
 # ---------- Doctor diagnostics, built-in docs, and UI preferences (SPEC §11) ----------

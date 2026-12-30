@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import time
@@ -54,13 +55,52 @@ NOBODY_TO_ASK = "Все участники выключены или на пау
 QUOTA_TTL = 300  # seconds; `agy usage` starts every MCP server the user has, so it must stay rare
 
 
+def check_cli_authenticated(app_id: str) -> bool:
+    """Fast local check of whether a CLI tool already has saved credentials (avoids showing 'Login' when signed in)."""
+    home = Path.home()
+    if app_id == "claude":
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            return True
+        cred = home / ".claude" / ".credentials.json"
+        if cred.is_file() and cred.stat().st_size > 10:
+            return True
+        cfg = home / ".claude.json"
+        if cfg.is_file():
+            try:
+                data = json.loads(cfg.read_text(encoding="utf-8", errors="ignore") or "{}")
+                if data.get("oauthAccount") or data.get("primaryApiKey"):
+                    return True
+            except ValueError:
+                pass
+        return False
+    if app_id == "codex":
+        if os.environ.get("OPENAI_API_KEY"):
+            return True
+        auth_file = home / ".codex" / "auth.json"
+        return auth_file.is_file() and auth_file.stat().st_size > 10
+    if app_id == "antigravity":
+        if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+            return True
+        for cand in (home / ".gemini" / "oauth_creds.json", home / ".gemini" / "antigravity" / "oauth_creds.json"):
+            if cand.is_file() and cand.stat().st_size > 10:
+                return True
+        return False
+    return False
+
+
 def discover_binaries() -> dict[str, dict[str, Any]]:
-    """Which CLIs are installed, with the models known so far."""
+    """Which CLIs are installed, their local auth status, and the models known so far."""
     out: dict[str, dict[str, Any]] = {}
     for p in REGISTRY.values():
         path = p.find()
+        avail = bool(path)
         out[p.id] = {
-            **AGENT_CATALOG[p.id], "cli_path": path, "cli_available": bool(path), "models": p.models, "efforts": p.efforts,
+            **AGENT_CATALOG[p.id],
+            "cli_path": path,
+            "cli_available": avail,
+            "cli_authenticated": check_cli_authenticated(p.id) if avail else False,
+            "models": p.models,
+            "efforts": p.efforts,
         }
     return out
 

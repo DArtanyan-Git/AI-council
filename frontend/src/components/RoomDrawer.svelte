@@ -13,6 +13,14 @@
     onToast: (msg: string) => void;
   }
 
+  const CHARACTER_CHOICES = [
+    { id: "ywon", label: "Ювон (фиолетовый)", color: "#9a7be0" },
+    { id: "ignis", label: "Игнис (огненный)", color: "#f0773f" },
+    { id: "sunny", label: "Санни (солнечный)", color: "#f2b632" },
+    { id: "frost", label: "Фрост (ледяной)", color: "#35b3a6" },
+    { id: "rose", label: "Роуз (коралловый)", color: "#e86a9c" },
+  ];
+
   let { room, agentsStatus, allModels, t, onClose, onRoomChanged, onToast }: Props = $props();
   let budgetInput = $state(room.budget_limit_usd !== null ? String(room.budget_limit_usd) : "");
   let folderWarnings = $state<string[]>([]);
@@ -145,6 +153,32 @@
           </div>
 
           <div class="grid grid-cols-1 gap-1.5 text-xs">
+            <div class="grid grid-cols-[1fr_auto] gap-1.5 items-center">
+              <select
+                class="px-2 py-1.5 rounded-lg border min-w-0"
+                style="background:var(--card);border-color:var(--line)"
+                title="Внешний вид персонажа в 3D-зале"
+                value={seat.avatar_id || "ywon"}
+                onchange={(e) => {
+                  const id = (e.target as HTMLSelectElement).value;
+                  const ch = CHARACTER_CHOICES.find((c) => c.id === id);
+                  updateSeat(seat.id, { avatar_id: id, color: ch?.color || seat.color });
+                }}
+              >
+                {#each CHARACTER_CHOICES as ch}
+                  <option value={ch.id}>Персонаж: {ch.label}</option>
+                {/each}
+              </select>
+              <input
+                type="color"
+                class="w-7 h-7 rounded-lg cursor-pointer border p-0.5"
+                style="background:var(--card);border-color:var(--line)"
+                title="Цвет участника"
+                value={seat.color || "#9a7be0"}
+                onchange={(e) => updateSeat(seat.id, { color: (e.target as HTMLInputElement).value })}
+              />
+            </div>
+
             <select
               class="px-2 py-1.5 rounded-lg border"
               style="background:var(--card);border-color:var(--line)"

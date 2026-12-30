@@ -174,3 +174,45 @@ def test_live_text_delta_is_broadcast_over_ws(room, monkeypatch):
     asyncio.run(run())
     deltas = "".join(e["text"] for e in events if e.get("type") == "text_delta")
     assert "Часть 1." in deltas and "Часть 2." in deltas
+
+
+# ---------- 6. Character selector, reminders, auto-capture, CLI auth & voice installer ----------
+
+def test_seat_avatar_and_color_update(room, user):
+    sid = room["seats"][0]["id"]
+    res = user.patch(f"/api/rooms/{room['id']}/seats/{sid}", json={"avatar_id": "frost", "color": "#35b3a6"})
+    assert res.status_code == 200
+    updated = next(s for s in res.json()["room"]["seats"] if s["id"] == sid)
+    assert updated["avatar_id"] == "frost" and updated["color"] == "#35b3a6"
+
+
+def test_reminders_crud_and_auto_capture_from_chat(room, user):
+    # Manual reminder CRUD
+    created = user.post(
+        "/api/reminders",
+        json={"title": "Проверить релиз", "remind_at": "2099-01-01T10:00:00+00:00"},
+    ).json()["reminder"]
+    assert created["status"] == "pending"
+    assert any(r["id"] == created["id"] for r in user.get("/api/reminders").json()["reminders"])
+    assert user.patch(f"/api/reminders/{created['id']}", json={"status": "done"}).status_code == 200
+    assert user.delete(f"/api/reminders/{created['id']}").status_code == 200
+
+    # Auto-capture from natural Russian chat message (preference + reminder)
+    res = user.post(
+        f"/api/rooms/{room['id']}/messages",
+        json={"content": "Запомни, что я люблю FastAPI. И напомни через неделю к зубному.", "mode": "note"},
+    )
+    assert res.status_code == 200
+    prefs = user.get("/api/preferences").json()["preferences"]
+    assert any("FastAPI" in p["value"] for p in prefs)
+    rems = user.get("/api/reminders").json()["reminders"]
+    assert any("зубному" in r["title"].lower() for r in rems)
+
+
+def test_cli_auth_field_and_voice_install_status(user):
+    st = user.get("/api/agents/status").json()
+    for info in st["cli"].values():
+        assert "cli_authenticated" in info
+    inst = user.get("/api/voice/install-status").json()
+    assert "install" in inst and "status" in inst
+    assert "can_auto_install" in inst["status"]

@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import os
 import platform
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import zipfile
 from pathlib import Path
 from typing import Any
 
+import httpx
 import httpx2
 
 from .. import config, storage
@@ -20,6 +24,8 @@ from ..security import vault
 
 # Pinned whisper.cpp release tag (SPEC §8.1 / P0_VERIFICATION: v1.9.x releases have no binaries; use b... tags).
 WHISPER_TAG = "b5907"
+WHISPER_WIN_X64_URL = f"https://github.com/ggml-org/whisper.cpp/releases/download/{WHISPER_TAG}/whisper-bin-x64.zip"
+WHISPER_HF_BASE = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
 WHISPER_MODELS: dict[str, dict[str, Any]] = {
     "tiny": {"file": "ggml-tiny.bin", "size_mb": 75, "min_ram_gb": 2, "label": "Tiny (быстрая, ~75 МБ)"},
     "base": {"file": "ggml-base.bin", "size_mb": 148, "min_ram_gb": 4, "label": "Base (лёгкая, ~148 МБ)"},
@@ -30,6 +36,16 @@ WHISPER_MODELS: dict[str, dict[str, Any]] = {
         "min_ram_gb": 12,
         "label": "Large v3 Turbo Q5 (макс. точность RU, ~574 МБ)",
     },
+}
+
+_install_lock = threading.Lock()
+_install_state: dict[str, Any] = {
+    "running": False,
+    "stage": "idle",  # idle | downloading_cli | downloading_model | done | error
+    "model": "",
+    "progress": 0,
+    "detail": "",
+    "error": "",
 }
 
 # Local 0-token assistant commands (SPEC §8.6)
@@ -163,6 +179,8 @@ def voice_status() -> dict[str, Any]:
         "whisper_tag": WHISPER_TAG,
         "whisper_cli": cli,
         "local_ready": bool(cli and installed),
+        "can_auto_install": platform.system().lower() == "windows",
+        "install": install_status(),
         "installed_models": installed,
         "recommended_model": recommended_model(),
         "models_catalog": WHISPER_MODELS,
@@ -170,6 +188,95 @@ def voice_status() -> dict[str, Any]:
         "platform": platform.system().lower(),
         "ram_gb": round(_total_ram_gb(), 1),
     }
+
+
+def install_status() -> dict[str, Any]:
+    with _install_lock:
+        return dict(_install_state)
+
+
+def _set_install(**fields: Any) -> None:
+    with _install_lock:
+        _install_state.update(fields)
+
+
+def _download_with_progress(url: str, dest: Path, stage: str, label: str, start_pct: int, end_pct: int) -> None:
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    with httpx.Client(follow_redirects=True, timeout=120.0) as client:
+        with client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                raise VoiceError(f"Не удалось скачать {label} (HTTP {resp.status_code}).")
+            total = int(resp.headers.get("content-length") or 0)
+            done = 0
+            with open(tmp, "wb") as fh:
+                for chunk in resp.iter_bytes(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if total > 0:
+                        pct = start_pct + int((done / total) * (end_pct - start_pct))
+                        mb_done, mb_tot = done / (1024 * 1024), total / (1024 * 1024)
+                        _set_install(stage=stage, progress=min(end_pct, pct), detail=f"{label}: {mb_done:.1f} / {mb_tot:.1f} МБ")
+    os.replace(tmp, dest)
+
+
+def _install_worker(model_name: str) -> None:
+    try:
+        meta = WHISPER_MODELS.get(model_name) or WHISPER_MODELS["small"]
+        root = models_dir()
+        bin_dir = root / "bin"
+
+        # 1. Install whisper-cli binary on Windows if not present
+        if not find_whisper_cli():
+            if platform.system().lower() != "windows":
+                raise VoiceError("Автоматическая загрузка whisper-cli доступна на Windows; на macOS/Linux установите whisper-cpp через brew/пакетный менеджер.")
+            _set_install(stage="downloading_cli", progress=5, detail="Скачиваем движок распознавания речи...")
+            zip_path = root / f"whisper-{WHISPER_TAG}.zip"
+            _download_with_progress(WHISPER_WIN_X64_URL, zip_path, "downloading_cli", "Движок речи", 5, 25)
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_path) as zf:
+                for member in zf.namelist():
+                    base = Path(member).name
+                    if base.lower().endswith((".exe", ".dll")):
+                        with zf.open(member) as src, open(bin_dir / base, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+            zip_path.unlink(missing_ok=True)
+            if not find_whisper_cli():
+                raise VoiceError("Архив скачан, но whisper-cli.exe внутри не найден.")
+
+        # 2. Download selected GGML model if not already present
+        model_path = root / meta["file"]
+        if not model_path.is_file():
+            url = f"{WHISPER_HF_BASE}/{meta['file']}"
+            _set_install(stage="downloading_model", progress=25, detail=f"Скачиваем модель {meta['label']}...")
+            _download_with_progress(url, model_path, "downloading_model", f"Модель {model_name}", 25, 98)
+
+        storage.set_setting("voice_model", model_name)
+        storage.set_setting("voice_engine", "local")
+        _set_install(running=False, stage="done", progress=100, detail=f"Готово! Локальная модель {model_name} установлена.", error="")
+    except Exception as exc:
+        _set_install(running=False, stage="error", detail="", error=str(exc))
+
+
+def start_local_install(model_name: str | None = None) -> dict[str, Any]:
+    """Start background download of whisper.cpp CLI + chosen GGML model into <DATA_DIR>/models/."""
+    chosen = model_name if model_name in WHISPER_MODELS else voice_settings()["model"]
+    with _install_lock:
+        if _install_state["running"]:
+            return dict(_install_state)
+        _install_state.update({
+            "running": True,
+            "stage": "downloading_cli",
+            "model": chosen,
+            "progress": 2,
+            "detail": "Подготовка загрузки...",
+            "error": "",
+        })
+    t = threading.Thread(target=_install_worker, args=(chosen,), daemon=True)
+    t.start()
+    return install_status()
 
 
 def detect_local_command(text: str) -> str | None:

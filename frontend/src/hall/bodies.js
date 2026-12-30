@@ -104,7 +104,7 @@ export function makeBody(shape, colorHex) {
   const shell = new THREE.MeshPhysicalMaterial({ color, roughness: 0.42, clearcoat: 0.55, clearcoatRoughness: 0.3, side: THREE.DoubleSide });
   const soft = new THREE.MeshStandardMaterial({ color: light, roughness: 0.45 });
   const lit = new THREE.MeshStandardMaterial({ color: "#14171a", emissive: light, emissiveIntensity: 1.2 });
-  const kit = HEADS[shape](shell, lit);
+  const kit = (HEADS[shape] || HEADS.orb)(shell, lit);
   const canvas = document.createElement("canvas"); canvas.width = FW; canvas.height = FH;
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   const face = new THREE.Mesh(kit.screen, new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: "#fff", emissiveIntensity: 0.95, roughness: 0.16, transparent: true, alphaTest: 0.02 }));
@@ -125,7 +125,7 @@ export function makeBody(shape, colorHex) {
 const EYES = { orb: [38, 52, 19], cube: [42, 42, 12], stack: [30, 58, 15], wide: [56, 34, 17], gem: [46, 46, 23] };
 // Draws the screen face: eyes carry the mood, the lower line carries the voice.
 export function drawFace(body, f, st, t) {
-  const g = body.canvas.getContext("2d"), css = "#" + body.light.getHexString(), [ew, eh, er] = EYES[body.shape];
+  const g = body.canvas.getContext("2d"), css = "#" + body.light.getHexString(), [ew, eh, er] = EYES[body.shape] || EYES.orb;
   g.clearRect(0, 0, FW, FH); g.fillStyle = "#0f1215"; g.beginPath(); g.roundRect(2, 2, FW - 4, FH - 4, 58); g.fill();
   g.save(); g.clip(); g.fillStyle = g.strokeStyle = css; g.lineCap = "round"; g.lineJoin = "round"; g.shadowColor = css; g.shadowBlur = 12;
   if (st.status === "quota") {

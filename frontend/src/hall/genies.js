@@ -24,11 +24,14 @@ export async function loadCast() {
     if (!resp.ok) return false;
     const manifest = await resp.json();
     if (!manifest?.has_cast) return false;
-    hasCast = true;
     for (const r of manifest.skins || []) LOOKS[r.id] = { model: "ywon", glow: r.glow, recipe: r };
     Object.assign(stills, manifest.stills || {});
 
+    if (MeshoptDecoder && MeshoptDecoder.ready) {
+      await MeshoptDecoder.ready;
+    }
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    loader.setWithCredentials(true);
     atlas = new Image();
     atlas.src = manifest.face;
     await Promise.all([
@@ -45,8 +48,13 @@ export async function loadCast() {
         models[id] = { scene, clips: Object.fromEntries(animations.map((a) => [a.name, a])) };
       }),
     ]);
+    hasCast = true;
     return true;
-  })().catch(() => false);
+  })().catch((err) => {
+    console.warn("3D character pack fallback to geometric figures:", err);
+    hasCast = false;
+    return false;
+  });
   return loadedPromise;
 }
 

@@ -177,6 +177,17 @@
       toast(`Telegram: запрос подключения от ${ev.label || "устройства"} (код ${ev.code}). Подтвердите в Настройки → Телефон и Telegram.`);
       return;
     }
+    if (ev.type === "reminder_due" && ev.reminder) {
+      toast(`⏰ Напоминание: ${ev.reminder.title}`);
+      return;
+    }
+    if (ev.type === "memory_captured") {
+      const parts: string[] = [];
+      if (ev.preferences?.length) parts.push(`запомнил (${ev.preferences.length})`);
+      if (ev.reminders?.length) parts.push(`напоминание: «${ev.reminders[0].title}»`);
+      if (parts.length) toast(`🧠 ${parts.join(", ")}`);
+      return;
+    }
     if (ev.room_id && ev.room_id !== activeRoom.id) return;
 
     if (ev.type === "room_updated" || ev.type === "round_state") {

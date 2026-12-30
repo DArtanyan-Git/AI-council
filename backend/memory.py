@@ -370,3 +370,160 @@ def format_preferences_block() -> str:
     lines = ["=== ПРЕДПОЧТЕНИЯ ПОЛЬЗОВАТЕЛЯ ==="]
     lines.extend(f"- {p['key']}: {p['value']}" for p in prefs[:MAX_PREFERENCES])
     return "\n".join(lines)
+
+
+# ---------- Reminders & automatic capture from chat / assistant ----------
+
+def list_reminders(include_done: bool = False) -> list[dict[str, Any]]:
+    where = "" if include_done else "WHERE status IN ('pending', 'fired')"
+    with storage.get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT id, title, note, remind_at, status, source, created_at, fired_at FROM reminders {where} ORDER BY remind_at ASC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_reminder(title: str, remind_at: str, note: str = "", source: str = "manual") -> dict[str, Any]:
+    import uuid
+    clean_title = " ".join((title or "").split())[:200]
+    if not clean_title:
+        raise ValueError("Укажите текст напоминания.")
+    clean_at = (remind_at or "").strip()
+    if not clean_at:
+        raise ValueError("Укажите дату и время напоминания.")
+    rid = uuid.uuid4().hex[:12]
+    now = storage.utc_now()
+    with storage.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO reminders (id, title, note, remind_at, status, source, created_at) VALUES (?,?,?,?,?,?,?)",
+            (rid, clean_title, (note or "").strip()[:400], clean_at, "pending", source, now),
+        )
+    return {
+        "id": rid,
+        "title": clean_title,
+        "note": (note or "").strip()[:400],
+        "remind_at": clean_at,
+        "status": "pending",
+        "source": source,
+        "created_at": now,
+        "fired_at": None,
+    }
+
+
+def update_reminder_status(reminder_id: str, status: str) -> dict[str, Any] | None:
+    if status not in ("pending", "fired", "done"):
+        raise ValueError("Некорректный статус напоминания.")
+    now = storage.utc_now()
+    with storage.get_conn() as conn:
+        if status == "fired":
+            conn.execute("UPDATE reminders SET status=?, fired_at=? WHERE id=?", (status, now, reminder_id))
+        else:
+            conn.execute("UPDATE reminders SET status=? WHERE id=?", (status, reminder_id))
+        row = conn.execute(
+            "SELECT id, title, note, remind_at, status, source, created_at, fired_at FROM reminders WHERE id=?",
+            (reminder_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_reminder(reminder_id: str) -> bool:
+    with storage.get_conn() as conn:
+        cur = conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+        return cur.rowcount > 0
+
+
+def due_reminders() -> list[dict[str, Any]]:
+    """Return pending reminders whose scheduled time has arrived (UTC ISO comparison)."""
+    now = storage.utc_now()
+    with storage.get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, title, note, remind_at, status, source, created_at, fired_at FROM reminders WHERE status = 'pending' AND remind_at <= ? ORDER BY remind_at ASC",
+            (now,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _parse_relative_time_ru(text: str) -> tuple[str | None, str]:
+    """Parse common Russian/English time expressions into UTC ISO string and return (iso, cleaned_title)."""
+    from datetime import datetime, timedelta, timezone
+
+    now_local = datetime.now().astimezone()
+    low = text.lower()
+    target: datetime | None = None
+
+    m = re.search(
+        r"через\s+(?:(\d+)\s*)?(минут[уы]?|мин|час(?:а|ов)?|дн(?:я|ей)|день|недел[юиь]|неделю)",
+        low,
+    )
+    if m:
+        num = int(m.group(1) or 1)
+        unit = m.group(2)
+        if unit.startswith("мин"):
+            target = now_local + timedelta(minutes=num)
+        elif unit.startswith("час"):
+            target = now_local + timedelta(hours=num)
+        elif unit.startswith("дн") or unit == "день":
+            target = now_local + timedelta(days=num)
+        elif unit.startswith("недел"):
+            target = now_local + timedelta(weeks=num)
+    elif "послезавтра" in low:
+        target = (now_local + timedelta(days=2)).replace(hour=10, minute=0, second=0, microsecond=0)
+    elif "завтра" in low or "tomorrow" in low:
+        target = (now_local + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+    else:
+        m_en = re.search(r"in\s+(\d+)\s*(minute|min|hour|day|week)s?", low)
+        if m_en:
+            num = int(m_en.group(1))
+            u = m_en.group(2)
+            delta = (
+                timedelta(minutes=num) if u.startswith("min")
+                else timedelta(hours=num) if u == "hour"
+                else timedelta(days=num) if u == "day"
+                else timedelta(weeks=num)
+            )
+            target = now_local + delta
+
+    if target is not None:
+        m_hm = re.search(r"(?:в|at)\s*(\d{1,2})[:.](\d{2})", low)
+        if m_hm:
+            hh, mm = min(23, int(m_hm.group(1))), min(59, int(m_hm.group(2)))
+            target = target.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return target.astimezone(timezone.utc).isoformat(), text
+    return None, text
+
+
+def auto_capture_from_message(text: str, source: str = "chat") -> dict[str, Any]:
+    """Automatically capture explicit memory ('запомни...') or reminder ('напомни...' / 'через неделю...') requests."""
+    raw = (text or "").strip()
+    captured: dict[str, Any] = {"preferences": [], "reminders": []}
+    if not raw:
+        return captured
+
+    # 1. Explicit memory request: "запомни, что ..." / "запомни: ..." / "remember that ..."
+    m_mem = re.search(r"(?:^|[.!?]\s*)(?:запомни(?:,?\s*что|\s*:)?|remember(?:\s+that|\s*:)?)\s+(.{4,240})", raw, re.I)
+    if m_mem:
+        fact = m_mem.group(1).strip().rstrip(".!?")
+        if ":" in fact and len(fact.split(":", 1)[0]) <= 32:
+            k, v = fact.split(":", 1)
+        else:
+            k = f"Заметка {len(list_preferences()) + 1}"
+            v = fact
+        try:
+            saved = set_preference(k.strip(), v.strip())
+            captured["preferences"].append(saved)
+        except ValueError:
+            pass
+
+    # 2. Reminder request or casual dated commitment: "напомни ..." or "через неделю к зубному"
+    has_remind_word = bool(re.search(r"\b(?:напомни|напомнить|напоминание|remind\s+me)\b", raw, re.I))
+    when_iso, _ = _parse_relative_time_ru(raw)
+    if when_iso and (has_remind_word or re.search(r"\b(?:к\s+зубному|к\s+врачу|встреч|созвон|позвонить|оплатить|сдать|купить|день\s+рождения)\b", raw, re.I)):
+        title = re.sub(r"^\s*(?:пожалуйста,?\s*)?(?:напомни(?:те)?(?:\s+мне)?|remind\s+me(?:\s+to)?)\s*", "", raw, flags=re.I).strip()
+        title = title[:180] or raw[:180]
+        try:
+            rem = create_reminder(title=title, remind_at=when_iso, note=raw[:300], source=source)
+            captured["reminders"].append(rem)
+        except ValueError:
+            pass
+
+    return captured

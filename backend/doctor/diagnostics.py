@@ -25,14 +25,28 @@ async def run_diagnostics() -> dict[str, Any]:
     bins = agents.discover_binaries()
     found_cli = [b for b in bins.values() if b["cli_available"]]
     for app_id, info in bins.items():
+        avail = bool(info["cli_available"])
+        authed = bool(info.get("cli_authenticated"))
+        if avail and authed:
+            status = "ok"
+            detail = f"Установлен ({Path(info['cli_path']).name}), вход выполнен"
+            fix, fix_label = "", ""
+        elif avail:
+            status = "warn"
+            detail = f"Установлен ({Path(info['cli_path']).name}), требуется вход"
+            fix, fix_label = f"login:{app_id}", "Войти"
+        else:
+            status = "warn"
+            detail = "Не установлен на этом компьютере"
+            fix, fix_label = "", ""
         checks.append({
             "id": f"cli:{app_id}",
             "category": "cli",
             "title": f"{info['name']} CLI",
-            "status": "ok" if info["cli_available"] else "warn",
-            "detail": f"Найден ({Path(info['cli_path']).name})" if info["cli_available"] else "Не установлен на этом компьютере",
-            "fix": f"login:{app_id}" if info["cli_available"] else "",
-            "fix_label": "Войти" if info["cli_available"] else "",
+            "status": status,
+            "detail": detail,
+            "fix": fix,
+            "fix_label": fix_label,
         })
 
     # 2. Connected APIs & local model servers
