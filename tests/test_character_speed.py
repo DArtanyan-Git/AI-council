@@ -194,6 +194,29 @@ def test_the_pause_depends_on_the_words():
     assert json.loads(out) == [600, 850, None, None, None]
 
 
+HANDS = ROOT / "desktop-ywon" / "hands" / ("ywon-hands" if MAC else "ywon-hands.exe")
+
+
+@pytest.mark.skipif(not HANDS.is_file() or not shutil.which("node") or sys.platform not in ("win32", "darwin"), reason="needs the hands and Node.js")
+def test_closing_in_the_middle_of_a_request_is_not_an_error():
+    """The request is still being written when the hands are closed. In the shell that error stopped the exit of the app."""
+    script = f"""
+        const {{HandsClient}} = require({json.dumps(str(ROOT / "desktop-ywon" / "vendor" / "pc-core.cjs"))});
+        (async () => {{
+          for (let i = 0; i < 8; i++) {{
+            const hands = new HandsClient({json.dumps(str(HANDS))});
+            await hands.call('ping');
+            const asked = hands.call('ping', {{filler: 'x'.repeat(3e6)}}).catch(() => {{}});
+            await null;
+            hands.dispose();
+            await asked;
+          }}
+          setTimeout(() => {{ console.log('fine'); process.exit(0) }}, 300);
+        }})();"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.stdout.strip() == "fine", done.stderr[-600:]
+
+
 # ---------- macOS ----------
 
 def test_programs_of_a_mac_are_known_by_their_bundle():

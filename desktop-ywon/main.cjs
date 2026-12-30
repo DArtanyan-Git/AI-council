@@ -21,6 +21,8 @@ fs.mkdirSync(profile,{recursive:true});
 app.setPath('userData',profile);
 if(native.windows)app.setAppUserModelId('AI.Council');
 if(native.mac)app.setName('AI Council'); // the menu in the bar
+// Without this Electron stops everything behind a window with the text of the error, also when the app is closing
+process.on('uncaughtException',e=>console.error('shell:',e?.stack??e));
 protocol.registerSchemesAsPrivileged([{scheme:'ywon',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 const configFile=join(profile,'view.json');
 // The server keeps the settings (backend/assistant_core/character.py). This copy shows the character before it answers.
@@ -33,7 +35,7 @@ const character=JSON.parse(fs.readFileSync(join(assets,'character.json'),'utf8')
 let origin='',overlay,overlayKind='',bubble,controller,quick,cards,marks,shell,voice,hands,drag,hit=false,composing=false,hover=false;
 let wanted=process.env.COUNCIL_CHARACTER!=='',fullscreen=false,greeted=false,asking=false,crashes=[];
 let base='idle',speaking=false,height=140,memo={history:[],draft:''},locale='ru',lastActivity=Date.now(),mic={open:false,speaking:false,wake:false};
-const pending=new Map();
+const pending=new Map(),timers=[];
 const preload=n=>join(vendor,'preload-'+n+'.cjs');
 const area=o=>screen.getDisplayMatching(o).workArea;
 const alive=w=>!!w&&!w.isDestroyed();
@@ -461,9 +463,7 @@ async function start(){
   refresh();
   shell.refresh();
   fs.writeFileSync(join(profile,'active'),String(process.pid));
-  setInterval(cursor,16);
-  setInterval(()=>void watchFullscreen(),1500);
-  setInterval(()=>shell.refresh(),2000);
+  timers.push(setInterval(cursor,16),setInterval(()=>void watchFullscreen(),1500),setInterval(()=>shell.refresh(),2000));
   for(const name of ['display-removed','display-metrics-changed'])screen.on(name,()=>{if(alive(overlay))overlay.setBounds(position());place()});
   powerMonitor.on('lock-screen',()=>voice.setLocked(true));
   powerMonitor.on('unlock-screen',()=>voice.setLocked(false));
@@ -471,6 +471,7 @@ async function start(){
 app.on('activate',()=>{if(mode!=='widget')shell?.open()}); // a click on the icon in the Dock
 app.on('before-quit',()=>{if(shell)shell.quitting=true});
 app.on('will-quit',()=>{
+  timers.forEach(clearInterval);
   globalShortcut.unregisterAll();
   voice?.dispose();hands?.dispose();
   fs.rmSync(join(profile,'active'),{force:true});
@@ -479,8 +480,8 @@ app.on('will-quit',()=>{
 app.whenReady().then(start).catch(e=>{console.error(e.message.split('?')[0]);app.exit(1)});
 // Electron on Windows can expose an already closed stdin. Monitor the owner instead.
 const owner=Number(process.env.COUNCIL_YWON_OWNER);
-if(owner)setInterval(()=>{
+if(owner)timers.push(setInterval(()=>{
   try{process.kill(owner,0)}catch{app.quit();return}
   if(fs.existsSync(join(profile,'stop-'+process.pid)))app.quit();
-},500);
+},500));
 module.exports={voice:()=>voice,shell:()=>shell,settings:()=>settings}; // for the smoke check

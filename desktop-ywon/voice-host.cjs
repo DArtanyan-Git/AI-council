@@ -312,7 +312,7 @@ class VoiceHost{
       buffer+=d;
       for(let i;(i=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,i).trim();buffer=buffer.slice(i+1);if(ptt===this.ptt)this.onKey(line)}
     });
-    p.on('error',()=>{});
+    p.on('error',()=>{});p.stdin.on('error',()=>{});
     p.on('exit',()=>{if(ptt===this.ptt)this.ptt={proc:null,key:null,held:false}});
   }
   onKey(line){

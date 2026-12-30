@@ -176,7 +176,10 @@ const council={name:'council',setup(b){
 }};
 // The same rule for the programs of a Mac: there a click on a row may open or start something
 const CLICKS=[[`const CLICK_ASK = new Set(['chrome',`,`const CLICK_ASK = new Set(['safari', 'arc', 'dock', 'spotlight', 'controlcenter', 'chrome',`]];
-const clicks={name:'clicks',setup(b){b.onLoad({filter:/[\\/]protected\.ts$/},a=>patched(a.path,CLICKS))}};
+// Closed in the middle of a request: the pipe breaks, and an error nobody listens to stops the whole program
+const PIPE=[[`p.stderr.on('data', () => {});`,`p.stderr.on('data', () => {}); p.stdin.on('error', () => {});`]];
+const clicks={name:'clicks',setup(b){b.onLoad({filter:/[\\/]protected\.ts$/},a=>patched(a.path,CLICKS));
+  b.onLoad({filter:/[\\/]core[\\/]src[\\/]hands\.ts$/},a=>patched(a.path,PIPE))}};
 const core=pkg('core').replaceAll('\\','/')+'/src/',guard=pkg('guard').replaceAll('\\','/')+'/src/';
 (async()=>{
 await build({entryPoints:windows.map(n=>join(src,'renderer',n,n+'.ts')),outdir:out,entryNames:'[name]',
