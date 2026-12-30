@@ -221,7 +221,8 @@ def test_the_key_to_talk_works_on_this_system():
 
 
 @pytest.mark.skipif(not MAC, reason="macOS")
-def test_hands_of_the_mac_answer():
+def test_hands_of_the_mac_answer(monkeypatch):
+    monkeypatch.delenv("AI_COUNCIL_NO_HANDS")
     assert overlay.OverlayManager.is_supported() and hands.available()
     helper = overlay.ROOT / "hands" / "ywon-hands"
     asks = [("ping", {}), ("apps.find", {"name": "calculator"}), ("apps.find", {"name": "terminal"}), ("foreground", {}),

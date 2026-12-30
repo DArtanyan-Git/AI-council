@@ -94,7 +94,8 @@ def test_attaching_connects_the_app_and_leaves_a_note_for_its_bridge(user, isola
 
 
 def test_installer_keeps_the_other_servers_and_refuses_a_file_it_does_not_understand(tmp_path):
-    path = tmp_path / "home" / "Roaming" / "Code" / "User" / "mcp.json"
+    path = mcp_installer._all_paths()["vscode"]
+    assert path.is_relative_to(tmp_path), "never the real settings"
     path.parent.mkdir(parents=True)
     path.write_text('{"servers": {"mine": {"command": "x"}}, "inputs": []}')
     assert mcp_installer.install_mcp_for_app("vscode")["ok"]
