@@ -7,7 +7,6 @@ itself, launches the character (see mcp_bridge.py). `companion.json` is what the
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import sys
@@ -17,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import config
+from ..desktop_processes import visible_programs
 
 NONE = "ai_council"
 
@@ -45,13 +45,15 @@ def link_file():
 
 def launcher() -> list[str]:
     """How the bridge starts the character without the main window."""
+    override = os.environ.get("AI_COUNCIL_DATA_DIR", "").strip()
+    options = ["--companion", *(["--data-dir", override] if override else [])]
     if getattr(sys, "frozen", False):
-        return [sys.executable, "--companion"]
+        return [sys.executable, *options]
     python = sys.executable
     if sys.platform == "win32" and python.lower().endswith("python.exe"):
         quiet = python[: -len("python.exe")] + "pythonw.exe"
         python = quiet if os.path.isfile(quiet) else python
-    return [python, str(config.APP_ROOT / "run_app.py"), "--companion"]
+    return [python, str(config.APP_ROOT / "run_app.py"), "--port", str(config.running_port), *options]
 
 
 def save_link(target: str, enabled: bool) -> None:
@@ -64,35 +66,6 @@ def save_link(target: str, enabled: bool) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"agent": target, "command": launcher(), "port": config.running_port}, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
-
-
-def visible_programs() -> set[str]:
-    """Programs with an open window (minimized counts, hidden in the tray does not)."""
-    if sys.platform != "win32":
-        return set()
-    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    pids: set[int] = set()
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def each(hwnd: int, _: int) -> bool:
-        if user32.IsWindowVisible(ctypes.c_void_p(hwnd)) and user32.GetWindowTextLengthW(ctypes.c_void_p(hwnd)):
-            pid = ctypes.c_ulong()
-            user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
-            pids.add(pid.value)
-        return True
-
-    user32.EnumWindows(each, 0)
-    names = set()
-    for pid in pids:
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            continue
-        buffer, size = ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024)
-        if kernel32.QueryFullProcessImageNameW(ctypes.c_void_p(handle), 0, buffer, ctypes.byref(size)):
-            names.add(os.path.basename(buffer.value).lower())
-        kernel32.CloseHandle(ctypes.c_void_p(handle))
-    return names
 
 
 class Presence:

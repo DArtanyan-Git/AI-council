@@ -51,7 +51,7 @@ async def spawn(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT if merge_errors else asyncio.subprocess.PIPE,
-        env=env if env is not None else {**os.environ, "PYTHONIOENCODING": "utf-8"},
+        env=env if env is not None else {**os.environ, "PYTHONIOENCODING": "utf-8", "COUNCIL_TURN": "1"},
         creationflags=CREATE_NO_WINDOW,
         start_new_session=True,  # own process group on macOS and Linux, see launch()
         limit=MAX_LINE,

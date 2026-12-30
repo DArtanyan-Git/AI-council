@@ -1,5 +1,10 @@
-"""Embedded Ywon assistant capabilities: desktop overlay, Russian speech/stress, commitments, PC control, and app self-awareness."""
+"""The character of AI Council: its voice, its hands on the computer and in the app, and its life on the desktop."""
 
-from . import awareness, commitments, computer, overlay, speech_ru
+from . import (
+    awareness, character, commands, commitments, companion, computer, control, dialog, hands, local_brain, overlay, packs, speech_ru, toolbox,
+)
 
-__all__ = ["awareness", "commitments", "computer", "overlay", "speech_ru"]
+__all__ = [
+    "awareness", "character", "commands", "commitments", "companion", "computer", "control", "dialog", "hands", "local_brain", "overlay",
+    "packs", "speech_ru", "toolbox",
+]

@@ -1,4 +1,4 @@
-"""Auto-detect and configure the AI Council MCP bridge in Antigravity, Claude Desktop, and Codex."""
+"""Auto-detect and configure the AI Council MCP bridge in the AI apps of the user."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -42,10 +43,78 @@ def _detect_config_paths() -> dict[str, Path]:
     }
 
 
+def _app_support(name: str) -> Path:
+    """Where Electron apps such as VS Code keep the settings of the user."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / name
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", "")) / name
+    return Path.home() / ".config" / name
+
+
+def _all_paths() -> dict[str, Path]:
+    home = Path.home()
+    return {
+        **_detect_config_paths(),
+        "claude_code": home / ".claude.json",
+        "cursor": home / ".cursor" / "mcp.json",
+        "vscode": _app_support("Code") / "User" / "mcp.json",
+        "windsurf": home / ".codeium" / "windsurf" / "mcp_config.json",
+    }
+
+
+# Two programs of one agent: the window and the command line keep their servers apart
+APPS_OF = {"claude": ("claude", "claude_code")}
+
+
+def _root_key(app_id: str) -> str:
+    return "servers" if app_id == "vscode" else "mcpServers"
+
+
+def present(app_id: str) -> bool:
+    """Is the app on this computer? Its folder of settings appears with its first start."""
+    if app_id == "claude_code":
+        return bool(shutil.which("claude")) or (Path.home() / ".claude.json").is_file()
+    path = _all_paths()[app_id]
+    folder = path.parent.parent if app_id in ("vscode", "antigravity") else path.parent
+    return folder.is_dir()
+
+
+def install_for_agent(agent: str, port: int) -> list[str]:
+    """Connect every present program of the agent. Names of the ones that could not be connected are in the exception."""
+    done, failed = [], []
+    for app_id in APPS_OF.get(agent, (agent,)):
+        if not present(app_id):
+            continue
+        try:
+            result = install_mcp_for_app(app_id, port)
+        except (OSError, ValueError) as exc:
+            result = {"ok": False, "error": str(exc)}
+        (done if result["ok"] else failed).append(app_id if result["ok"] else f"{app_id}: {result['error']}")
+    if failed and not done:
+        raise OSError("; ".join(failed))
+    return done
+
+
+def _claude_code(*args: str) -> None:
+    """Claude Code rewrites its file all the time while it works, so the change goes through its own command."""
+    from .providers import REGISTRY  # imports this module
+
+    exe = REGISTRY["claude"].find()
+    if not exe:
+        raise OSError("Claude Code не найден.")
+    done = subprocess.run(
+        [exe, "mcp", *args, "--scope", "user"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if done.returncode:
+        raise OSError((done.stderr or done.stdout).strip()[:300] or "Claude Code не принял настройку.")
+
+
 def _mcp_entry_json(agent_id: str, port: int = 4317) -> dict[str, Any]:
     return {
         "command": PYTHON_EXE,
-        "args": [BRIDGE_ARG, "--agent", agent_id, "--url", f"http://127.0.0.1:{port}"],
+        "args": [BRIDGE_ARG, "--agent", "claude" if agent_id == "claude_code" else agent_id, "--url", f"http://127.0.0.1:{port}"],
     }
 
 
@@ -59,12 +128,12 @@ def _mcp_entry_toml(agent_id: str, port: int = 4317) -> str:
     )
 
 
-def _is_installed_json(path: Path) -> bool:
+def _is_installed_json(path: Path, root: str = "mcpServers") -> bool:
     if not path.is_file():
         return False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return SERVER_KEY in (data.get("mcpServers") or {})
+        return SERVER_KEY in (data.get(root) or {})
     except Exception:
         return False
 
@@ -80,7 +149,7 @@ def _is_installed_toml(path: Path) -> bool:
 
 
 def get_mcp_setup_status(port: int = 4317) -> dict[str, Any]:
-    paths = _detect_config_paths()
+    paths = _all_paths()
     apps: dict[str, Any] = {}
 
     for app_id, cfg_path in paths.items():
@@ -89,9 +158,9 @@ def get_mcp_setup_status(port: int = 4317) -> dict[str, Any]:
             snippet = _mcp_entry_toml("codex", port).strip()
             fmt = "toml"
         else:
-            installed = _is_installed_json(cfg_path)
+            installed = _is_installed_json(cfg_path, _root_key(app_id))
             snippet = json.dumps(
-                {"mcpServers": {SERVER_KEY: _mcp_entry_json(app_id, port)}},
+                {_root_key(app_id): {SERVER_KEY: _mcp_entry_json(app_id, port)}},
                 indent=2,
                 ensure_ascii=False,
             )
@@ -101,6 +170,7 @@ def get_mcp_setup_status(port: int = 4317) -> dict[str, Any]:
             "id": app_id,
             "config_path": str(cfg_path),
             "config_exists": cfg_path.is_file(),
+            "present": present(app_id),
             "installed": installed,
             "format": fmt,
             "snippet": snippet,
@@ -129,11 +199,19 @@ def _backup_file(path: Path) -> None:
 
 
 def install_mcp_for_app(app_id: str, port: int = 4317) -> dict[str, Any]:
-    paths = _detect_config_paths()
+    paths = _all_paths()
     if app_id not in paths:
         return {"ok": False, "error": f"Неизвестное приложение: {app_id}"}
 
     cfg_path = paths[app_id]
+    if app_id == "claude_code":
+        try:
+            if _is_installed_json(cfg_path):
+                _claude_code("remove", SERVER_KEY)
+            _claude_code("add-json", SERVER_KEY, json.dumps({"type": "stdio", **_mcp_entry_json(app_id, port)}))
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "app_id": app_id, "config_path": str(cfg_path), "message": "MCP-сервер ai-council добавлен в Claude Code. Он заработает в новых сессиях."}
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     _backup_file(cfg_path)
 
@@ -151,10 +229,14 @@ def install_mcp_for_app(app_id: str, port: int = 4317) -> dict[str, Any]:
         if cfg_path.is_file():
             raw = cfg_path.read_text(encoding="utf-8").strip()
             if raw:
-                data = json.loads(raw)
-        if not isinstance(data.get("mcpServers"), dict):
-            data["mcpServers"] = {}
-        data["mcpServers"][SERVER_KEY] = _mcp_entry_json(app_id, port)
+                try:
+                    data = json.loads(raw)
+                except ValueError:  # comments are allowed there, and a rewrite would lose them
+                    return {"ok": False, "error": f"Не понимаю {cfg_path}. Добавьте сервер туда сами, строки есть в «Подключениях»."}
+        root = _root_key(app_id)
+        if not isinstance(data.get(root), dict):
+            data[root] = {}
+        data[root][SERVER_KEY] = _mcp_entry_json(app_id, port)
         cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     return {
@@ -166,7 +248,7 @@ def install_mcp_for_app(app_id: str, port: int = 4317) -> dict[str, Any]:
 
 
 def uninstall_mcp_for_app(app_id: str) -> dict[str, Any]:
-    paths = _detect_config_paths()
+    paths = _all_paths()
     if app_id not in paths:
         return {"ok": False, "error": f"Неизвестное приложение: {app_id}"}
 
@@ -174,7 +256,13 @@ def uninstall_mcp_for_app(app_id: str) -> dict[str, Any]:
     if not cfg_path.is_file():
         return {"ok": True, "message": "Конфиг не найден — отключать нечего."}
 
-    if app_id == "codex":
+    if app_id == "claude_code":
+        try:
+            if _is_installed_json(cfg_path):
+                _claude_code("remove", SERVER_KEY)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": str(exc)}
+    elif app_id == "codex":
         existing = cfg_path.read_text(encoding="utf-8")
         cleaned = re.sub(
             rf"(?ms)^\s*\[mcp_servers\.{re.escape(SERVER_KEY)}\].*?(?=^\s*\[|\Z)",
@@ -184,8 +272,8 @@ def uninstall_mcp_for_app(app_id: str) -> dict[str, Any]:
         cfg_path.write_text(cleaned + "\n", encoding="utf-8")
     else:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        if isinstance(data.get("mcpServers"), dict):
-            data["mcpServers"].pop(SERVER_KEY, None)
+        if isinstance(data.get(_root_key(app_id)), dict):
+            data[_root_key(app_id)].pop(SERVER_KEY, None)
         cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     return {"ok": True, "app_id": app_id, "message": "MCP-сервер ai-council удалён из конфига."}

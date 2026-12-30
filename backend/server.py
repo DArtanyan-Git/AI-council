@@ -13,7 +13,7 @@ import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -77,7 +77,12 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     storage.mark_interrupted_rounds()
     auth.load_persisted_devices(remote.pairing.active_session_hashes())
     reminder_task = asyncio.create_task(_reminder_loop())
+    loop = asyncio.get_running_loop()
+    packs = assistant_core.packs.downloads
+    packs.on_ready = lambda _part: asyncio.run_coroutine_threadsafe(_pack_ready(), loop)
+    await asyncio.to_thread(assistant_core.local_brain.connect)
     yield
+    packs.cancel()
     reminder_task.cancel()
     try:
         await reminder_task
@@ -85,7 +90,10 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         pass
     await telegram_bot.stop()
     await tunnel_manager.stop()
-    assistant_core.overlay.overlay_manager.stop()
+    await assistant_core.dialog.stop()
+    await asyncio.to_thread(assistant_core.overlay.overlay_manager.stop)
+    await asyncio.to_thread(assistant_core.hands.helper.stop)
+    await asyncio.to_thread(assistant_core.local_brain.engine.stop)
     remote.wake_lock.release()
     await orchestrator.hub.close_all()
 
@@ -100,6 +108,7 @@ app.add_middleware(DynamicTrustedHostMiddleware, auth=auth)
 class ConnectionManager:
     def __init__(self) -> None:
         self.active: set[WebSocket] = set()
+        self.windows: set[WebSocket] = set()  # pages of the app on this computer, without the hidden page of the character
         self.listeners: list[Any] = []
 
     async def connect(self, ws: WebSocket) -> None:
@@ -108,6 +117,7 @@ class ConnectionManager:
 
     def disconnect(self, ws: WebSocket) -> None:
         self.active.discard(ws)
+        self.windows.discard(ws)
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         for listener in list(self.listeners):
@@ -125,7 +135,7 @@ class ConnectionManager:
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self.active.discard(ws)
+            self.disconnect(ws)
 
 
 ws_manager = ConnectionManager()
@@ -386,7 +396,7 @@ async def auth_bootstrap(request: Request, code: str = Query(""), next: str = Qu
     session = auth.redeem_code(code)
     if session is None:
         return HTMLResponse(LOGIN_PAGE, status_code=403)
-    target = next if next in ("/?widget=1", "/?open=council", "/?open=assistant", "/?open=settings") else "/"
+    target = next if re.fullmatch(r"/\?(widget=1|open=[a-z]+(:[a-z]+)?(&room=[0-9a-f]{1,32})?)", next) else "/"
     response = RedirectResponse(target, status_code=303, headers={"Referrer-Policy": "no-referrer"})
     response.set_cookie(
         cookie_name(request.headers["host"]),
@@ -1675,7 +1685,8 @@ class AssistantPermsReq(BaseModel):
     input_control: bool | None = None
     app_control: bool | None = None
     overlay_autostart: bool | None = None
-    target_mode: Literal["ai_council", "antigravity", "codex", "claude"] | None = None
+    shell: bool | None = None
+    target_mode: Literal["ai_council", "claude", "codex", "antigravity", "cursor", "vscode", "windsurf"] | None = None
 
 
 @app.get("/api/assistant/permissions")
@@ -1707,30 +1718,210 @@ async def api_overlay_status() -> dict[str, Any]:
     return assistant_core.overlay.overlay_manager.status()
 
 
+def _own_link(request: Request, then: str) -> tuple[str, int]:
+    """A one-time link into this server for a window opened by the server itself, and the port."""
+    host = request.headers.get("host", f"127.0.0.1:{config.running_port}")
+    port = int(urlsplit(f"//{host}").port or config.running_port)
+    return f"http://{host}/auth/bootstrap?code={auth.issue_code()}&next={quote(then, safe='/?=')}", port
+
+
 @app.post("/api/assistant/overlay/start", dependencies=[Depends(_only_local_pc)])
 async def api_overlay_start(request: Request) -> dict[str, Any]:
-    host = request.headers.get("host", f"127.0.0.1:{config.DEFAULT_PORT}")
-    port = int(urlsplit(f"//{host}").port or config.DEFAULT_PORT)
-    code = auth.issue_code()
-    widget_url = f"http://{host}/auth/bootstrap?code={code}&next=/?widget=1"
-    return assistant_core.overlay.overlay_manager.start(widget_url, port=port)
+    shell = assistant_core.overlay.overlay_manager
+    if shell.is_running():
+        return await _show_character(True)
+    return shell.start(*_own_link(request, "/?widget=1"))
 
 
 @app.post("/api/assistant/overlay/stop", dependencies=[Depends(_only_local_pc)])
 async def api_overlay_stop() -> dict[str, Any]:
+    shell = assistant_core.overlay.overlay_manager
+    if shell.is_running() and shell.mode != "widget":
+        return await _show_character(False)  # the same process is the window and the tray
     # Keep the event loop available for Electron's WebSocket close handshake.
-    return await asyncio.to_thread(assistant_core.overlay.overlay_manager.stop)
+    return await asyncio.to_thread(shell.stop)
+
+
+async def _show_character(on: bool) -> dict[str, Any]:
+    shell = assistant_core.overlay.overlay_manager
+    shell.visible = on
+    await ws_manager.broadcast({"type": "desktop_command", "command": "character", "on": on})
+    return {"ok": True, **shell.status()}
+
+
+async def open_window(section: str = "council", room_id: str = "") -> dict[str, Any]:
+    """Show a page of the app: in the window of the shell, in an open page of the browser, or in a new one."""
+    shell = assistant_core.overlay.overlay_manager
+    in_shell = shell.is_running() and shell.mode != "widget"
+    await ws_manager.broadcast({"type": "desktop_command", "command": "open", "section": section, "room_id": room_id})
+    if not in_shell and not ws_manager.windows:
+        then = f"/?open={section}" + (f"&room={room_id}" if room_id else "")
+        link = f"http://127.0.0.1:{config.running_port}/auth/bootstrap?code={auth.issue_code()}&next={quote(then, safe='/?=')}"
+        await asyncio.to_thread(webbrowser.open, link)
+    return {"ok": True, "shell": in_shell}
 
 
 @app.post("/api/assistant/overlay/open-main", dependencies=[Depends(_only_local_pc)])
-async def api_overlay_open_main(request: Request, section: str = "assistant") -> dict[str, Any]:
-    """Mint a fresh one-time bootstrap code on demand and open the main AI Council window."""
-    host = request.headers.get("host", f"127.0.0.1:{config.DEFAULT_PORT}")
-    code = auth.issue_code()
-    fresh_url = f"http://{host}/auth/bootstrap?code={code}"
-    if section in ("assistant", "council", "settings"):
-        fresh_url += f"&next=/?open={section}"
-    webbrowser.open(fresh_url)
+async def api_overlay_open_main(section: str = "assistant") -> dict[str, Any]:
+    if section.split(":")[0] not in ("assistant", "council", "work", "members", "settings"):
+        section = "council"
+    return await open_window(section)
+
+
+# ---------- Desktop shell: the window, the tray and the character (see desktop-ywon) ----------
+
+class DesktopSettingsReq(BaseModel):
+    close_to_tray: bool | None = None
+
+
+class PresenceReq(BaseModel):
+    agent: Literal["claude", "codex", "antigravity", "cursor", "vscode", "windsurf"]
+    pid: int
+    visible: bool = True
+    gone: bool = False
+
+
+class AgentCallReq(BaseModel):
+    agent: Literal["claude", "codex", "antigravity", "cursor", "vscode", "windsurf"]
+    name: str
+    arguments: dict[str, Any] = {}
+
+
+class PacksReq(BaseModel):
+    ids: list[str] = []
+
+
+def _only_helper(authorization: str | None = Header(default=None)) -> None:
+    """The launcher and the bridges: they hold the token of this start."""
+    if not auth.check_bearer(authorization):
+        raise HTTPException(status_code=403, detail="Нужен токен запуска")
+
+
+@app.post("/api/desktop/open", dependencies=[Depends(_only_helper)])
+async def api_desktop_open() -> dict[str, Any]:
+    """The shortcut was used again. The launcher opens a browser window by itself where there is no shell."""
+    shell = assistant_core.overlay.overlay_manager
+    if not shell.is_running() or shell.mode == "widget":
+        return {"shell": False}
+    return await open_window("")
+
+
+@app.get("/api/desktop/state", dependencies=[Depends(_only_local_pc)])
+async def api_desktop_state() -> dict[str, Any]:
+    state = await asyncio.to_thread(assistant_core.companion.state)
+    return {
+        **state, **assistant_core.control.desktop_settings(), "character": assistant_core.overlay.overlay_manager.visible,
+        "remote_active": bool(tunnel_manager.status().get("running") or telegram_bot._running),
+    }
+
+
+@app.get("/api/desktop/settings")
+async def api_get_desktop_settings() -> dict[str, Any]:
+    return assistant_core.control.desktop_settings()
+
+
+@app.put("/api/desktop/settings", dependencies=[Depends(_only_local_pc)])
+async def api_set_desktop_settings(req: DesktopSettingsReq) -> dict[str, Any]:
+    return await assistant_core.control.set_desktop(**req.model_dump(exclude_none=True))
+
+
+@app.post("/api/desktop/presence", dependencies=[Depends(_only_helper)])
+async def api_desktop_presence(req: PresenceReq) -> dict[str, Any]:
+    assistant_core.companion.presence.ping(req.agent, req.pid, req.visible, req.gone)
+    return {"ok": True}
+
+
+@app.post("/api/desktop/agent-call", dependencies=[Depends(_only_helper)])
+async def api_desktop_agent_call(req: AgentCallReq) -> dict[str, Any]:
+    """The eyes, ears and hands of the character for the app it is attached to."""
+    if assistant_core.computer.get_permissions()["target_mode"] != req.agent:
+        raise HTTPException(status_code=403, detail="Персонаж не привязан к этой программе. Привязать: AI Council → Настройки → Персонаж.")
+    text, ok = await assistant_core.toolbox.agent_call(storage.ensure_assistant_room()["id"], req.agent, req.name, req.arguments)
+    return {"text": text, "ok": ok}
+
+
+@app.get("/api/assistant/character")
+async def api_get_character() -> dict[str, Any]:
+    core = assistant_core
+    return {
+        "settings": core.character.get_settings(),
+        "voices": [{"id": k, "lang": lang, "label": label, "pack": pack, "ready": bool(core.packs.find(pack))} for k, (lang, label, pack) in core.character.VOICES.items()],
+        "targets": [{"id": k, "name": t.name, "cli": t.cli} for k, t in core.companion.TARGETS.items()],
+        "hands": core.hands.available(), "brain_ready": core.local_brain.ready(),
+    }
+
+
+@app.put("/api/assistant/character", dependencies=[Depends(_only_local_pc)])
+async def api_set_character(changes: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return {"settings": await assistant_core.control.set_character(changes)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class AttachReq(BaseModel):
+    target: str
+
+
+@app.post("/api/assistant/attach", dependencies=[Depends(_only_local_pc)])
+async def api_attach(req: AttachReq) -> dict[str, Any]:
+    """Attach the character to an AI app: remember it and connect the app through MCP, so that it brings the character along."""
+    try:
+        message = await assistant_core.control.attach(req.target)
+    except assistant_core.control.ControlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"message": message, "permissions": assistant_core.computer.get_permissions(), "mcp_setup": mcp_installer.get_mcp_setup_status(config.running_port)}
+
+
+async def _pack_ready() -> None:
+    await asyncio.to_thread(assistant_core.local_brain.connect)
+    await ws_manager.broadcast({"type": "desktop_command", "command": "rescan"})
+
+
+@app.get("/api/assistant/packs")
+async def api_packs() -> dict[str, Any]:
+    return await asyncio.to_thread(assistant_core.packs.downloads.status)
+
+
+@app.post("/api/assistant/packs/start", dependencies=[Depends(_only_local_pc)])
+async def api_packs_start(req: PacksReq) -> dict[str, Any]:
+    try:
+        assistant_core.packs.downloads.start(req.ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await api_packs()
+
+
+@app.post("/api/assistant/packs/cancel", dependencies=[Depends(_only_local_pc)])
+async def api_packs_cancel(req: PacksReq) -> dict[str, Any]:
+    for part in req.ids or [""]:
+        assistant_core.packs.downloads.cancel(part)
+    return await api_packs()
+
+
+@app.delete("/api/assistant/packs/{part_id}", dependencies=[Depends(_only_local_pc)])
+async def api_packs_remove(part_id: str) -> dict[str, Any]:
+    core = assistant_core
+    if part_id == core.local_brain.PACK:
+        await asyncio.to_thread(core.local_brain.engine.stop)  # the file is open
+    try:
+        await asyncio.to_thread(core.packs.downloads.remove, part_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="Пакет сейчас используется. Выключите голос персонажа и повторите.") from exc
+    await ws_manager.broadcast({"type": "desktop_command", "command": "rescan"})
+    return await api_packs()
+
+
+@app.post("/api/assistant/brain/warm", dependencies=[Depends(_only_local_pc)])
+async def api_brain_warm() -> dict[str, Any]:
+    """The first reading of the rules takes a slow processor a minute, so it is done before the first question."""
+    core = assistant_core
+    if not core.local_brain.ready():
+        return {"ok": False}
+    box = core.toolbox.AssistantToolBox(storage.ensure_assistant_room()["id"], core.dialog.ask_user, short=True)
+    orchestrator._in_background(core.local_brain.warm(box))
     return {"ok": True}
 
 
@@ -1763,145 +1954,17 @@ async def api_assistant_chat(
         raise HTTPException(status_code=400, detail="Пустое сообщение")
     if local_cmd := voice.detect_local_command(text):
         if local_cmd == "stop_speaking" and _is_local_pc_session(request, authorization):
-            await ws_manager.broadcast({"type": "assistant_stop_speaking"})
+            await assistant_core.dialog.stop()
         return {"reply": "", "command": local_cmd, "zero_tokens": True}
 
     try:
-        return await _assistant_turn(req, text, _is_local_pc_session(request, authorization))
+        return await assistant_core.dialog.turn(req.room_id, req.seat_id, text, _is_local_pc_session(request, authorization))
+    except assistant_core.dialog.DialogError as exc:
+        await ws_manager.broadcast({"type": "assistant_turn_failed"})
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     except Exception:
         await ws_manager.broadcast({"type": "assistant_turn_failed"})
         raise
-
-
-async def _assistant_turn(req: AssistantChatReq, text: str, is_local_pc: bool) -> dict[str, Any]:
-    asst_room = storage.ensure_assistant_room()
-    rid = asst_room["id"]
-    user_saved = storage.add_message(rid, "user", "Вы", text, via="assistant", round_num=0)
-    await ws_manager.broadcast({"type": "assistant_message_created", "message": user_saved})
-
-    captured = memory.auto_capture_from_message(text, source="assistant")
-    if captured["preferences"] or captured["reminders"]:
-        await ws_manager.broadcast({"type": "memory_captured", **captured})
-
-    # Local-only 0-token embedded PC control (strictly blocked for remote paired phones / tunnels!)
-    if is_local_pc:
-        direct = assistant_core.computer.try_direct_pc_action(text)
-        if direct is not None:
-            reply_text = direct.get("message") or direct.get("error") or "Готово."
-            meta: dict[str, Any] = {}
-            if direct.get("url"):
-                meta["images"] = [{"name": "screenshot.png", "path": direct.get("path", ""), "url": direct["url"]}]
-            saved = storage.add_message(rid, "assistant", "Ювон", reply_text, via="assistant", round_num=0, meta=meta)
-            await ws_manager.broadcast({"type": "assistant_message_created", "message": saved})
-            return {
-                "reply": reply_text,
-                "speech": assistant_core.speech_ru.prepare_speech_ru(reply_text),
-                "seat_id": "assistant",
-                "seat_name": "Ювон",
-                "provider_id": "local_pc",
-                "model": "0-token",
-                "command": None,
-                "captured": captured,
-                "pc_action": direct,
-                "message": saved,
-                "zero_tokens": True,
-            }
-
-    # Resolve seat with REAL target_mode routing (antigravity / codex / claude / ai_council)
-    source_room = storage.get_room(req.room_id) if req.room_id else asst_room
-    source_room = source_room or asst_room
-    perms = assistant_core.computer.get_permissions()
-    target_mode = perms.get("target_mode", "ai_council")
-    pool = [s for s in (source_room["seats"] + asst_room["seats"]) if s["transport"] != "mcp"]
-
-    seat: dict[str, Any] | None = None
-    if target_mode in ("antigravity", "codex", "claude"):
-        desired_provider = f"cli_{target_mode}"
-        seat = next((s for s in pool if s["provider_id"] == desired_provider and seats.is_available(s)), None)
-        if not seat:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Выбран исполнитель «{target_mode}», но его CLI сейчас не установлен или не выполнен вход. Проверьте «Настройки → Подключения» или переключите исполнителя на AI Council.",
-            )
-    else:
-        seat = next((s for s in source_room["seats"] if s["id"] == req.seat_id and seats.is_available(s)), None) or next(
-            (s for s in pool if seats.is_available(s)),
-            None,
-        )
-    if not seat:
-        raise HTTPException(status_code=409, detail=agents.NOBODY_TO_ASK)
-
-    prompt, sys_parts = assistant_core.awareness.build_assistant_prompt(
-        rid,
-        seat["name"],
-        text,
-        exclude_msg_id=int(user_saved["id"]),
-        active_room=source_room if source_room["id"] != rid else None,
-    )
-    turn_req = agents.TurnRequest(
-        prompt=prompt,
-        project_dir=source_room.get("project_dir", ""),
-        model=seat["model"],
-        effort=seat["effort"],
-        web=source_room["web_search_enabled"],
-        system=sys_parts,
-    )
-    res = await orchestrator._run_turn(rid, seat, turn_req, title=f"Помощник {seat['name']}")
-    orchestrator._record_usage(rid, seat, [res])
-    if res.is_error:
-        raise HTTPException(status_code=400, detail=res.content)
-
-    clean_reply, actions = assistant_core.awareness.extract_and_strip_actions(res.content)
-    executed_actions: list[dict[str, Any]] = []
-    for act in actions:
-        kind = act.get("action")
-        if kind == "open_url" and act.get("url"):
-            if not is_local_pc:
-                executed_actions.append({"action": kind, "ok": False, "error": "Открытие сайтов на ПК доступно только с локального компьютера."})
-            else:
-                executed_actions.append({"action": kind, **assistant_core.computer.open_url(str(act["url"]))})
-        elif kind == "open_settings" and act.get("tab"):
-            executed_actions.append({"action": kind, "ok": True, "tab": str(act["tab"])})
-        elif kind == "create_council" and perms.get("app_control"):
-            new_room = storage.create_room(title=str(act.get("title") or "Новый совет"), room_kind="council")
-            q = str(act.get("question") or "").strip()
-            round_ok = True
-            round_err = ""
-            if q:
-                storage.add_message(new_room["id"], "user", "Вы", q, via="assistant", round_num=1)
-                r_res = orchestrator.start_next_round(new_room["id"], user_text=q, advance_round_counter=True)
-                if not r_res.get("started"):
-                    round_ok = False
-                    round_err = r_res.get("error") or ("Комната занята" if r_res.get("busy") else "Не удалось запустить раунд совета")
-            await ws_manager.broadcast({"type": "rooms_updated"})
-            executed_actions.append({"action": kind, "ok": round_ok, "room_id": new_room["id"], **({"error": round_err} if round_err else {})})
-        elif kind == "send_to_council" and perms.get("app_control") and act.get("room_id") and act.get("question"):
-            trid = str(act["room_id"])
-            if storage.get_room(trid):
-                q = str(act["question"]).strip()
-                storage.add_message(trid, "user", "Вы", q, via="assistant", round_num=1)
-                r_res = orchestrator.start_next_round(trid, user_text=q, advance_round_counter=True)
-                ok_started = bool(r_res.get("started"))
-                err_msg = "" if ok_started else (r_res.get("error") or ("Комната сейчас занята" if r_res.get("busy") else "Не удалось запустить обсуждение"))
-                executed_actions.append({"action": kind, "ok": ok_started, "room_id": trid, **({"error": err_msg} if err_msg else {})})
-            else:
-                executed_actions.append({"action": kind, "ok": False, "error": f"Комната {trid} не найдена"})
-
-    saved = storage.add_message(rid, seat["id"], seat["name"], clean_reply, via="assistant", round_num=0)
-    await ws_manager.broadcast({"type": "assistant_message_created", "message": saved})
-    await ws_manager.broadcast({"type": "rooms_updated"})
-    return {
-        "reply": clean_reply,
-        "speech": assistant_core.speech_ru.prepare_speech_ru(clean_reply),
-        "seat_id": seat["id"],
-        "seat_name": seat["name"],
-        "provider_id": seat["provider_id"],
-        "model": seat["model"],
-        "command": None,
-        "captured": captured,
-        "actions": executed_actions,
-        "message": saved,
-    }
 
 
 # ---------- Doctor diagnostics, built-in docs, and UI preferences (SPEC §11) ----------
@@ -1978,6 +2041,7 @@ async def api_set_ui_prefs(req: UiPrefsReq) -> dict[str, Any]:
         if v is not None:
             cur[k] = v
     storage.set_setting("ui_prefs", json.dumps(cur, ensure_ascii=False))
+    await ws_manager.broadcast({"type": "ui_prefs", "prefs": cur})
     return cur
 
 
@@ -1993,7 +2057,7 @@ async def api_agents_status() -> dict[str, Any]:
         "connections": apis,
         "web_search": {**web_tools.settings(), "engines": web_tools.ENGINES, "need_key": web_tools.WITH_KEY},
         "mcp_presence": orchestrator.get_mcp_presence(),
-        "mcp_setup": mcp_installer.get_mcp_setup_status(DEFAULT_PORT),
+        "mcp_setup": mcp_installer.get_mcp_setup_status(config.running_port),
     }
 
 
@@ -2062,7 +2126,7 @@ async def api_agent_login(agent_id: str) -> dict[str, Any]:
 
 @app.post("/api/mcp/install/{app_id}")
 async def api_mcp_install(app_id: str) -> dict[str, Any]:
-    res = mcp_installer.install_mcp_for_app(app_id, DEFAULT_PORT)
+    res = mcp_installer.install_mcp_for_app(app_id, config.running_port)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Ошибка установки"))
     return res
@@ -2562,7 +2626,9 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             )
         )
         while True:
-            await ws.receive_text()
+            # A page of the app names itself: the hidden page of the character and a phone cannot show a section on this screen
+            if await ws.receive_text() == "window" and not auth.is_remote_host(ws.headers.get("host")):
+                ws_manager.windows.add(ws)
     except WebSocketDisconnect:
         ws_manager.disconnect(ws)
     except Exception:

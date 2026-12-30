@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
+import httpx2
 
 from .. import config
 
@@ -212,7 +212,7 @@ class Downloads:
                 self._fetch(part)
             except Cancelled:
                 pass
-            except (OSError, ValueError, httpx.HTTPError, tarfile.TarError, zipfile.BadZipFile) as exc:
+            except (OSError, ValueError, httpx2.HTTPError, tarfile.TarError, zipfile.BadZipFile) as exc:
                 error = str(exc) or type(exc).__name__
             with self._lock:
                 self._now = None
@@ -279,7 +279,7 @@ class Downloads:
             if have >= size:
                 break
             try:
-                with httpx.stream("GET", url, headers={"Range": f"bytes={have}-"}, follow_redirects=True, timeout=30) as resp:
+                with httpx2.stream("GET", url, headers={"Range": f"bytes={have}-"}, follow_redirects=True, timeout=30) as resp:
                     if resp.status_code == 200:
                         have = 0
                     elif resp.status_code != 206:
@@ -294,7 +294,7 @@ class Downloads:
                             fh.write(block)
                             have += len(block)
                             self._set(done=base + have)
-            except (httpx.HTTPError, OSError) as exc:
+            except (httpx2.HTTPError, OSError) as exc:
                 problem = exc
                 for _ in range(20 * (attempt + 1)):
                     if stopped():

@@ -19,6 +19,9 @@ from pathlib import Path
 APP_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_ROOT))
 
+if "--data-dir" in sys.argv[:-1]:  # the bridge of an AI app starts the character without the environment of the first start
+    os.environ["AI_COUNCIL_DATA_DIR"] = sys.argv[sys.argv.index("--data-dir") + 1]
+
 from backend import config  # noqa: E402
 
 LOG_FILE = config.logs_dir() / "launcher.log"
@@ -137,6 +140,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--server-only", action="store_true", help="Run only the backend HTTP/WS server without opening a window.")
     parser.add_argument("--companion", action="store_true", help="Only the character for the AI app it is attached to, without the main window.")
+    parser.add_argument("--data-dir", default="", help="Folder of the data (the same as AI_COUNCIL_DATA_DIR).")
     parser.add_argument("--browser", action="store_true", help="Open the main window in Chrome or Edge instead of the desktop shell.")
     args = parser.parse_args()
 
@@ -212,7 +216,7 @@ def main() -> None:
         if shell.is_supported() and not args.browser:
             started = time.monotonic()
             shell.start(_window_url(args.port) + "&next=/?widget=1", port=args.port,
-                        main=not args.companion, character=overlay.should_autostart_overlay())
+                        mode="companion" if args.companion else "app", character=overlay.should_autostart_overlay())
             while shell.is_running():
                 time.sleep(0.3)
             # The shell left at once: this computer cannot run it, so the window opens in the browser as before

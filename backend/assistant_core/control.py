@@ -7,13 +7,15 @@ never set from a conversation: the character opens the right page instead.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from fastapi import HTTPException
 
-from .. import connections, memory, storage, web_tools
+from .. import config, connections, mcp_installer, memory, storage, web_tools
+from ..character_tools import SECTIONS
 from ..voice.engine import voice_settings
 from . import character, companion, computer, hands
 
@@ -22,15 +24,6 @@ Confirm = hands.Confirm
 
 class ControlError(RuntimeError):
     """Shown to the user or to the model."""
-
-
-SECTIONS = {
-    "council": "Консилиум", "work": "Работа", "assistant": "Помощник", "members": "Настроить совет",
-    "settings:character": "Настройки → Персонаж", "settings:connections": "Настройки → Подключения",
-    "settings:memory": "Настройки → Память и напоминания", "settings:voice": "Настройки → Голос и диктовка",
-    "settings:remote": "Настройки → Телефон и Telegram", "settings:security": "Настройки → Безопасность",
-    "settings:doctor": "Настройки → Доктор", "settings:help": "Настройки → Помощь",
-}
 
 
 def _server() -> Any:
@@ -322,7 +315,14 @@ async def attach(target: str) -> str:
     await _call(server.api_set_assistant_perms(server.AssistantPermsReq(target_mode=target)))
     if target == companion.NONE:
         return "Отвязала персонажа: теперь он живёт вместе с AI Council."
-    return f"Персонаж привязан к {companion.TARGETS[target].name}. Перезапустите {companion.TARGETS[target].name}, чтобы связь заработала."
+    name = companion.TARGETS[target].name
+    try:
+        done = await asyncio.to_thread(mcp_installer.install_for_agent, target, config.running_port)
+    except OSError as exc:
+        return f"Персонаж привязан к {name}, но связь через MCP не настроилась: {exc}"
+    if not done:
+        return f"Персонаж привязан к {name}. Саму программу на компьютере не нашла: когда установите её, привяжите ещё раз."
+    return f"Персонаж привязан к {name} и будет появляться вместе с ним. Перезапустите {name}, чтобы связь заработала."
 
 
 async def _set_search(value: Any, _room: Any) -> None:

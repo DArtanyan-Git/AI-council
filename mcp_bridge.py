@@ -1,10 +1,20 @@
-"""Standalone stdio MCP Server bridge connecting Antigravity, Claude Desktop, and Codex Desktop to AI Council."""
+"""Standalone stdio MCP server connecting the AI apps of the user (Claude, Codex, Antigravity, Cursor, VS Code, Windsurf) to AI Council.
+
+The app starts it by itself, so it also knows when the app is open: it brings the screen character attached to this app
+and tells AI Council that the app is still there.
+"""
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import inspect
 import json
+import os
+import subprocess
+import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,8 +25,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from backend import config
+from backend import config, desktop_processes
 
+AGENTS = ("antigravity", "claude", "codex", "cursor", "vscode", "windsurf")
 AGENT_ID = "antigravity"
 BASE_URL = "http://127.0.0.1:4317"
 
@@ -256,10 +267,82 @@ def serve_turn(turn_file: str) -> None:
     server.run()
 
 
+# ---------- The character attached to this app ----------
+
+def _link() -> dict[str, Any] | None:
+    """Written by AI Council when the user attaches the character to an app."""
+    try:
+        link = json.loads((config.data_dir() / "companion.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return link if isinstance(link, dict) and link.get("agent") == AGENT_ID and isinstance(link.get("command"), list) else None
+
+
+def _server_runs() -> bool:
+    try:
+        with urllib.request.urlopen(BASE_URL.rstrip("/") + "/api/health", timeout=2) as resp:
+            return json.loads(resp.read().decode("utf-8")).get("app") == config.APP_NAME
+    except (OSError, ValueError):
+        return False
+
+
+def _ping(visible: bool, gone: bool = False) -> None:
+    _api("POST", "/api/desktop/presence", {"agent": AGENT_ID, "pid": os.getpid(), "visible": visible, "gone": gone}, timeout=3)
+
+
+def _launch(command: list[str]) -> None:
+    """Outside of this app: its children end with it, and in a Store app they see their own copy of the user's folders."""
+    line = subprocess.list2cmdline(command)
+    if sys.platform == "win32":
+        script = "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:COUNCIL_COMMAND} | Out-Null"
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], env={**os.environ, "COUNCIL_COMMAND": line},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    else:
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def keep_character() -> None:
+    """The character appears once each time the app is opened. If the user has closed it, it does not come back by itself."""
+    was_visible = False
+    while True:
+        try:
+            visible = desktop_processes.host_visible()
+            link = _link()
+            if _server_runs():
+                _ping(visible)
+            elif link and visible and not was_visible:
+                _launch([str(part) for part in link["command"]])  # a second copy leaves at once: the port is taken
+            was_visible = visible
+        except Exception:  # the tools of the app must not suffer
+            pass
+        time.sleep(8)
+
+
+def offer_character() -> None:
+    """Eyes, ears, hands and voice of the character as tools of the app it is attached to."""
+    from backend import character_tools as tools
+
+    def call(name: str, args: dict[str, Any]) -> str:
+        # A card or a question to the user may wait
+        res = _api("POST", "/api/desktop/agent-call", {"agent": AGENT_ID, "name": name, "arguments": args}, timeout=20 * 60)
+        if res.get("error") or not res.get("ok"):
+            raise ToolError(str(res.get("error") or res.get("text")))
+        return str(res["text"])
+
+    taken = {"council_read_message"}
+    # The switches of the user are checked at the call: they may change while the app is open
+    for tool in (*tools.AGENT_TOOLS, *tools.PC_TOOLS, tools.SHELL, *tools.COUNCIL_TOOLS):
+        if tool["name"] not in taken:
+            mcp.add_tool(_as_function(tool, call), name=tool["name"], description=tool["description"])
+
+
 def main() -> None:
     global AGENT_ID, BASE_URL
     parser = argparse.ArgumentParser(description="AI Council MCP Bridge")
-    parser.add_argument("--agent", default="antigravity", choices=["antigravity", "claude", "codex"])
+    parser.add_argument("--agent", default="antigravity", choices=AGENTS)
     parser.add_argument("--url", default="http://127.0.0.1:4317")
     parser.add_argument("--turn", default="", help="file of a running turn: serve the connections of the user instead")
     args = parser.parse_args()
@@ -268,6 +351,11 @@ def main() -> None:
         return
     AGENT_ID = args.agent
     BASE_URL = args.url
+    if not os.environ.get("COUNCIL_TURN"):  # not a CLI that AI Council itself has started
+        if _link():
+            offer_character()
+        threading.Thread(target=keep_character, daemon=True).start()
+        atexit.register(_ping, False, True)
     mcp.run()
 
 

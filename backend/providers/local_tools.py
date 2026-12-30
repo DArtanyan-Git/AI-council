@@ -41,7 +41,7 @@ class ToolSpec:
         return asdict(self)
 
 
-def _spec(name: str, description: str, required: tuple[str, ...] = (), /, **props: tuple[str, str]) -> ToolSpec:
+def _spec(name: str, description: str, required: tuple[str, ...] = (), **props: tuple[str, str]) -> ToolSpec:
     return ToolSpec(name, description, {
         "type": "object",
         "properties": {k: {"type": kind, "description": text} for k, (kind, text) in props.items()},
@@ -171,6 +171,10 @@ class ToolBox:
             return await asyncio.to_thread(work, **args), self.describe(name, args)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             return f"Не получилось: {exc}", self.describe(name, args, False)
+
+    def take_images(self) -> list[str]:
+        """Pictures the last calls have made for the model to look at."""
+        return []
 
     async def _call(self, name: str, args: dict[str, Any]) -> str | None:
         """Tools added by a subclass. None: not one of them."""

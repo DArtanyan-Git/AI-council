@@ -12,59 +12,16 @@ import subprocess
 import sys
 from typing import Any
 
+from .. import character_tools
 from ..providers.base import ToolUse
-from ..providers.local_tools import ToolBox, ToolSpec, _spec
+from ..providers.local_tools import ToolBox, ToolSpec
 from . import commands, computer, control, hands
 
-S, I, B, O = "string", "integer", "boolean", "object"  # noqa: E741
-WINDOW = (S, "Номер окна из pc_windows(list).")
-
-PC_TOOLS = [
-    _spec("pc_windows", "Окна на компьютере. list покажет открытые окна с номерами, остальные действия делаются с окном по номеру.", ("action",),
-          action=(S, "list, focus, minimize, maximize, restore, close (спросит пользователя)."), window=WINDOW),
-    _spec("pc_launch", "Запустить установленную программу по названию.", ("app",), app=(S, "Название, как в меню «Пуск».")),
-    _spec("pc_open", "Открыть сайт, файл или папку.", ("target",), target=(S, "Ссылка http(s) или полный путь.")),
-    _spec("pc_volume", "Громкость.", ("action",), action=(S, "get, set, up, down, mute, unmute."), level=(I, "0–100 для set.")),
-    _spec("pc_media", "Музыка и видео, которые уже открыты.", ("action",), action=(S, "play_pause, next, previous, stop.")),
-    _spec("pc_music", "Найти музыку в Spotify или на YouTube.", ("query",), query=(S, "Что искать.")),
-    _spec("pc_read_screen", "Прочитать, что в окне: тексты и кнопки с номерами. Начни с него, это быстрее снимка.", ("window",), window=WINDOW,
-          mode=(S, "a11y (по умолчанию) или ocr, если текст нарисован.")),
-    _spec("pc_screenshot", "Снимок экрана или окна в файл. Вернёт путь к картинке.", window=WINDOW),
-    _spec("pc_click", "Нажать в окне: на элемент из pc_read_screen или в точку снимка этого окна.", ("window",), window=WINDOW,
-          element=(I, "Номер элемента из pc_read_screen."), x=(I, "Точка на последнем снимке окна."), y=(I, "Точка на последнем снимке окна."),
-          button=(S, "left или right."), double=(B, "Двойное нажатие.")),
-    _spec("pc_type", "Напечатать текст в окне. Перевод строки нажмёт Enter и спросит пользователя.", ("window", "text"), window=WINDOW, text=(S, "До 2000 знаков.")),
-    _spec("pc_hotkey", "Нажать сочетание клавиш в окне.", ("window", "keys"), window=WINDOW, keys=(S, "Например Ctrl+S, Enter, F5.")),
-    _spec("pc_scroll", "Прокрутить окно.", ("window", "direction"), window=WINDOW, direction=(S, "up, down, left, right."), amount=(I, "1–20.")),
-    _spec("pc_clipboard", "Буфер обмена.", ("action",), action=(S, "read или write."), text=(S, "Для write.")),
-    _spec("pc_telegram", "Telegram на компьютере: открыть чат, сохранить в «Избранное», отправить сообщение (спросит пользователя).", ("action",),
-          action=(S, "open, save, send."), chat=(S, "Имя чата."), text=(S, "Текст.")),
-    _spec("pc_point", "Показать пользователю место на экране стрелкой и рамкой.", ("window",), window=WINDOW, element=(I, "Номер элемента из pc_read_screen."),
-          x=(I, "Точка на последнем снимке окна."), y=(I, "Точка на последнем снимке окна."), label=(S, "Короткая подпись.")),
-    _spec("pc_power", "Заблокировать, усыпить, перезагрузить или выключить компьютер.", ("action",), action=(S, "lock, sleep, restart, shutdown.")),
-]
-SHELL = _spec("pc_shell", "Выполнить команду PowerShell. Пользователь увидит её целиком и разрешит или откажет.", ("command",),
-              command=(S, "Команда."), cwd=(S, "Полный путь рабочей папки."))
-COUNCIL_TOOLS = [
-    _spec("council_overview", "Что сейчас в AI Council: комнаты, участники, подключения, разделы."),
-    _spec("council_discuss", "Начать обсуждение в совете: новое или следующим раундом в указанной комнате.", ("question",),
-          question=(S, "Полный вопрос для участников."), room=(S, "Комната по id или названию. Пусто: новая."), title=(S, "Название новой комнаты.")),
-    _spec("council_round", "Управлять обсуждением.", ("action",), action=(S, "next, stop, resume, summary, verdict."), room=(S, "Пусто: открытая комната.")),
-    _spec("council_read", "Прочитать последние ответы или вердикт совета.", room=(S, "Пусто: открытая комната."), limit=(I, "Сколько сообщений, до 20.")),
-    _spec("council_rooms", "Комнаты: создать, открыть, переименовать, очистить, удалить.", ("action",), action=(S, "create, open, rename, clear, delete."),
-          room=(S, "id или название."), title=(S, "Новое название."), kind=(S, "council, work или chat."), project_dir=(S, "Папка проекта.")),
-    _spec("council_members", "Участники совета.", ("action",), action=(S, "add, change, remove, resume."), member=(S, "Имя участника."), room=(S, "Пусто: открытая комната."),
-          changes=(O, "name, provider_id, model, effort, enabled, color, avatar_id.")),
-    _spec("council_settings", "Настройки AI Council и персонажа с текущими и допустимыми значениями.", query=(S, "Слова для поиска: тема, голос, бюджет…")),
-    _spec("council_set", "Изменить настройку из council_settings.", ("name", "value"), name=(S, "Имя настройки."), value=(S, "Новое значение."), room=(S, "Для настроек комнаты.")),
-    _spec("council_open", "Открыть пользователю раздел AI Council.", ("section",), section=(S, ", ".join(control.SECTIONS))),
-    _spec("council_remember", "Запомнить о пользователе надолго.", ("text",), text=(S, "Факт или правило.")),
-    _spec("council_remind", "Поставить напоминание.", ("title", "remind_at"), title=(S, "О чём."), remind_at=(S, "Время ISO: 2027-01-15T10:00.")),
-    _spec("council_doctor", "Проверить, всё ли в AI Council работает."),
-]
+PC_TOOLS, COUNCIL_TOOLS, AGENT_TOOLS = ([ToolSpec(**t) for t in tools] for tools in (character_tools.PC_TOOLS, character_tools.COUNCIL_TOOLS, character_tools.AGENT_TOOLS))
+SHELL = ToolSpec(**character_tools.SHELL)
 # The built-in model is small and slow: each tool costs it seconds of reading
 SHORT = ("pc_windows", "pc_launch", "pc_open", "pc_volume", "council_discuss", "council_set", "council_open", "council_remind")
-READS = {"pc_read_screen", "council_overview", "council_read", "council_settings", "council_doctor"}
+LOCAL_ONLY = {"council_rooms", "council_members", "council_set", "council_open"}
 
 
 async def show_marks(mark: dict[str, Any]) -> None:
@@ -80,7 +37,7 @@ class AssistantToolBox(ToolBox):
         super().__init__(room_id, **options)
         self.confirm, self.short, self.computer_too = confirm, short, computer_too
         self.pictures: list[dict[str, str]] = []
-        self.opened_room = ""
+        self._unseen: list[str] = []
 
     def own_specs(self) -> list[ToolSpec]:
         perms = computer.get_permissions()
@@ -88,7 +45,13 @@ class AssistantToolBox(ToolBox):
         if pc and perms["shell"]:
             pc.append(SHELL)
         council = COUNCIL_TOOLS if perms["app_control"] else []
+        if not self.computer_too:  # from a phone: talk to the council, but not change the app on the computer
+            council = [t for t in council if t.name not in LOCAL_ONLY]
         return [t for t in (*pc, *council) if not self.short or t.name in SHORT]
+
+    def take_images(self) -> list[str]:
+        shots, self._unseen = self._unseen, []
+        return shots
 
     def specs(self) -> list[ToolSpec]:
         return [*([] if self.short else super().specs()), *self.own_specs()]
@@ -114,7 +77,8 @@ class AssistantToolBox(ToolBox):
             return await hands.telegram(args["action"], args.get("chat", ""), args.get("text", ""), self.confirm)
         if name == "pc_screenshot":
             shot = await commands.screenshot(args.get("window", ""), self.confirm)
-            self.pictures.append({"name": "screen", "path": shot["path"], "url": shot["url"]})
+            self.pictures.append({"name": "screenshot", "path": shot["path"], "url": shot["url"]})
+            self._unseen.append(shot["path"])
             return f"Снимок {shot['width']}×{shot['height']}: {shot['path']}\n{hands.NOTE}"
         if name == "pc_power":
             return await power(args["action"], self.confirm)
@@ -134,7 +98,6 @@ class AssistantToolBox(ToolBox):
             return await control.overview()
         if name == "council_discuss":
             room = await control.discuss(args["question"], args.get("room", ""), args.get("title", ""))
-            self.opened_room = room["id"]
             return f"Совет обсуждает вопрос в комнате «{room['title']}» (id={room['id']})."
         if name == "council_round":
             return await control.round_action(args["action"], args.get("room", ""))
@@ -188,3 +151,32 @@ async def shell(command: str, cwd: str, confirm: hands.Confirm) -> str:
         return f"Код {done.returncode}\n{(done.stdout + done.stderr).strip()[:12_000]}"
 
     return await asyncio.to_thread(run)
+
+
+class AgentToolBox(AssistantToolBox):
+    def __init__(self, room_id: str, agent: str, confirm: hands.Confirm) -> None:
+        super().__init__(room_id, confirm, seat_id=agent)
+        self.agent = agent
+
+    def specs(self) -> list[ToolSpec]:
+        return [*AGENT_TOOLS, *self.own_specs()]
+
+    async def _call(self, name: str, args: dict[str, Any]) -> str | None:
+        from . import dialog
+
+        if name == "character_say":
+            await dialog.say(self.agent, args["text"][:2000])
+            return "Сказано."
+        if name == "character_ask":
+            try:
+                return await dialog.ask(self.agent, args["text"][:2000], max(10, min(300, args.get("wait_seconds", 60)))) or "Пользователь не ответил."
+            except hands.HandsError as exc:
+                raise RuntimeError(str(exc)) from exc
+        return await super()._call(name, args)
+
+
+async def agent_call(room_id: str, agent: str, name: str, args: dict[str, Any]) -> tuple[str, bool]:
+    from . import dialog
+
+    text, use = await AgentToolBox(room_id, agent, dialog.ask_user).run(name, args)
+    return text, use.ok

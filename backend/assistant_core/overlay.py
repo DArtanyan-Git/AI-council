@@ -35,6 +35,7 @@ class OverlayManager:
         self._lock = threading.RLock()
         self._last_error: str = ""
         self.visible = True  # the character; the window and the tray live without it
+        self.mode = "widget"
 
     @staticmethod
     def is_supported() -> bool:
@@ -72,8 +73,9 @@ class OverlayManager:
                 "error": self._last_error,
             }
 
-    def start(self, bootstrap_url: str, port: int = 0, *, main: bool = False, character: bool = True) -> dict[str, Any]:
-        """`main`: open the window of the app too. Without it the shell is only the character (and its tray icon)."""
+    def start(self, bootstrap_url: str, port: int = 0, *, mode: str = "widget", character: bool = True) -> dict[str, Any]:
+        """`app`: the window, the tray and the character. `companion`: the character of an attached AI app, the window opens
+        when asked. `widget`: only the character, the window belongs to somebody else (a browser, Tauri)."""
         if not self.is_supported():
             with self._lock:
                 self._last_error = "Установите Electron в desktop-ywon командой npm ci"
@@ -92,7 +94,7 @@ class OverlayManager:
                     "error": self._last_error,
                 }
             self._last_error = ""
-            self.visible = character
+            self.visible, self.mode = character, mode
             (config.data_dir() / "youWon").mkdir(parents=True, exist_ok=True)
             cmd = [str(ELECTRON), str(ROOT)]
             env = os.environ.copy()
@@ -100,7 +102,7 @@ class OverlayManager:
             env["COUNCIL_YWON_URL"] = bootstrap_url
             env["COUNCIL_YWON_OWNER"] = str(os.getpid())
             env["COUNCIL_YWON_PROFILE"] = str(config.data_dir() / "youWon")
-            env["COUNCIL_SHELL_MAIN"] = "1" if main else ""
+            env["COUNCIL_SHELL_MODE"] = mode
             env["COUNCIL_CHARACTER"] = "1" if character else ""
             env["COUNCIL_MODELS"] = os.pathsep.join(map(str, packs.folders()))
             kwargs: dict[str, Any] = {

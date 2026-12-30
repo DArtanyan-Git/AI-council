@@ -301,6 +301,8 @@ class HttpProvider(BaseProvider):
             refused += over_limit
             async for event in self._use_tools(req.toolbox, res, reply.calls, messages, over_limit):
                 yield event
+            if info.vision and (shots := req.toolbox.take_images()):
+                messages.append(self.user_message("Снимок из инструмента.", shots))
 
         res.content = reply.text.strip()
         if not res.content:
