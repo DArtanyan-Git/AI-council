@@ -1,6 +1,6 @@
 [project]
 name = "ai-council"
-version = "2.0.0.dev0"
+version = "2.0.0"
 description = "Your personal board of AI experts: bring your own models and let them debate."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,16 +13,30 @@ dependencies = [
     "mcp>=2.4,<3",
     "keyring>=25",
     "jsonschema>=4.20",
+    "httpx>=0.27",
     "httpx2>=2.18,<3",
     "anthropic>=2.25,<3",
     "pathspec>=1,<2",
 ]
 
+[project.scripts]
+ai-council = "backend.cli:main"
+
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.28", "pyinstaller>=6.11"]
 
 [tool.setuptools]
-packages = ["backend", "backend.security", "backend.providers", "backend.workspace", "backend.integrations", "backend.orchestrator", "backend.voice", "backend.doctor"]
+packages = [
+    "backend",
+    "backend.security",
+    "backend.providers",
+    "backend.workspace",
+    "backend.integrations",
+    "backend.orchestrator",
+    "backend.voice",
+    "backend.doctor",
+    "backend.remote",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

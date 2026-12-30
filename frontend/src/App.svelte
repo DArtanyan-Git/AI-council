@@ -38,7 +38,7 @@
   let workInitialTab = $state<"chat" | "files" | "changes" | "terminal" | "tasks" | "preview">("tasks");
   let workInitialFile = $state("");
   let showDrawer = $state(false);
-  let settingsTab = $state<"connections" | "memory" | "voice" | "security" | "doctor" | "help" | null>(null);
+  let settingsTab = $state<"connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help" | null>(null);
   let showWizard = $state(false);
   let showPalette = $state(false);
   let showAssistant = $state(false);
@@ -171,6 +171,10 @@
     if (!ev || !activeRoom) return;
     if (ev.type === "rooms_updated") {
       get("/api/rooms").then((r) => (rooms = r.rooms || []));
+      return;
+    }
+    if (ev.type === "telegram_pair_requested") {
+      toast(`Telegram: запрос подключения от ${ev.label || "устройства"} (код ${ev.code}). Подтвердите в Настройки → Телефон и Telegram.`);
       return;
     }
     if (ev.room_id && ev.room_id !== activeRoom.id) return;
@@ -725,6 +729,7 @@
     <div class="grid gap-0.5 pt-2 border-t text-xs" style="border-color:var(--line)">
       <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => openWork("tasks")}>🛠 {t.workMode}</button>
       <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (showAssistant = true)}>💬 {t.assistantMode}</button>
+      <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (settingsTab = "remote")}>📱 Телефон и Telegram</button>
       <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (settingsTab = "doctor")}>🩺 {t.helpAndDoctor}</button>
       <button type="button" class="text-left px-3 py-2 rounded-xl" onclick={() => (settingsTab = "connections")}>⚙ {t.settings}</button>
     </div>

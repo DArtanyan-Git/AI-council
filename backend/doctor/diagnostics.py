@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .. import agents, config, connections, storage
+from .. import agents, config, connections, remote, storage
 from ..security import permissions, vault
 from ..voice import voice_status
 from ..workspace.snapshots import Snapshots, find_git
@@ -104,7 +104,7 @@ async def run_diagnostics() -> dict[str, Any]:
         "fix_label": "",
     })
 
-    # 5. Folder permissions
+    # 5. Folder permissions & paired remote devices
     perms = permissions.list_permissions()
     write_perms = [p for p in perms if p["trust_level"] == 2]
     checks.append({
@@ -115,6 +115,29 @@ async def run_diagnostics() -> dict[str, Any]:
         "detail": f"Активных папок: {len(perms)} (с правом записи: {len(write_perms)})",
         "fix": "revoke_all_permissions" if write_perms else "",
         "fix_label": "Отозвать запись" if write_perms else "",
+    })
+
+    # 5b. Remote access: Cloudflare Tunnel, Tailscale, Telegram Bot, paired devices
+    cf_ok = bool(remote.tunnel.find_cloudflared())
+    ts = remote.tunnel.detect_tailscale()
+    devices = remote.pairing.list_devices()
+    try:
+        tg_token = bool(vault.get_secret("telegram_bot_token"))
+    except vault.VaultUnavailable:
+        tg_token = False
+    checks.append({
+        "id": "remote",
+        "category": "remote",
+        "title": "Удалённый доступ (PWA / Tunnel / Telegram)",
+        "status": "ok" if (cf_ok or ts["running"] or tg_token) else "warn",
+        "detail": (
+            f"cloudflared: {'есть' if cf_ok else 'нет'}, "
+            f"Tailscale: {'запущен' if ts['running'] else ('установлен' if ts['installed'] else 'нет')}, "
+            f"Telegram-бот: {'настроен' if tg_token else 'не задан'}, "
+            f"привязано устройств: {len(devices)}"
+        ),
+        "fix": "revoke_all_devices" if devices else "",
+        "fix_label": "Отозвать устройства" if devices else "",
     })
 
     # 6. SQLite integrity & FTS5 index
@@ -162,6 +185,12 @@ async def autofix(fix_id: str) -> dict[str, Any]:
     if fix_id == "revoke_all_permissions":
         count = permissions.revoke_all()
         return {"ok": True, "message": f"Отозвано прав папок: {count}. Все комнаты переведены в режим чтения."}
+
+    if fix_id == "revoke_all_devices":
+        count = remote.pairing.revoke_all_devices()
+        from .. import server as _srv
+        _srv.auth.revoke_all_devices()
+        return {"ok": True, "message": f"Отозвано привязанных устройств: {count}."}
 
     if fix_id == "prune_snapshots":
         removed = await asyncio.to_thread(Snapshots.prune_old, 30)

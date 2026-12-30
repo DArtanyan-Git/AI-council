@@ -1,43 +1,95 @@
-# AI Council — Общее Windows-приложение для дискуссий с Antigravity, Claude и Codex
+# AI Council 2.0
 
-**AI Council** — локальное Windows-приложение, которое объединяет **Google Antigravity**, **Anthropic Claude** и **OpenAI Codex (ChatGPT)** в одном окне для совместного обсуждения идей, архитектуры, ревью кода и планирования задач.
+*Your personal board of AI experts. Bring your own models. Let them debate, challenge each other, and build better solutions together.*
 
-## Возможности
+**[Русская версия (README.ru.md)](README.ru.md)** · **[Full Technical Specification (SPEC.md)](SPEC.md)** · **[License: Apache-2.0](LICENSE)**
 
-- **Два режима подключения (можно комбинировать для каждого агента):**
-  - **Auto CLI (`CLI`)** — автоматический запуск установленных на ноутбуке CLI (`agy.exe`, `claude.exe`, `codex.exe`). Написали или продиктовали сообщение → все выбранные агенты читают проект и дискутируют между собой в одном окне.
-  - **MCP Server (`MCP`)** — встроенный stdio MCP-мост (`mcp_bridge.py`), который в 1 клик прописывается в конфиги **Antigravity App**, **Claude Desktop** и **Codex Desktop**. Десктопные приложения получают инструменты `council_read_messages`, `council_post_message`, `council_list_project_files`, `council_read_project_file`, `council_search_project` и в реальном времени пишут прямо в окно AI Council.
-- **Режимы дискуссии:**
-  - `🔄 По кругу (Roundtable)` — агенты отвечают по очереди, видя свежие аргументы друг друга.
-  - `⚡ Все сразу (Parallel)` — быстрые независимые ответы всех троих параллельно.
-  - `⚔️ Раунд дебатов` — запускает дополнительный раунд обсуждения между агентами без вашего ввода.
-  - `@antigravity`, `@claude`, `@codex` — обращение к конкретным участникам.
-- **Общая папка проекта:**
-  - Системный выбор папки Windows (`📂 Выбрать папку проекта`), дерево файлов, поиск по коду, предпросмотр и закрепление ключевых файлов (`📌`) в контекст.
-  - Все 3 агента работают в безопасном read-only / plan режиме с доступом к выбранной папке.
-- **Голосовой ввод (`🎙️`):**
-  - Встроенная потоковая диктовка (`RU / EN`) с живым индикатором громкости микрофона, горячая клавиша `Alt + M` (плюс всегда доступна системная диктовка Windows `Win + H`).
+---
 
-## Запуск
+## Why AI Council?
 
-- Дважды кликните **ярлык `AI Council` на Рабочем столе** или файл `AI Council.vbs` в этой папке (запускается тихо, без чёрного окна консоли).
-- Для запуска с логами в терминале: `AI Council.bat`.
+Instead of relying on one AI model—or copy-pasting between three tabs—**AI Council 2.0** gathers **2 to 5 equal AI peers** around one shared table:
 
-## Первая настройка
+- **Bring Any Model (`Providers × Seats`):** Mix native CLI subscriptions (**Claude Code**, **OpenAI Codex**, **Antigravity**), **OpenRouter** (including `:free` models), direct **Anthropic / OpenAI / DeepSeek** keys, **Ollama / LM Studio** local models, and desktop **MCP** apps.
+- **Independent Council Protocol (Anti-Anchoring):** Round 1 runs in strict isolation so models do not copy each other; Round 2 debates compact `<stance>` cards + a shared Discussion Board; minority risks are protected and preserved in the final verdict.
+- **Measured Token Economy:** Cache-first prompt prefixes, compact `<stance>` summaries, lazy project reading, atomic room budget reservation, and rolling compaction (**−79% to −89% effective tokens** in our 4-round benchmark vs v1).
+- **Local Cross-Chat Memory:** Built-in SQLite FTS5 memory (`council_search_history`, ≤1,500 tokens per pull), personal preferences, transparent citations, and global `Ctrl+K` search.
+- **Safe 2-Level Permissions & Shadow-Git Rollback:** Read-only by default; at most one designated executor (`is_executor`) gets scoped workspace-write flags; every write round takes an isolated shadow-git snapshot with selective rollback that **never overwrites your manual edits**.
+- **The Council Chamber UI (Svelte 5 + Three.js):** Real-time 3D hall with live stream states, agreement bowl, Zero-Broken-Blocks CommonMark/GFM Markdown + Artifact Cards, Work Mode (CodeMirror 6, xterm.js, Diff/Rollback, `.council/tasks/`), Voice dictation (`whisper.cpp` / cloud Whisper + AI Polish), First-Run Wizard, and self-healing Doctor.
+- **Full Mobile Control (PWA + Privacy-First Telegram Bot):** QR pairing over Cloudflare Tunnel or Tailscale, wake lock, system tray keep-alive, and a Long-Polling Telegram Bot requiring no domain or open ports (privacy-first notifications & buttons by default; opt-in full mode with `.ogg` voice transcription).
 
-1. Откройте **AI Council** и нажмите **«🔌 Подключения»** внизу левой панели.
-2. Для режима **Auto CLI**: при необходимости нажмите **«🔑 Войти в CLI»** напротив нужного агента (например, если истекла сессия Claude CLI или ещё не выполнен вход в `agy`).
-3. Для режима **MCP Desktop**: нажмите **«⚡ Подключить MCP автоматически»** напротив Antigravity, Claude Desktop и/или Codex — конфиги обновятся с резервной копией `.bak-ai-council`. После этого перезапустите соответствующее десктопное приложение.
+---
 
-## Ветка v2-dev
+## Quick Start
 
-Здесь идёт разработка AI Council 2.0 по [SPEC.md](SPEC.md); состояние этапов — в [docs/P0_VERIFICATION.md](docs/P0_VERIFICATION.md) и [docs/P1_VERIFICATION.md](docs/P1_VERIFICATION.md).
+### Option 1 — Run immediately with `uvx` (macOS, Windows, Linux — zero Gatekeeper prompts)
 
-- Данные хранятся в системном каталоге (`%APPDATA%\AI Council` в Windows). При первом запуске база v1 копируется туда, папка `data/` не меняется.
-- В комнате от 2 до 5 участников с любыми именами, в том числе несколько на одном CLI. Обращение повторяет имя: `@Нокс`.
-- Кроме CLI и приложений отвечать могут модели по API (OpenRouter, Anthropic, OpenAI и совместимые) и локальные (Ollama, LM Studio): «🔌 Подключения» → «＋». Ключи хранятся в системном хранилище паролей. Эти модели читают файлы проекта и ищут в интернете. Одной из них можно дать право записи (✍️): она правит файлы и запускает команды, но каждую команду сначала показывает вам. Для этого нужен установленный Git.
-- Участникам можно открыть ваши сервисы через MCP: «🔌 Подключения» → «Сервисы и инструменты». Серверы из Claude, Codex, Antigravity и Cursor импортируются. Читают все, отправляет только участник с правом записи и каждый раз после вашего подтверждения. Серверы MCP из настроек самих CLI в совете не действуют, пока вы их не импортируете.
-- Чтобы скрыть файлы от моделей по API, перечислите их в `.councilignore` в корне проекта. Секреты и содержимое `.gitignore` скрыты всегда.
-- Комнаты открываются в режиме «Только чтение»; запись включается вручную и только для одного выбранного участника. Под его ответом видно, какие файлы изменились.
-- Вернуться на v1: `git switch legacy-v1`.
-- Тесты: `python -m venv .venv`, `.venv\Scripts\python -m pip install -e . pytest httpx`, `.venv\Scripts\python -m pytest`.
+```bash
+uvx --from git+https://github.com/DartanyanPro/ai-council.git ai-council
+```
+
+Or from a local clone:
+
+```bash
+git clone https://github.com/DartanyanPro/ai-council.git
+cd ai-council
+python -m venv .venv
+# Windows:
+.venv\Scripts\python -m pip install -e .
+.venv\Scripts\ai-council
+# macOS / Linux:
+.venv/bin/python -m pip install -e .
+.venv/bin/ai-council
+```
+
+CLI options:
+- `ai-council` / `ai-council --web` — starts the local server and opens your browser with a one-time bootstrap link.
+- `ai-council --server-only --port 4317` — runs headless HTTP/WS server only.
+- `ai-council --version` — prints the version.
+
+### Option 2 — Desktop Installers (Windows & macOS)
+
+Download the latest Tauri 2 desktop build from **GitHub Releases**:
+- **Windows:** `.exe` (NSIS) or `.msi`. *(First launch before OSS code signing: SmartScreen → More info → Run anyway.)*
+- **macOS (Apple Silicon):** `.dmg`. *(On macOS 15+ before notarization: System Settings → Privacy & Security → Open Anyway, or use `uvx ai-council` above for zero prompts.)*
+
+---
+
+## Building From Source
+
+```bash
+# 1. Build Svelte 5 frontend (outputs to frontend/dist/)
+cd frontend
+npm install
+npm run check
+npm run build
+cd ..
+
+# 2. Install Python backend & run full test suite
+python -m pip install -e . pytest httpx
+python -m pytest
+```
+
+---
+
+## Data & Security Guarantees
+
+- **User data lives outside git:** `%APPDATA%\AI Council\` (Windows), `~/Library/Application Support/AI Council/` (macOS), `~/.local/share/ai-council/` (Linux). Override with `AI_COUNCIL_DATA_DIR`.
+- **Secrets stay in OS keyring:** API keys, Cloudflare tunnel tokens, and Telegram bot tokens are stored via `keyring` and masked in logs & Doctor reports.
+- **Hardened local server:** `DynamicTrustedHostMiddleware` blocks DNS rebinding; HTTP & WebSocket enforce same-origin + `HttpOnly; SameSite=Strict` cookies; uploads and local images block path traversal (`403`).
+- **Privacy-first Telegram:** Requires confirmation on your PC screen and sends only status notifications + control buttons unless you explicitly opt into full mode.
+
+---
+
+## Documentation
+
+- [Getting Started](docs/en/getting-started.md)
+- [Providers & Models](docs/en/providers.md)
+- [Token Economy & Security](docs/en/economy-and-security.md)
+- [Mobile PWA, Tunnels & Telegram](docs/en/remote-access.md)
+
+## Licenses
+
+- Code: **Apache-2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
+- Optional `characters/` 3D pack: [characters/CHARACTERS_LICENSE.md](characters/CHARACTERS_LICENSE.md). Removing `characters/` automatically falls back to the Apache-2.0 geometric figures in `frontend/src/hall/bodies.js`.
+- Trademarks & Contributing: [TRADEMARKS.md](TRADEMARKS.md) · [CONTRIBUTING.md](CONTRIBUTING.md).

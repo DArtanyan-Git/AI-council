@@ -18,14 +18,23 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Web
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, config, connections, doctor, mcp_installer, memory, project_context, seats, storage, tasks, voice, web_tools
+from . import agents, config, connections, doctor, mcp_installer, memory, project_context, remote, seats, storage, tasks, voice, web_tools
 from .config import DEFAULT_PORT
 from .integrations import importer, store as integrations
 from .integrations.hub import SignInNeeded
+from .remote.telegram_webapp import WebAppAuthError
 from .security import paths as safe_paths, permissions, vault
-from .security.auth import ALLOWED_HOSTS, LOGIN_PAGE, AuthManager, GuardMiddleware, cookie_name
+from .security.auth import (
+    ALLOWED_HOSTS,
+    LOGIN_PAGE,
+    AuthManager,
+    DynamicTrustedHostMiddleware,
+    GuardMiddleware,
+    cookie_name,
+    is_https_request,
+    session_from_headers,
+)
 from .voice.engine import VoiceError
 from .workspace.snapshots import SnapshotError, Snapshots
 
@@ -39,7 +48,11 @@ DOCS_DIR = config.RESOURCE_ROOT / "docs"
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     storage.init_db()
     storage.mark_interrupted_rounds()
+    auth.load_persisted_devices(remote.pairing.active_session_hashes())
     yield
+    await telegram_bot.stop()
+    await tunnel_manager.stop()
+    remote.wake_lock.release()
     await orchestrator.hub.close_all()
 
 
@@ -47,12 +60,13 @@ app = FastAPI(title="AI Council", version=config.APP_VERSION, lifespan=_lifespan
 auth = AuthManager()
 # The last one added runs first: Host is checked before Origin and authentication.
 app.add_middleware(GuardMiddleware, auth=auth)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS, www_redirect=False)
+app.add_middleware(DynamicTrustedHostMiddleware, auth=auth)
 
 
 class ConnectionManager:
     def __init__(self) -> None:
         self.active: set[WebSocket] = set()
+        self.listeners: list[Any] = []
 
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
@@ -62,6 +76,11 @@ class ConnectionManager:
         self.active.discard(ws)
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
+        for listener in list(self.listeners):
+            try:
+                await listener(payload)
+            except Exception:
+                pass
         if not self.active:
             return
         data = json.dumps(payload, ensure_ascii=False)
@@ -77,6 +96,60 @@ class ConnectionManager:
 
 ws_manager = ConnectionManager()
 orchestrator = agents.CouncilOrchestrator(ws_manager.broadcast)
+tunnel_manager = remote.TunnelManager(auth)
+
+
+async def _tg_send_message(room_id: str, text: str, client_request_id: str) -> dict[str, Any]:
+    existing = storage.get_message_by_client_request_id(client_request_id)
+    if existing:
+        return {"idempotent": True, "message": existing}
+    room = storage.get_room(room_id)
+    if not room:
+        return {"error": "Комната не найдена"}
+    msg = storage.add_message(
+        room_id=room_id,
+        sender="user",
+        sender_label="Вы (Telegram)",
+        content=text,
+        via="telegram",
+        round_num=int(room.get("current_round") or 0) + 1,
+        client_request_id=client_request_id,
+    )
+    await ws_manager.broadcast({"type": "message_created", "room_id": room_id, "message": msg})
+    orchestrator.start_next_round(room_id, user_text=text, advance_round_counter=True)
+    return {"idempotent": False, "message": msg}
+
+
+async def _tg_next_round(room_id: str, client_request_id: str) -> dict[str, Any]:
+    res = orchestrator.start_next_round(room_id, user_text="", advance_round_counter=True)
+    return {"ok": bool(res.get("started")), "client_request_id": client_request_id, **res}
+
+
+async def _tg_verdict(room_id: str) -> dict[str, Any]:
+    room = storage.get_room(room_id)
+    if not room:
+        return {"ok": False}
+    enabled = [s for s in room["seats"] if s["enabled"]]
+    if not enabled:
+        return {"ok": False}
+    seat_id = room.get("summary_seat_id") or enabled[0]["id"]
+    await orchestrator.synthesize_verdict(room_id, seat_id)
+    return {"ok": True, "seat_id": seat_id}
+
+
+async def _tg_stop(room_id: str) -> dict[str, Any]:
+    await orchestrator.cancel_room(room_id)
+    return {"ok": True}
+
+
+telegram_bot = remote.TelegramBotBridge(
+    on_send_message=_tg_send_message,
+    on_next_round=_tg_next_round,
+    on_verdict=_tg_verdict,
+    on_stop=_tg_stop,
+    on_ws_broadcast=ws_manager.broadcast,
+)
+ws_manager.listeners.append(telegram_bot.notify_event)
 
 
 @app.exception_handler(seats.SeatError)
@@ -216,6 +289,26 @@ async def serve_index() -> Any:
     return FileResponse(str(index_path))
 
 
+@app.get("/manifest.webmanifest")
+async def serve_manifest() -> Any:
+    for candidate in (FRONTEND_DIR / "manifest.webmanifest", config.RESOURCE_ROOT / "frontend" / "public" / "manifest.webmanifest"):
+        if candidate.is_file():
+            return FileResponse(str(candidate), media_type="application/manifest+json")
+    raise HTTPException(status_code=404, detail="Manifest not found")
+
+
+@app.get("/sw.js")
+async def serve_service_worker() -> Any:
+    for candidate in (FRONTEND_DIR / "sw.js", config.RESOURCE_ROOT / "frontend" / "public" / "sw.js"):
+        if candidate.is_file():
+            return FileResponse(
+                str(candidate),
+                media_type="application/javascript",
+                headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+            )
+    raise HTTPException(status_code=404, detail="Service Worker not found")
+
+
 @app.get("/api/characters/manifest")
 async def api_characters_manifest() -> dict[str, Any]:
     """Tell the 3D hall whether the optional Ywon characters pack is present (SPEC §17.2)."""
@@ -262,9 +355,240 @@ async def auth_bootstrap(request: Request, code: str = Query("")) -> Any:
         session,
         httponly=True,
         samesite="strict",
-        secure=request.url.scheme == "https",
+        secure=is_https_request(request.headers, request.url.scheme, auth),
     )
     return response
+
+
+@app.post("/api/auth/ws-token")
+async def api_issue_ws_token() -> dict[str, str]:
+    """Short-lived one-time WebSocket token for authenticated HTTP clients (SPEC §7.1, §9.1)."""
+    return {"ws_token": auth.issue_ws_token()}
+
+
+@app.get("/auth/pair")
+async def auth_pair(request: Request, token: str = Query("")) -> Any:
+    """Exchange a one-time QR pairing token for a persistent HttpOnly session cookie (SPEC §9.1)."""
+    redeemed = auth.redeem_pair_token(token)
+    if redeemed is None:
+        return HTMLResponse(LOGIN_PAGE, status_code=403)
+    session, token_hash, device_name, allow_write = redeemed
+    dev = remote.pairing.add_device(
+        device_name=device_name,
+        channel="pwa",
+        token_hash=token_hash,
+        allow_write=allow_write,
+    )
+    auth.register_device_session(dev["id"], token_hash)
+    await ws_manager.broadcast({"type": "remote_updated"})
+    response = RedirectResponse("/", status_code=303, headers={"Referrer-Policy": "no-referrer"})
+    response.set_cookie(
+        cookie_name(request.headers["host"]),
+        session,
+        httponly=True,
+        samesite="strict",
+        secure=is_https_request(request.headers, request.url.scheme, auth),
+    )
+    return response
+
+
+def _only_local_pc(request: Request, authorization: str | None = Header(default=None)) -> None:
+    """Sensitive remote pairing actions require the owner sitting at the local PC window (SPEC §9.2)."""
+    if authorization:
+        raise HTTPException(status_code=403, detail="Действие доступно только пользователю в окне приложения")
+    if auth.is_remote_host(request.headers.get("host")):
+        raise HTTPException(status_code=403, detail="Подтверждение новых устройств доступно только на экране ПК")
+
+
+class PairStartReq(BaseModel):
+    device_name: str = "Телефон (PWA)"
+    allow_write: bool = False
+    base_url: str = ""
+
+
+class TunnelStartReq(BaseModel):
+    mode: Literal["quick", "named", "tailscale"] = "quick"
+    custom_domain: str = ""
+    cloudflare_token: str = ""
+    tailscale_host: str = ""
+
+
+class RemoteSettingsReq(BaseModel):
+    idle_minutes: int | None = None
+    custom_domain: str | None = None
+    tailscale_host: str | None = None
+
+
+class DevicePatchReq(BaseModel):
+    allow_write: bool
+
+
+class TelegramConfigReq(BaseModel):
+    token: str | None = None
+    privacy_mode: Literal["notifications_only", "full"] | None = None
+    full_confirmed: bool = False
+
+
+class TelegramApproveReq(BaseModel):
+    code: str
+    allow_write: bool = False
+
+
+class TelegramWebAppAuthReq(BaseModel):
+    init_data: str
+
+
+@app.get("/api/remote/status")
+async def api_remote_status() -> dict[str, Any]:
+    return {
+        "tunnel": tunnel_manager.status(),
+        "telegram": telegram_bot.status(),
+        "devices": remote.pairing.list_devices(),
+        "settings": remote.load_remote_settings(),
+        "wake_lock": remote.wake_lock.status(),
+    }
+
+
+@app.put("/api/remote/settings", dependencies=[Depends(_only_local_pc)])
+async def api_remote_settings(req: RemoteSettingsReq) -> dict[str, Any]:
+    saved = remote.save_remote_settings(req.model_dump(exclude_none=True))
+    return {"settings": saved, "wake_lock": remote.wake_lock.status()}
+
+
+@app.post("/api/remote/tunnel/start", dependencies=[Depends(_only_local_pc)])
+async def api_tunnel_start(req: TunnelStartReq) -> dict[str, Any]:
+    try:
+        st = await tunnel_manager.start(
+            mode=req.mode,
+            custom_domain=req.custom_domain,
+            cloudflare_token=req.cloudflare_token,
+            tailscale_host=req.tailscale_host,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await ws_manager.broadcast({"type": "remote_updated"})
+    return {"tunnel": st}
+
+
+@app.post("/api/remote/tunnel/stop", dependencies=[Depends(_only_local_pc)])
+async def api_tunnel_stop() -> dict[str, Any]:
+    st = await tunnel_manager.stop()
+    await ws_manager.broadcast({"type": "remote_updated"})
+    return {"tunnel": st}
+
+
+@app.post("/api/remote/pair/start", dependencies=[Depends(_only_local_pc)])
+async def api_pair_start(request: Request, req: PairStartReq) -> dict[str, Any]:
+    token, pin = auth.issue_pair_token(device_name=req.device_name, allow_write=req.allow_write)
+    base = (req.base_url or tunnel_manager.status().get("public_url") or f"http://{request.headers.get('host', f'127.0.0.1:{DEFAULT_PORT}')}").rstrip("/")
+    pair_url = f"{base}/auth/pair?token={token}"
+    svg = remote.pairing.qr_svg(pair_url)
+    return {
+        "pair_url": pair_url,
+        "pin": pin,
+        "qr_svg": svg,
+        "expires_in": 300,
+    }
+
+
+@app.get("/api/remote/devices")
+async def api_remote_devices() -> dict[str, Any]:
+    return {"devices": remote.pairing.list_devices()}
+
+
+@app.patch("/api/remote/devices/{device_id}", dependencies=[Depends(_only_local_pc)])
+async def api_patch_device(device_id: str, req: DevicePatchReq) -> dict[str, Any]:
+    dev = remote.pairing.set_device_write(device_id, req.allow_write)
+    if not dev:
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
+    return {"device": dev, "devices": remote.pairing.list_devices()}
+
+
+@app.post("/api/remote/devices/{device_id}/revoke", dependencies=[Depends(_only_local_pc)])
+async def api_revoke_device(device_id: str) -> dict[str, Any]:
+    remote.pairing.revoke_device(device_id)
+    auth.revoke_device(device_id)
+    await ws_manager.broadcast({"type": "remote_updated"})
+    return {"devices": remote.pairing.list_devices()}
+
+
+@app.post("/api/remote/devices/revoke-all", dependencies=[Depends(_only_local_pc)])
+async def api_revoke_all_devices() -> dict[str, Any]:
+    count = remote.pairing.revoke_all_devices()
+    auth.revoke_all_devices()
+    await ws_manager.broadcast({"type": "remote_updated"})
+    return {"revoked": count, "devices": remote.pairing.list_devices()}
+
+
+@app.post("/api/remote/telegram/config", dependencies=[Depends(_only_local_pc)])
+async def api_telegram_config(req: TelegramConfigReq) -> dict[str, Any]:
+    if req.token is not None:
+        telegram_bot.set_token(req.token)
+    if req.privacy_mode is not None:
+        try:
+            telegram_bot.set_privacy_mode(req.privacy_mode, confirmed=req.full_confirmed)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {"telegram": telegram_bot.status()}
+
+
+@app.post("/api/remote/telegram/start", dependencies=[Depends(_only_local_pc)])
+async def api_telegram_start() -> dict[str, Any]:
+    try:
+        st = await telegram_bot.start()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await ws_manager.broadcast({"type": "remote_updated"})
+    return {"telegram": st}
+
+
+@app.post("/api/remote/telegram/stop", dependencies=[Depends(_only_local_pc)])
+async def api_telegram_stop() -> dict[str, Any]:
+    st = await telegram_bot.stop()
+    await ws_manager.broadcast({"type": "remote_updated"})
+    return {"telegram": st}
+
+
+@app.post("/api/remote/telegram/approve", dependencies=[Depends(_only_local_pc)])
+async def api_telegram_approve(req: TelegramApproveReq) -> dict[str, Any]:
+    try:
+        dev = await telegram_bot.approve_pairing(req.code, allow_write=req.allow_write)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"device": dev, "telegram": telegram_bot.status(), "devices": remote.pairing.list_devices()}
+
+
+@app.post("/api/remote/telegram/reject", dependencies=[Depends(_only_local_pc)])
+async def api_telegram_reject(req: TelegramApproveReq) -> dict[str, Any]:
+    telegram_bot.reject_pairing(req.code)
+    return {"telegram": telegram_bot.status()}
+
+
+@app.post("/api/remote/telegram/webapp-auth")
+async def api_telegram_webapp_auth(request: Request, req: TelegramWebAppAuthReq) -> Any:
+    """Verify Telegram Mini App initData (HMAC-SHA256 + owner check) and issue HttpOnly session cookie (SPEC §9.1)."""
+    try:
+        bot_token = vault.get_secret("telegram_bot_token")
+    except vault.VaultUnavailable:
+        bot_token = None
+    if not bot_token:
+        raise HTTPException(status_code=403, detail="Telegram-бот не настроен на сервере")
+    try:
+        verified = remote.telegram_webapp.verify_init_data(req.init_data, bot_token)
+    except WebAppAuthError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    device_id = verified["device"]["id"]
+    session, _ = auth.create_device_session(device_id)
+    remote.pairing.touch_device(device_id)
+    resp = JSONResponse({"ok": True, "device": verified["device"], "telegram_user_id": verified["telegram_user_id"]})
+    resp.set_cookie(
+        cookie_name(request.headers["host"]),
+        session,
+        httponly=True,
+        samesite="strict",
+        secure=is_https_request(request.headers, request.url.scheme, auth),
+    )
+    return resp
 
 
 # ---------- Rooms & Messages ----------

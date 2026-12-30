@@ -5,7 +5,7 @@
   import type { Dict } from "../lib/i18n";
   import type { Lang, Theme } from "../lib/types";
 
-  type Tab = "connections" | "memory" | "voice" | "security" | "doctor" | "help";
+  type Tab = "connections" | "memory" | "voice" | "remote" | "security" | "doctor" | "help";
 
   interface Props {
     initialTab?: Tab;
@@ -58,6 +58,21 @@
 
   // Voice
   let voice = $state<any>(null);
+
+  // Remote (PWA / Tunnel / Tailscale / Telegram)
+  let remoteState = $state<any>(null);
+  let tunnelMode = $state<"quick" | "named" | "tailscale">("quick");
+  let customDomain = $state("");
+  let cfToken = $state("");
+  let tailscaleHost = $state("");
+  let pairDeviceName = $state("Телефон (PWA)");
+  let pairAllowWrite = $state(false);
+  let pairResult = $state<{ pair_url: string; pin: string; qr_svg: string } | null>(null);
+  let tgToken = $state("");
+  let tgPrivacyMode = $state<"notifications_only" | "full">("notifications_only");
+  let tgFullConfirmed = $state(false);
+  let idleMinutes = $state(60);
+  let remoteBusy = $state(false);
 
   // Security permissions
   let perms = $state<any[]>([]);
@@ -154,6 +169,112 @@
     voice = await get("/api/voice/status");
   }
 
+  async function loadRemote() {
+    try {
+      const st = await get("/api/remote/status");
+      remoteState = st;
+      tunnelMode = st.tunnel?.mode || "quick";
+      customDomain = st.tunnel?.custom_domain || st.settings?.custom_domain || "";
+      tailscaleHost = st.settings?.tailscale_host || st.tunnel?.tailscale?.dns_name || "";
+      tgPrivacyMode = st.telegram?.privacy_mode || "notifications_only";
+      tgFullConfirmed = !!st.telegram?.full_confirmed;
+      idleMinutes = st.settings?.idle_minutes || 60;
+    } catch {
+      /* ignore when remote status unavailable */
+    }
+  }
+
+  async function startTunnel() {
+    remoteBusy = true;
+    try {
+      await post("/api/remote/tunnel/start", {
+        mode: tunnelMode,
+        custom_domain: customDomain,
+        cloudflare_token: cfToken,
+        tailscale_host: tailscaleHost,
+      });
+      cfToken = "";
+      await loadRemote();
+      onToast("Удалённый канал запущен");
+    } catch (err: any) {
+      onToast(err?.message || "Не удалось запустить туннель");
+    } finally {
+      remoteBusy = false;
+    }
+  }
+
+  async function stopTunnel() {
+    remoteBusy = true;
+    try {
+      await post("/api/remote/tunnel/stop");
+      pairResult = null;
+      await loadRemote();
+      onToast("Туннель остановлен");
+    } finally {
+      remoteBusy = false;
+    }
+  }
+
+  async function generateQr() {
+    try {
+      pairResult = await post("/api/remote/pair/start", {
+        device_name: pairDeviceName,
+        allow_write: pairAllowWrite,
+      });
+    } catch (err: any) {
+      onToast(err?.message || "Не удалось создать QR-код");
+    }
+  }
+
+  async function saveTelegramConfig() {
+    try {
+      await post("/api/remote/telegram/config", {
+        token: tgToken.trim() ? tgToken.trim() : undefined,
+        privacy_mode: tgPrivacyMode,
+        full_confirmed: tgFullConfirmed,
+      });
+      tgToken = "";
+      await loadRemote();
+      onToast("Настройки Telegram сохранены");
+    } catch (err: any) {
+      onToast(err?.message || "Ошибка настроек Telegram");
+    }
+  }
+
+  async function toggleTelegramBot(run: boolean) {
+    remoteBusy = true;
+    try {
+      await post(run ? "/api/remote/telegram/start" : "/api/remote/telegram/stop");
+      await loadRemote();
+      onToast(run ? "Telegram-бот запущен" : "Telegram-бот остановлен");
+    } catch (err: any) {
+      onToast(err?.message || "Ошибка запуска Telegram-бота");
+    } finally {
+      remoteBusy = false;
+    }
+  }
+
+  async function approveTelegram(code: string) {
+    try {
+      await post("/api/remote/telegram/approve", { code, allow_write: false });
+      await loadRemote();
+      onToast("Устройство Telegram подтверждено");
+    } catch (err: any) {
+      onToast(err?.message || "Не удалось подтвердить");
+    }
+  }
+
+  async function rejectTelegram(code: string) {
+    await post("/api/remote/telegram/reject", { code });
+    await loadRemote();
+  }
+
+  async function updateIdleLock() {
+    await put("/api/remote/settings", { idle_minutes: Number(idleMinutes) || 60 });
+    await loadRemote();
+    onToast("Таймер пробуждения ПК сохранён");
+  }
+
   async function updateVoice(patchBody: Record<string, unknown>) {
     voice = await put("/api/voice/settings", patchBody);
     onToast("Настройки голоса сохранены");
@@ -206,6 +327,7 @@
     loadConnections();
     loadPrefs();
     loadVoice();
+    loadRemote();
     loadPerms();
     loadDoctor();
     loadDocs();
@@ -237,7 +359,7 @@
     </header>
 
     <div class="flex gap-1 px-4 py-2 border-b overflow-x-auto text-xs" style="border-color:var(--line)">
-      {#each [["connections", "Подключения (API + MCP)"], ["memory", "Память и правила"], ["voice", "Голос"], ["security", "Безопасность и доступы"], ["doctor", "Доктор"], ["help", "Помощь"]] as [id, label]}
+      {#each [["connections", "Подключения (API + MCP)"], ["memory", "Память и правила"], ["voice", "Голос"], ["remote", "Телефон и Telegram"], ["security", "Безопасность и доступы"], ["doctor", "Доктор"], ["help", "Помощь"]] as [id, label]}
         <button
           type="button"
           class="px-3 py-1.5 rounded-xl whitespace-nowrap"
@@ -432,6 +554,175 @@
             </label>
           </section>
         {/if}
+
+      {:else if tab === "remote"}
+        <section class="flex flex-col gap-4 text-xs">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 class="font-semibold text-sm">Телефон (PWA), туннели и Telegram-бот (SPEC §9)</h3>
+              <p style="color:var(--soft)">Управляйте советом с телефона при включённом ПК. Все ключи хранятся в системном хранилище ОС.</p>
+            </div>
+            <button type="button" class="btn-sec text-xs" onclick={loadRemote}>Обновить статус</button>
+          </div>
+
+          {#if remoteState}
+            <!-- Wake Lock -->
+            <div class="p-3 rounded-xl border flex items-center justify-between flex-wrap gap-2" style="background:var(--card);border-color:var(--line)">
+              <div>
+                <strong>Запрет сна ПК (Wake Lock):</strong>
+                {remoteState.wake_lock?.active ? "активен" : "выключен (включится с туннелем/ботом)"}
+              </div>
+              <div class="flex items-center gap-2">
+                <span>Автоотключение (мин):</span>
+                <input type="number" min="5" max="720" class="w-20 px-2 py-1 rounded-lg border" style="background:var(--field);border-color:var(--line)" bind:value={idleMinutes} />
+                <button type="button" class="btn-sec text-xs" onclick={updateIdleLock}>Сохранить</button>
+              </div>
+            </div>
+
+            <!-- Tunnel & PWA QR -->
+            <div class="p-4 rounded-xl border flex flex-col gap-3" style="background:var(--card);border-color:var(--line)">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <h4 class="font-semibold">1. Мобильный PWA (Cloudflare Tunnel / Tailscale) + QR-привязка</h4>
+                <span class="px-2 py-0.5 rounded-full border" style="border-color:var(--line)">
+                  {remoteState.tunnel?.running ? `Активен: ${remoteState.tunnel.public_url}` : "Остановлен"}
+                </span>
+              </div>
+
+              <div class="grid md:grid-cols-3 gap-2">
+                <label class="flex flex-col gap-1">
+                  <span>Канал</span>
+                  <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tunnelMode}>
+                    <option value="quick">Cloudflare Quick (*.trycloudflare.com)</option>
+                    <option value="named">Cloudflare свой домен</option>
+                    <option value="tailscale">Tailscale (*.ts.net, без прокси)</option>
+                  </select>
+                </label>
+                {#if tunnelMode === "named"}
+                  <input class="px-2.5 py-2 rounded-xl border self-end" style="background:var(--field);border-color:var(--line)" bind:value={customDomain} placeholder="council.example.com" />
+                  <input type="password" class="px-2.5 py-2 rounded-xl border self-end" style="background:var(--field);border-color:var(--line)" bind:value={cfToken} placeholder={remoteState.tunnel?.has_cloudflare_token ? "Токен сохранён (оставьте пустым)" : "Токен Cloudflare Tunnel"} />
+                {:else if tunnelMode === "tailscale"}
+                  <input class="px-2.5 py-2 rounded-xl border self-end md:col-span-2" style="background:var(--field);border-color:var(--line)" bind:value={tailscaleHost} placeholder={remoteState.tunnel?.tailscale?.dns_name || "pc-name.tailnet.ts.net"} />
+                {:else}
+                  <div class="md:col-span-2 self-end" style="color:var(--soft)">
+                    cloudflared: <strong>{remoteState.tunnel?.cloudflared_installed ? "установлен" : "не найден в PATH"}</strong> · Tailscale: <strong>{remoteState.tunnel?.tailscale?.running ? remoteState.tunnel.tailscale.dns_name : "не запущен"}</strong>
+                  </div>
+                {/if}
+              </div>
+
+              <div class="flex flex-wrap gap-2 items-center">
+                {#if remoteState.tunnel?.running}
+                  <button type="button" class="btn-risk text-xs" disabled={remoteBusy} onclick={stopTunnel}>Остановить туннель</button>
+                {:else}
+                  <button type="button" class="btn-main text-xs" disabled={remoteBusy} onclick={startTunnel}>Запустить канал</button>
+                {/if}
+                <input class="px-2.5 py-1.5 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={pairDeviceName} placeholder="Имя телефона" />
+                <label class="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" bind:checked={pairAllowWrite} />
+                  <span>Разрешить запись</span>
+                </label>
+                <button type="button" class="btn-sec text-xs" onclick={generateQr}>Показать QR-код для входа</button>
+              </div>
+
+              {#if pairResult}
+                <div class="p-3 rounded-xl border flex flex-col sm:flex-row items-center gap-4" style="background:var(--bg);border-color:var(--line)">
+                  <div class="bg-white p-2 rounded-xl shrink-0">{@html pairResult.qr_svg}</div>
+                  <div class="flex flex-col gap-1.5 min-w-0">
+                    <div class="font-semibold">Отсканируйте QR-код на телефоне (действует 5 минут, одноразовый)</div>
+                    <div>PIN: <code>{pairResult.pin}</code></div>
+                    <div class="truncate" style="color:var(--soft)">{pairResult.pair_url}</div>
+                    <button type="button" class="btn-sec text-xs self-start" onclick={async () => { await navigator.clipboard.writeText(pairResult!.pair_url); onToast("Ссылка привязки скопирована"); }}>
+                      Скопировать ссылку
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </div>
+
+            <!-- Telegram Bot -->
+            <div class="p-4 rounded-xl border flex flex-col gap-3" style="background:var(--card);border-color:var(--line)">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <h4 class="font-semibold">2. Telegram-бот (Long Polling, без домена и туннеля)</h4>
+                <span class="px-2 py-0.5 rounded-full border" style="border-color:var(--line)">
+                  {remoteState.telegram?.running ? `Запущен (@${remoteState.telegram.bot_username || "bot"})` : "Остановлен"}
+                </span>
+              </div>
+
+              <div class="grid md:grid-cols-[1fr_220px_auto] gap-2">
+                <input type="password" class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tgToken} placeholder={remoteState.telegram?.has_token ? "Токен сохранён в keyring (введите новый для замены)" : "Токен бота от @BotFather"} />
+                <select class="px-2.5 py-2 rounded-xl border" style="background:var(--field);border-color:var(--line)" bind:value={tgPrivacyMode}>
+                  <option value="notifications_only">Приватный: только статусы и кнопки</option>
+                  <option value="full">Полный: переписка и голосовые .ogg</option>
+                </select>
+                <button type="button" class="btn-sec text-xs" onclick={saveTelegramConfig}>Сохранить</button>
+              </div>
+
+              {#if tgPrivacyMode === "full"}
+                <label class="flex items-center gap-2 cursor-pointer" style="color:var(--risk-text)">
+                  <input type="checkbox" bind:checked={tgFullConfirmed} />
+                  <span>Я понимаю, что тексты сообщений, ответов и голосовые будут проходить через серверы Telegram.</span>
+                </label>
+              {/if}
+
+              <div class="flex gap-2 items-center flex-wrap">
+                {#if remoteState.telegram?.running}
+                  <button type="button" class="btn-risk text-xs" disabled={remoteBusy} onclick={() => toggleTelegramBot(false)}>Остановить бота</button>
+                {:else}
+                  <button type="button" class="btn-main text-xs" disabled={remoteBusy} onclick={() => toggleTelegramBot(true)}>Запустить бота</button>
+                {/if}
+                {#if remoteState.telegram?.error}
+                  <span style="color:var(--risk-text)">⚠ {remoteState.telegram.error}</span>
+                {/if}
+              </div>
+
+              {#if remoteState.telegram?.pending_pairings?.length}
+                <div class="p-3 rounded-xl border flex flex-col gap-2" style="background:var(--bg);border-color:var(--main)">
+                  <strong style="color:var(--main)">Ожидают подтверждения на экране ПК:</strong>
+                  {#each remoteState.telegram.pending_pairings as p}
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <span><strong>{p.label}</strong> · код <code>{p.code}</code> ({p.created_at})</span>
+                      <div class="flex gap-1.5">
+                        <button type="button" class="btn-main text-xs" onclick={() => approveTelegram(p.code)}>Разрешить это устройство</button>
+                        <button type="button" class="btn-risk text-xs" onclick={() => rejectTelegram(p.code)}>Отклонить</button>
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+
+            <!-- Paired Devices -->
+            <div class="p-4 rounded-xl border flex flex-col gap-2" style="background:var(--card);border-color:var(--line)">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <h4 class="font-semibold">Привязанные устройства ({remoteState.devices?.length || 0})</h4>
+                {#if remoteState.devices?.length}
+                  <button type="button" class="btn-risk text-xs" onclick={async () => { await post("/api/remote/devices/revoke-all"); await loadRemote(); onToast("Все устройства отозваны"); }}>
+                    Отозвать все устройства
+                  </button>
+                {/if}
+              </div>
+              {#each remoteState.devices || [] as dev}
+                <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl border flex-wrap" style="background:var(--bg);border-color:var(--line)">
+                  <div>
+                    <strong>{dev.device_name}</strong>
+                    <span class="ml-1.5 opacity-75">[{dev.channel}]</span>
+                    {#if dev.telegram_user_id}<span class="ml-1 opacity-75">ID: {dev.telegram_user_id}</span>{/if}
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <label class="flex items-center gap-1 cursor-pointer">
+                      <input type="checkbox" checked={dev.allow_write} onchange={async (e) => { await patch(`/api/remote/devices/${dev.id}`, { allow_write: (e.target as HTMLInputElement).checked }); await loadRemote(); }} />
+                      <span>Запись</span>
+                    </label>
+                    <button type="button" class="btn-risk text-xs" onclick={async () => { await post(`/api/remote/devices/${dev.id}/revoke`); await loadRemote(); onToast("Устройство отозвано"); }}>
+                      Отозвать
+                    </button>
+                  </div>
+                </div>
+              {:else}
+                <p style="color:var(--soft)">Привязанных телефонов и Telegram-устройств пока нет.</p>
+              {/each}
+            </div>
+          {/if}
+        </section>
 
       {:else if tab === "security"}
         <section class="flex flex-col gap-3 text-xs">

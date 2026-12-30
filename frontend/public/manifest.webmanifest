@@ -1,0 +1,19 @@
+{
+  "name": "AI Council",
+  "short_name": "AI Council",
+  "description": "Your personal board of AI experts. Bring your own models, let them debate and build better solutions together.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#101215",
+  "theme_color": "#101215",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

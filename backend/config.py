@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "AI Council"
-APP_VERSION = "2.0.0-dev"
+APP_VERSION = "2.0.0"
 APP_ROOT = Path(__file__).resolve().parent.parent
 RESOURCE_ROOT = Path(getattr(sys, "_MEIPASS", APP_ROOT))
 DEFAULT_PORT = 4317

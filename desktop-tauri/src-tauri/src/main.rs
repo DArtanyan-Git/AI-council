@@ -1,4 +1,5 @@
-// Desktop shell: starts the Python backend, waits for its sign-in link and opens it in a native window.
+// Desktop shell: starts the Python backend, waits for its sign-in link, opens the native window,
+// and keeps the server alive in the system tray when a remote tunnel or Telegram bot is active (SPEC §9).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::error::Error;
@@ -7,9 +8,39 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct Backend(Mutex<Option<Child>>);
+
+fn data_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("AI_COUNCIL_DATA_DIR") {
+        if !override_dir.trim().is_empty() {
+            return PathBuf::from(override_dir);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("AI Council");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join("Library/Application Support/AI Council");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("ai-council");
+    }
+    PathBuf::from(".")
+}
+
+fn remote_access_active() -> bool {
+    data_dir().join("remote_active.flag").is_file()
+}
 
 fn backend_path(app: &AppHandle) -> Result<PathBuf, Box<dyn Error>> {
     let name = if cfg!(windows) { "council-sidecar.exe" } else { "council-sidecar" };
@@ -52,16 +83,65 @@ fn open_main_window(app: &AppHandle, payload: &str) -> Result<(), Box<dyn Error>
     let ready: serde_json::Value = serde_json::from_str(payload)?;
     let url: tauri::Url = ready["url"].as_str().ok_or("backend sent no url")?.parse()?;
     let port = url.port();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("AI Council")
         .inner_size(1420.0, 900.0)
         .min_inner_size(380.0, 560.0)
         // The app window never leaves the local server.
         .on_navigation(move |to| to.host_str() == Some("127.0.0.1") && to.port() == port)
         .build()?;
+    let win_handle = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            if remote_access_active() {
+                api.prevent_close();
+                let _ = win_handle.hide();
+            }
+        }
+    });
     if let Some(splash) = app.get_webview_window("splash") {
         splash.close()?;
     }
+    Ok(())
+}
+
+fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn Error>> {
+    let show_item = MenuItem::with_id(app, "show", "Открыть AI Council", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("AI Council")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if let Some(w) = tray.app_handle().get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
     Ok(())
 }
 
@@ -76,6 +156,7 @@ fn main() {
     tauri::Builder::default()
         .manage(Backend(Mutex::new(None)))
         .setup(|app| {
+            let _ = setup_tray(app.handle());
             if let Err(err) = start_backend(app.handle()) {
                 show_error(app.handle(), &format!("Не удалось запустить локальный сервер: {err}"));
             }
