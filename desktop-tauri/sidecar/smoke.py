@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,9 +43,13 @@ def explain(tmp: str, pids: list[int]) -> None:
             print(pid, p.status(), " ".join(p.cmdline())[:200], file=sys.stderr)
             if sys.platform == "darwin":
                 stacks = subprocess.run(["/usr/bin/sample", str(pid), "1", "-mayDie"], capture_output=True, text=True, errors="replace").stdout
-                print(stacks[:6000], file=sys.stderr)
-    for log in Path(tmp).rglob("*.log"):
-        print(f"--- {log.name}", log.read_text(encoding="utf-8", errors="replace")[-3000:], file=sys.stderr)
+                main = re.split(r"\n    \d+ Thread_", stacks.partition("Call graph:")[2])[1:2]
+                # Where the main thread stands is at the end of its branch
+                print("\n".join(line.lstrip(" +!:|")[:180] for line in "".join(main).splitlines()[-45:]), file=sys.stderr)
+    print("left:", [p.name for p in (Path(tmp) / "youWon").iterdir() if p.is_file()], file=sys.stderr)
+    for log in (Path(tmp) / "youWon" / "shell.log", Path(tmp) / "youWon" / "voice.log", *Path(tmp).glob("logs/*.log")):
+        if log.is_file():
+            print(f"--- {log.name}", log.read_text(encoding="utf-8", errors="replace")[-3000:], file=sys.stderr)
 
 
 def run(exe: Path, tmp: str) -> dict[str, float]:
