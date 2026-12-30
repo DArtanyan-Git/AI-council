@@ -324,6 +324,15 @@ func picture(_ w: Win?) throws -> CGImage {
     }
     return image
 }
+func scaled(_ image: CGImage, _ k: Double) throws -> CGImage {
+    let width = max(1, Int(Double(image.width) * k)), height = max(1, Int(Double(image.height) * k))
+    guard let c = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Fail("no memory for the picture") }
+    c.interpolationQuality = .high
+    c.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    guard let made = c.makeImage() else { throw Fail("no memory for the picture") }
+    return made
+}
 func capture(_ w: Win?, _ widest: Int) throws -> Dict {
     if let w = w {
         try check(w, input: false)
@@ -332,12 +341,8 @@ func capture(_ w: Win?, _ widest: Int) throws -> Dict {
         .map(processName).first(where: isProtected) { throw Fail("a protected application is open on screen: " + bad) }
     let image = try picture(w)
     let rect = w?.rect ?? CGDisplayBounds(CGMainDisplayID())
-    let k = min(1, Double(widest) / Double(image.width)), width = max(1, Int(Double(image.width) * k)), height = max(1, Int(Double(image.height) * k))
-    guard let c = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Fail("no memory for the picture") }
-    c.interpolationQuality = .high
-    c.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    guard let small = c.makeImage(), let jpeg = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
+    let small = try scaled(image, min(1, Double(widest) / Double(image.width))), width = small.width, height = small.height
+    guard let jpeg = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
         throw Fail("could not save the picture")
     }
     return ["image": jpeg.base64EncodedString(), "mime": "image/jpeg", "width": width, "height": height,
@@ -347,7 +352,10 @@ struct Line { let text: String; let rect: CGRect }
 func recognize(_ w: Win) throws -> [Line] {
     try check(w, input: false)
     if w.minimized { throw Fail("the window is minimized: restore it first") }
-    let image = try picture(w), r = w.rect
+    let r = w.rect
+    var image = try picture(w)
+    // On a display that is not Retina the letters are too small for the recognition, and it mixes the lines up
+    if Double(image.width) < Double(r.width) * 1.5 { image = try scaled(image, 2) }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     if #available(macOS 13.0, *) { request.automaticallyDetectsLanguage = true; request.recognitionLanguages = ["ru-RU", "en-US", "uk-UA"] }
