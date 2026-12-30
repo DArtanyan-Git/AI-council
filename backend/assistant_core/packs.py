@@ -34,6 +34,20 @@ BUNDLES: dict[str, dict[str, Any]] = {
     "punctuation": {"ru": ["stt-gigaam-v3-punct"], "en": []},
     "brain": {"ru": ["qwen3-4b-q4km"], "en": ["qwen3-4b-q4km"]},
 }
+# The site of the author gives 0.4 MB a second: half an hour for the Russian voice. The same files lie unpacked in a place that is fifty
+# times faster. It belongs to somebody else, so the sums below are of the files from the author's archive, and that one stays in reserve
+_FAST = "https://huggingface.co/drakulavich/vosk-tts-ru-0.9-multi/resolve/37c7b45a32b3fa62f3a2bbce89677080dcd2107f/"
+MIRRORS: dict[str, list[dict[str, Any]]] = {
+    "tts-vosk-ru-0.9": [
+        {"name": name, "url": _FAST + name, "bytes": size, "sha256": sha} for name, size, sha in (
+            ("bert/model.onnx", 654361598, "2e2f1740eaae5e29c2b4844625cbb01ff644b2b5fb0560bd34374c35d8a092c1"),
+            ("bert/vocab.txt", 1780720, "bbe5063cc3d7a314effd90e9c5099cf493b81f2b9552c155264e16eeab074237"),
+            ("model.onnx", 179314533, "0fa5a36b22a8bf7fe7179a3882c6371d2c01e5317019e717516f892d329c24b9"),
+            ("dictionary", 101431118, "2939e72c170bb41ac8e256828cca1c5fac4db1e36717f9f53fde843b00a220ba"),
+            ("config.json", 1518, "e155fb266a730e1858a2420442b465acf08a3236dffad7d1a507bf155b213d50"),
+        )
+    ],
+}
 RESERVE = 500 * 2**20  # bytes to leave free on the disk
 SAFE_NAME = re.compile(r"(?!\.{1,2}$)[\w.-]{1,120}")
 
@@ -133,6 +147,7 @@ class Downloads:
         self._now: dict[str, Any] | None = None
         self._errors: dict[str, str] = {}
         self._stop: set[str] = set()
+        self._scale = 1.0
         self._thread: threading.Thread | None = None
         self.on_ready: Callable[[str], None] = lambda _part: None
 
@@ -229,6 +244,8 @@ class Downloads:
     def _set(self, **fields: Any) -> None:
         with self._lock:
             if self._now:
+                if "done" in fields:
+                    fields["done"] = int(fields["done"] * self._scale)
                 self._now.update(fields)
 
     def _fetch(self, part: dict[str, Any]) -> None:
@@ -239,17 +256,18 @@ class Downloads:
             raise OSError("Не хватает места на диске")
         stopped = lambda: self._stopped(part["id"])  # noqa: E731
         place = _place(part, own_dir())
+        mirror = MIRRORS.get(part["id"])
+        if mirror and not archive.exists():
+            try:
+                self._scale = part["bytes"] / sum(f["bytes"] for f in mirror)  # unpacked files are larger than the archive
+                self._collect(mirror, loose, place, part["sha256"], stopped)
+                return
+            except (OSError, ValueError, httpx2.HTTPError):
+                pass  # what has come stays: without the network the archive fails too, and the next try goes on from here
+            finally:
+                self._scale = 1.0
         if part.get("files"):
-            loose.mkdir(exist_ok=True)
-            base = 0
-            for f in part["files"]:
-                assert SAFE_NAME.fullmatch(f["name"])
-                target = loose / f["name"]
-                if not (target.is_file() and target.stat().st_size == f["bytes"] and _sha256(target, stopped) == f["sha256"]):
-                    self._pull(f["url"], target.with_name(target.name + ".part"), f["bytes"], f["sha256"], base, stopped)
-                    os.replace(target.with_name(target.name + ".part"), target)
-                base += f["bytes"]
-            self._finish(loose, place, part["sha256"])
+            self._collect(part["files"], loose, place, part["sha256"], stopped)
             return
         self._pull(part["url"], archive, part["bytes"], part["sha256"], 0, stopped)
         if part.get("unpack"):
@@ -261,9 +279,24 @@ class Downloads:
             finally:
                 shutil.rmtree(unpacked, ignore_errors=True)
             archive.unlink(missing_ok=True)
+            shutil.rmtree(loose, ignore_errors=True)
         else:
             os.replace(archive, place)
             place.with_name(place.name + ".sha256").write_text(part["sha256"], encoding="utf-8")
+
+    def _collect(self, files: list[dict[str, Any]], loose: Path, place: Path, sha: str, stopped: Callable[[], bool]) -> None:
+        """A part that comes as separate files."""
+        loose.mkdir(exist_ok=True)
+        base = 0
+        for f in files:
+            assert all(SAFE_NAME.fullmatch(step) for step in f["name"].split("/"))
+            target = loose / f["name"]
+            target.parent.mkdir(exist_ok=True)
+            if not (target.is_file() and target.stat().st_size == f["bytes"] and _sha256(target, stopped) == f["sha256"]):
+                self._pull(f["url"], target.with_name(target.name + ".part"), f["bytes"], f["sha256"], base, stopped)
+                os.replace(target.with_name(target.name + ".part"), target)
+            base += f["bytes"]
+        self._finish(loose, place, sha)
 
     @staticmethod
     def _finish(ready: Path, place: Path, sha: str) -> None:

@@ -299,9 +299,8 @@ static class Hands
     {
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
         // Windows не даёт фоновому процессу забрать фокус: короткое нажатие Alt снимает запрет.
-        keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
-        keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-        bool ok = SetForegroundWindow(h);
+        bool ok = GetForegroundWindow() == h;
+        if (!ok) { keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); ok = SetForegroundWindow(h); }
         return new Dictionary<string, object> { { "focused", ok && GetForegroundWindow() == h }, { "window", Info(h) } };
     }
 

@@ -435,6 +435,24 @@ def test_download_goes_on_after_a_break_and_is_checked(shop):
         manager.start(["unknown"])
 
 
+def test_the_faster_place_is_asked_first_and_the_author_stays_in_reserve(shop, monkeypatch):
+    part, asked = shop
+    part.update(folder="p-folder", unpack="zip")
+    file = {"name": "bert/m.onnx", "url": part["url"], "bytes": part["bytes"], "sha256": part["sha256"]}
+    monkeypatch.setitem(packs.MIRRORS, "p", [file, {**file, "name": "m.onnx"}])
+    manager = packs.Downloads()
+    manager.start(["p"])
+    wait_for(part, manager, "ready")
+    assert (packs.find("p") / "bert" / "m.onnx").stat().st_size == part["bytes"] and len(asked) == 3
+    manager.remove("p")
+
+    monkeypatch.setitem(packs.MIRRORS, "p", [{**file, "sha256": "0" * 64}])  # another file lies there now
+    del part["folder"], part["unpack"]
+    manager.start(["p"])
+    wait_for(part, manager, "ready")
+    assert packs.find("p").is_file()
+
+
 def test_a_wrong_file_is_thrown_away(shop):
     part, _ = shop
     part["sha256"] = "0" * 64

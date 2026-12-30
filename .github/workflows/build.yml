@@ -44,9 +44,11 @@ jobs:
       - name: Install
         run: |
           npm ci --prefix desktop-ywon --no-audit --no-fund
+          npm ci --prefix frontend --no-audit --no-fund
+          npm run build --prefix frontend
           python -m pip install . psutil
       - name: Hands on the desktop
-        run: python desktop-ywon/smoke-hands.py --take-the-desktop
+        run: python desktop-ywon/smoke-hands.py --take-the-desktop pictures/hands
       - name: Character
         if: ${{ !cancelled() }}
         run: python desktop-ywon/smoke.py character pictures
@@ -74,6 +76,7 @@ jobs:
           retention-days: 7
           path: |
             pictures/**/*.png
+            pictures/**/*.jpg
             pictures/**/*.log
 
   desktop:

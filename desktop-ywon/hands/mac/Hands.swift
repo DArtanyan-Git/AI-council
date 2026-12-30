@@ -433,16 +433,50 @@ func write(_ c: Character) {
     }
     usleep(3000)
 }
+func focusedField(_ w: Win) -> AXUIElement? { element(AXUIElementCreateApplication(w.pid), "AXFocusedUIElement") }
+/// Puts the text in at the cursor. macOS corrects what is typed (a capital after a full stop, long dashes, its own spelling) and does not
+/// touch what is put in. Only the fields of macOS itself: pages and Electron keep their own text and may ignore this without an error.
+func insert(_ w: Win, _ part: String) -> Bool {
+    guard let field = focusedField(w), ["AXTextArea", "AXTextField", "AXComboBox"].contains(text(field, "AXRole")),
+          text(field, "AXSubrole") != "AXSecureTextField" else { return false }
+    var can: DarwinBoolean = false
+    guard AXUIElementIsAttributeSettable(field, "AXSelectedText" as CFString, &can) == .success, can.boolValue else { return false }
+    var up = element(field, "AXParent")
+    for _ in 0..<40 {
+        guard let e = up else { break }
+        if text(e, "AXRole") == "AXWebArea" { return false }
+        up = element(e, "AXParent")
+    }
+    let chosen = text(field, "AXSelectedText")
+    guard let old = attribute(field, "AXValue") as? String, w.active,
+          AXUIElementSetAttributeValue(field, "AXSelectedText" as CFString, part as CFString) == .success else { return false }
+    // Said "done" and changed nothing: then the text is typed with keys
+    return wait(300) { text(field, "AXValue") != old } || chosen == part
+}
 func typeText(_ w: Win, _ line: String) throws -> Dict {
     try check(w, input: true)
     guard line.utf16.count <= 2000 else { throw Fail("text too long") }
     guard focus(w) else { return ["typed": 0, "stopped": "the window did not come to the front"] }
-    var n = 0
-    for c in line {
+    var rest = Array(line.replacingOccurrences(of: "\r\n", with: "\n"))[...], n = 0, direct = true
+    while let c = rest.first {
         // The person has switched to another window: not a letter more
         if !w.active { return ["typed": n, "stopped": "the window lost focus"] }
-        if c == "\n" || c == "\r\n" { key(36) } else if c == "\t" { key(48) } else if c != "\r" { write(c) }
-        n += 1
+        if c == "\n" || c == "\t" { // these stay keys: they send a message or go to the next field
+            let field = direct ? focusedField(w) : nil, old = field.map { text($0, "AXValue") }
+            key(c == "\n" ? 36 : 48)
+            // A key waits in a queue and a text that is put in does not: it must not come first
+            if let field = field { wait(300) { text(field, "AXValue") != old || focusedField(w) != field } }
+        }
+        if c == "\n" || c == "\t" || c == "\r" { rest.removeFirst(); n += 1; continue }
+        let part = rest.prefix { $0 != "\n" && $0 != "\t" && $0 != "\r" }
+        rest = rest.dropFirst(part.count)
+        direct = direct && insert(w, String(part))
+        if direct { n += part.count; continue }
+        for c in part {
+            if !w.active { return ["typed": n, "stopped": "the window lost focus"] }
+            write(c)
+            n += 1
+        }
     }
     return ["typed": n]
 }
@@ -494,6 +528,7 @@ func click(_ w: Win, _ x: Double, _ y: Double, right: Bool = false, double: Bool
         for kind in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [CGEventType.leftMouseDown, .leftMouseUp] {
             guard let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: p, mouseButton: button) else { continue }
             e.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+            e.flags = [] // otherwise it takes the Command of the last shortcut with it, and a click means another thing
             e.post(tap: .cghidEventTap)
             usleep(20_000)
         }
@@ -509,7 +544,9 @@ func scroll(_ w: Win, _ direction: String, _ amount: Int) throws -> Dict {
     CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
     let clicks = max(1, min(20, amount)), step: Int32 = direction == "down" || direction == "right" ? -3 : 3, side = direction == "left" || direction == "right"
     for _ in 0..<clicks {
-        CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: side ? 0 : step, wheel2: side ? step : 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: side ? 0 : step, wheel2: side ? step : 0, wheel3: 0)
+        e?.flags = []
+        e?.post(tap: .cghidEventTap)
         usleep(15_000)
     }
     return ["scrolled": direction, "clicks": clicks]

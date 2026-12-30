@@ -1,5 +1,6 @@
 const {join,resolve}=require('node:path');
 const fs=require('node:fs');
+const {execFileSync}=require('node:child_process');
 const root=resolve(process.argv[2],'apps/desktop');
 const {build,buildSync}=require(join(root,'node_modules/esbuild'));
 const out=join(__dirname,'vendor');
@@ -209,5 +210,25 @@ fs.writeFileSync(join(out,'packs.json'),JSON.stringify({voice:catalog.VOICE_MODE
 // Computer control and push-to-talk: C# sources and the programs built from them by the original project
 const hands=join(__dirname,'hands');
 fs.mkdirSync(hands,{recursive:true});
-for(const d of ['hands','keys'])if(fs.existsSync(join(src,d)))for(const f of fs.readdirSync(join(src,d)).filter(f=>f.endsWith('.cs')))fs.copyFileSync(join(src,d,f),join(hands,f));
-for(const f of ['ywon-hands.exe','ywon-keys.exe'])fs.copyFileSync(join(root,'dist',f),join(hands,f));
+// Alt lifts the ban of Windows on taking the front. Pressed alone it also opens the menu of a window that is already there, and the menu
+// swallows the shortcut that follows. So a window in front is left alone, and otherwise a key that means nothing goes together with Alt
+const ALT='keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);';
+const CS={
+  'Screen.cs':[[`        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(h);`,`        if (GetForegroundWindow() == h) return;
+        ${ALT}
+        SetForegroundWindow(h);`]],
+  'Hands.cs':[[`        keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        bool ok = SetForegroundWindow(h);`,`        bool ok = GetForegroundWindow() == h;
+        if (!ok) { ${ALT} ok = SetForegroundWindow(h); }`]],
+};
+for(const d of ['hands','keys'])if(fs.existsSync(join(src,d)))for(const f of fs.readdirSync(join(src,d)).filter(f=>f.endsWith('.cs')))
+  fs.writeFileSync(join(hands,f),CS[f]?patched(join(src,d,f),CS[f]).contents:fs.readFileSync(join(src,d,f)));
+fs.copyFileSync(join(root,'dist','ywon-keys.exe'),join(hands,'ywon-keys.exe'));
+// The compiler and everything it needs are a part of Windows. The list is from build.mjs of the original
+const net=join(process.env.WINDIR,'Microsoft.NET','Framework64','v4.0.30319'),meta=join(process.env.WINDIR,'System32','WinMetadata');
+execFileSync(join(net,'csc.exe'),['-nologo','-optimize+','-target:exe','-lib:'+join(net,'WPF'),
+  ...['System.Web.Extensions','System.Drawing','System.Windows.Forms','System.Runtime','System.Runtime.WindowsRuntime','UIAutomationClient','UIAutomationTypes','WindowsBase'].map(n=>`-r:${n}.dll`),
+  ...['Foundation','Media','Graphics','Storage','Globalization'].map(n=>'-r:'+join(meta,`Windows.${n}.winmd`)),
+  '-out:'+join(hands,'ywon-hands.exe'),...['Hands','Screen','Area','Remote','Telegram'].map(n=>join(hands,n+'.cs'))],{stdio:'inherit'});

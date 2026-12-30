@@ -510,7 +510,8 @@ static partial class Screen4b
     static void Foreground(IntPtr h)
     {
         if (IsIconic(h)) ShowWindow(h, 9);
-        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        if (GetForegroundWindow() == h) return;
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
         SetForegroundWindow(h);
         for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) Thread.Sleep(25);
         if (GetForegroundWindow() != h) throw new ArgumentException("could not bring the window to the front; ask the human to click it");

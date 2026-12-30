@@ -1,6 +1,6 @@
 """The hands at work on a real desktop: windows, typing, keys, mouse, pictures, text recognition, sound, push-to-talk.
 
-    python desktop-ywon/smoke-hands.py --take-the-desktop
+    python desktop-ywon/smoke-hands.py --take-the-desktop [folder for the pictures]
 
 It takes the mouse and the keyboard for about a minute, so it is meant for a build machine. The same steps run on Windows and on a Mac."""
 import base64
@@ -70,6 +70,8 @@ class Desk:
         self.file = folder / "ywon-live.txt"
         self.file.write_text("\n".join(f"строка {i:03} line" for i in range(1, 201)), encoding="utf-8")
         self.id: dict[str, Any] = {}
+        self.pictures = Path(sys.argv[2] if len(sys.argv) > 2 else folder)
+        self.pictures.mkdir(parents=True, exist_ok=True)
 
     def windows(self) -> list[dict[str, Any]]:
         return self.hands("windows.list")
@@ -83,6 +85,9 @@ class Desk:
         return self.hands(op, **self.id, **args)
 
     def seen(self) -> str:
+        """The text on the picture. The picture stays for a person to look at."""
+        shot = self.do("screen.capture")
+        (self.pictures / f"window-{self.hands.count}.jpg").write_bytes(base64.b64decode(shot["image"]))
         return "\n".join(line["text"] for line in self.do("screen.read", mode="ocr")["lines"])
 
 
@@ -147,7 +152,8 @@ def _(d: Desk) -> str:
 def _(d: Desk) -> None:
     d.do("input.scroll", direction="down", amount=15)
     time.sleep(1)
-    assert "001" not in d.seen()
+    text = d.seen()
+    assert text and "001" not in text, text[:200]
     d.do("input.scroll", direction="up", amount=20)
     time.sleep(1)
     assert "001" in d.seen()
@@ -166,7 +172,8 @@ def _(d: Desk) -> None:
 
 @step("type over it in Russian and English, save")
 def _(d: Desk) -> str:
-    phrase = "Привет, Ywon! Ёж, їжак & 100% — готово"
+    # After a full stop and at the start of a line macOS likes to put a capital, and two hyphens become a dash
+    phrase = "проверка. без правок -- Привет, Ywon! Ёж, їжак & 100% — готово"
     started = time.monotonic()
     done = d.do("input.type", text=phrase + "\nвторая строка")
     spent = time.monotonic() - started
@@ -179,7 +186,7 @@ def _(d: Desk) -> str:
 
 @step("find the text among the elements of the window")
 def _(d: Desk) -> str:
-    items = d.do("screen.read")["items"]
+    items = d.do("screen.read", mode="a11y")["items"]
     assert any("Привет, Ywon!" in i.get("value", "") + i["name"] for i in items), items[:5]
     return f"{len(items)} elements"
 
