@@ -210,8 +210,12 @@ def test_a_copy_of_antigravity_that_is_damaged_too_is_passed_over(tmp_path, monk
     assert agy.find() == str(oldest)
 
 
-def test_a_program_that_falls_at_work_gives_way_to_its_other_copy(fake_cli, tmp_path, monkeypatch):
-    fake_cli("antigravity", code=3221225477)  # it says its version, but not a word of an answer
+@pytest.mark.parametrize("fall", [
+    {"code": 2, "stderr": "unexpected fault address 0x7ff7\nfatal error: fault"},
+    pytest.param({"code": 0xC0000005}, marks=pytest.mark.skipif(sys.platform != "win32", reason="a code of Windows")),
+])
+def test_a_program_that_falls_at_work_gives_way_to_its_other_copy(fall, fake_cli, tmp_path, monkeypatch):
+    fake_cli("antigravity", **fall)  # it says its version, but not a word of an answer
     agy = REGISTRY["antigravity"]
     exe, older = tmp_path / "agy.exe", tmp_path / "agy.exe.1.old"
     exe.write_text("new")
