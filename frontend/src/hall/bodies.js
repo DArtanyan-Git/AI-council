@@ -131,7 +131,7 @@ export function drawFace(body, f, st, t) {
   if (st.status === "quota") {
     g.lineWidth = 6; g.beginPath(); g.roundRect(84, 30, 80, 40, 10); g.stroke(); g.fillRect(170, 42, 7, 16);
     g.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(t * 1.6)); g.fillRect(92, 38, 14, 24); g.globalAlpha = 1;
-    g.font = '600 32px "Onest Variable",sans-serif'; g.textAlign = "center"; g.fillText(st.left || "пауза", FW / 2, 113);
+    g.font = '600 32px "Commissioner Variable",sans-serif'; g.textAlign = "center"; g.fillText(st.left || "пауза", FW / 2, 113);
   } else {
     const cy = 66 + f.lookY * 14 - f.talk * 12, open = clamp(f.eye, 0, 1.4);
     for (const s of [-1, 1]) {

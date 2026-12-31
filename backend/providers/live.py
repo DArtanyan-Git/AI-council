@@ -213,6 +213,23 @@ class ClaudeLive(LiveCli):
                 return
 
 
+class AntigravityLive(LiveCli):
+    """`agy` with a stream of questions. It takes its rules only together with the first question."""
+
+    def command(self) -> list[str]:
+        return self.provider.command(self.exe, self.req)
+
+    async def ask(self, parser: CliParser, req: TurnRequest) -> AsyncIterator[StreamEvent]:
+        text = req.prompt if self.turns else "\n\n".join([*self.req.system, req.prompt])
+        await self.send({"event": "user", "message": {"role": "user", "content": text}})
+        while True:
+            event = await self.receive()
+            for out in parser.feed(event):
+                yield out
+            if event.get("event") == "result":
+                return
+
+
 class CodexLive(LiveCli):
     """`codex app-server`: a thread that is not written to the disk."""
 

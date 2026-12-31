@@ -103,9 +103,9 @@ async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str,
         await _broadcast({"type": "memory_captured", **captured})
 
     answer = await _by_itself(text) if local else None
-    target, question = "", text
+    target, question, is_question = "", text, False
     if answer and answer.extra.get("agent"):
-        target, question, answer = answer.extra["agent"], answer.extra["text"], None
+        target, question, is_question, answer = answer.extra["agent"], answer.extra["text"], not answer.extra.get("task"), None
     if answer and answer.extra.get("command") == "stop_all":
         for task in list(_running):
             if task is not asyncio.current_task():
@@ -113,9 +113,9 @@ async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str,
         await _broadcast({"type": "assistant_stop_speaking"})
         return {"reply": "", "command": "stop_speaking", "captured": captured, "zero_tokens": True}
     clock.mark("route")
-    if target:
+    if target and local and not (is_question and target == computer.get_permissions()["target_mode"]):  # its question the attached agent answers itself, below
         try:
-            answer = Answer(delegate(question, target) if local else "", free=True)
+            answer = Answer(await give(question, target), free=True)
         except hands.HandsError as exc:
             raise DialogError(409, str(exc)) from exc
     if answer is None and local:
@@ -314,7 +314,17 @@ def _short_problem(text: str) -> str:
 
 # ---------- Long work ----------
 
-def delegate(task: str, agent: str = "") -> str:
+EARLY = 2.5  # seconds: a program that cannot start says so at once
+
+
+async def give(task: str, agent: str = "", confirm: hands.Confirm | None = None) -> str:
+    """A task goes straight to the AI app, one to one: into its window if it is open, otherwise to the same agent in the background."""
+    if commands.opens_in_app(agent):
+        return await commands.hand_over(agent, task, confirm)
+    return await delegate(task, agent)
+
+
+async def delegate(task: str, agent: str = "") -> str:
     """The full model works in the background and speaks when it is ready. The conversation goes on meanwhile."""
     own = storage.ensure_assistant_room()
     agent = agent.strip().lower()
@@ -327,25 +337,33 @@ def delegate(task: str, agent: str = "") -> str:
     order = [s for s in order if s["provider_id"] != f"http_{local_brain.APP}"]
     if not order:
         raise hands.HandsError("Для долгой работы нужна подключённая модель: «Настройки → Подключения».")
-    seat = order[0]
-    name = companion.TARGETS[agent].name if agent else connections.resolve(seat["provider_id"]).name
+    names = [companion.TARGETS[agent].name if agent else connections.resolve(s["provider_id"]).name for s in order]
+    name, early = names[0], True
 
-    async def work() -> None:
-        clock = talk.Clock()
-        try:
-            answer = await _ask_seat(own, own, seat, task, True, 0, clock, None, quick=False, seat_key=f"{SEAT}-{uuid.uuid4().hex[:6]}")
-            text = answer.text
-        except DialogError as exc:
-            answer, text = Answer(""), f"{name} не справился: {exc}"
-        except asyncio.CancelledError:
-            return
-        saved = storage.add_message(own["id"], answer.seat_id, name, text, via="assistant", round_num=0, meta={"timing": clock.done()})
+    async def work() -> str:
+        nonlocal name
+        clock, answer, problems = talk.Clock(), None, []
+        for name, seat in zip(names, order):
+            try:
+                answer = await _ask_seat(own, own, seat, task, True, 0, clock, None, quick=False, seat_key=f"{SEAT}-{uuid.uuid4().hex[:6]}")
+                break
+            except DialogError as exc:
+                problems.append(f"{name} не справился: {exc}")
+        if not answer and early:
+            return "\n".join(problems)  # whoever asked is still here and tells it. Two answers would contradict each other
+        saved = storage.add_message(own["id"], answer.seat_id if answer else SEAT, name if answer else NAME, answer.text if answer else "\n".join(problems),
+                                    via="assistant", round_num=0, meta={"timing": clock.done()})
         await _broadcast({"type": "assistant_message_created", "message": saved})
         await _broadcast({"type": "rooms_updated"})
+        return ""
 
     job = asyncio.get_running_loop().create_task(work())
     _running.add(job)
     job.add_done_callback(_running.discard)
+    await asyncio.wait({job}, timeout=EARLY)
+    early = False
+    if job.done() and not job.cancelled() and (problem := job.result()):
+        raise hands.HandsError(problem)
     return f"{name} работает над этим. Скажу, когда будет готово."
 
 

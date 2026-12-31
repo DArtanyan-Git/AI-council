@@ -45,6 +45,7 @@
   } from "./lib/types";
 
   import MessageCard from "./components/MessageCard.svelte";
+  import ToolTrail from "./components/ToolTrail.svelte";
   import VerdictCard from "./components/VerdictCard.svelte";
   import TimelineRail, { type TimelineMark } from "./components/TimelineRail.svelte";
   import RoomDrawer from "./components/RoomDrawer.svelte";
@@ -89,6 +90,7 @@
   let allModels = $state<any[]>([]);
   let wsConnected = $state(false);
   let portraits = $state<Record<string, string>>({});
+  let portraitsLoading = $state(true);
 
   // Live hall + streaming state
   let liveSeats = $state<Record<string, LiveSeatState>>({});
@@ -338,7 +340,12 @@
     } else if (ev.type === "tool_event") {
       const sid = ev.seat_id;
       const cur = liveSeats[sid] || freshSeatState();
-      liveSeats = { ...liveSeats, [sid]: { ...cur, tools: [...cur.tools.slice(-8), ev.tool] } };
+      const running = ev.phase === "call";
+      // The result belongs to the step that has already been shown
+      const at = running ? -1 : cur.tools.findIndex((x) => x.running && x.name === ev.tool.name && x.detail === ev.tool.detail);
+      const step = { ...ev.tool, running };
+      const tools = at < 0 ? [...cur.tools.slice(-299), step] : cur.tools.map((x, i) => (i === at ? step : x));
+      liveSeats = { ...liveSeats, [sid]: { ...cur, tools } };
     } else if (ev.type === "message_created" && ev.message) {
       const msg: Message = ev.message;
       if (!messages.some((m) => m.id === msg.id)) {
@@ -1273,6 +1280,7 @@
           {t}
           onToggleCompact={() => { hallCompact = !hallCompact; saveUiPrefs({ hall_compact: hallCompact }); }}
           onPortraitsReady={(p) => (portraits = p)}
+          bind:loadingCast={portraitsLoading}
         />
         {:catch}
           <p role="alert">{t.ui.hallUnavailableYouCanStillJoin}</p>
@@ -1353,6 +1361,7 @@
                         message={msg}
                         seat={activeRoom.seats.find((s) => s.id === msg.sender)}
                         portrait={portraits[msg.sender]}
+                        portraitLoading={mode === "council" && portraitsLoading}
                         roomId={activeRoom.id}
                         {t}
                         collapsible={mode === "council" && feedView === "columns" && block.messages.length > 1}
@@ -1374,20 +1383,12 @@
                 {#each activeStreamingSeats as s (s.id)}
                   {@const st = liveSeats[s.id]}
                   <article class="reply-card">
-                    <div class="flex items-center gap-2">
-                      <span class="w-2.5 h-2.5 rounded-full animate-pulse" style:background={s.color || "var(--main)"}></span>
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="w-2.5 h-2.5 rounded-full animate-pulse shrink-0" style:background={s.color || "var(--main)"}></span>
                       <strong class="text-sm">{s.name}</strong>
-                      <small>{st.status === "speaking" ? t.ui.writing : st.detail || t.ui.thinking}</small>
+                      <small class="truncate">{st.status === "speaking" ? t.ui.writing : st.tools.length ? t.ui.thinking : st.detail || t.ui.thinking}</small>
                     </div>
-                    {#if st.tools.length}
-                      <div class="flex flex-wrap gap-1">
-                        {#each st.tools as tl}
-                          <span class="text-xs px-2 py-0.5 rounded-lg" style="background:var(--field);color:var(--soft)">
-                            {tl.name}{tl.detail ? `: ${tl.detail}` : ""}
-                          </span>
-                        {/each}
-                      </div>
-                    {/if}
+                    <ToolTrail tools={st.tools} {t} live />
                     {#if st.streamText}
                       <MarkdownView content={st.streamText} roomId={activeRoom.id} />
                     {/if}

@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import shutil
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, AsyncIterator, Iterator
 
 from .base import CouncilTools, Quota, StreamEvent, ToolUse, TurnRequest, Usage
 from .cli_common import CliParser, CliProvider, council_tool, existing_file, run_once, short
+from .live import AntigravityLive
 
 LEVEL = re.compile(r"-(none|low|medium|high|xhigh|max)$")
 WINDOW_LABELS = {"5h": "5 ч", "weekly": "7 дн"}
@@ -87,6 +90,10 @@ class AntigravityParser(CliParser):
             yield StreamEvent("text_delta", text=step["text_delta"])
 
 
+# The quick models by their family names, the quickest first. Hydrogen answers in 3–4 s, the default model in 10
+LIGHT = ("flash", "hydrogen", "helium")
+
+
 class AntigravityCli(CliProvider):
     id = "antigravity"
     name = "Antigravity"
@@ -105,15 +112,62 @@ class AntigravityCli(CliProvider):
         {"value": "max", "label": "Max"},
     ]
 
-    def find(self) -> str:
+    def __init__(self) -> None:
+        super().__init__()
+        self._looked_at: tuple[str, int, int] | None = None  # the file that has been tried, with its time and size
+        self._damaged = False
+        self._look_lock = asyncio.Lock()
+
+    def installed(self) -> str:
         local = os.environ.get("LOCALAPPDATA", "")
         return existing_file([
             str(Path(local) / "agy" / "bin" / "agy.exe") if local else "",
             shutil.which("agy") or "", shutil.which("agy.exe") or "",
         ])
 
+    def find(self) -> str:
+        exe = self.installed()
+        return (self._spare(exe) or exe) if self._damaged and self._looked_at == self._stamp(exe) else exe
+
+    @staticmethod
+    def _stamp(exe: str) -> tuple[str, int, int] | None:
+        try:
+            info = Path(exe).stat()
+            return exe, info.st_mtime_ns, info.st_size
+        except OSError:
+            return None
+
+    @staticmethod
+    def _spare(exe: str) -> str:
+        """The program updates itself and keeps the version before next to the new one: agy.exe.1798611140133323300.old."""
+        older = sorted(Path(exe).parent.glob(Path(exe).name + ".*.old"), key=lambda p: p.stat().st_mtime, reverse=True)
+        return str(older[0]) if older else ""
+
+    async def look_at(self) -> None:
+        """Its own update may come damaged, and then it falls at every start. Until the next update the version before works.
+        One quick start for each new file."""
+        exe = self.installed()
+        stamp = self._stamp(exe) if exe else None
+        async with self._look_lock:
+            if stamp and stamp != self._looked_at:
+                damaged = not await run_once([exe, "--version"])
+                self._looked_at, self._damaged = stamp, damaged
+
+    async def stream(self, req: TurnRequest) -> AsyncIterator[StreamEvent]:
+        await self.look_at()
+        async with aclosing(super().stream(req)) as events:
+            async for event in events:
+                if event.result and event.result.is_error and self._damaged and self.find() == self.installed():
+                    event.result.content = "Программа Antigravity CLI (agy) повреждена и не запускается. Установите её заново."
+                yield event
+
+    def live(self, req: TurnRequest) -> AntigravityLive | None:
+        exe = self.find()
+        return AntigravityLive(self, exe, req) if exe else None
+
     def quick(self, model: str, effort: str) -> tuple[str, str]:
-        light = next((m["value"] for m in self.models if "flash" in m["value"].lower()), "")
+        names = [m["value"] for m in self.models]
+        light = next((n for word in LIGHT for n in names if word in n.lower()), "")
         return model or light, "low"
 
     def parser(self, req: TurnRequest) -> AntigravityParser:
@@ -149,6 +203,7 @@ class AntigravityCli(CliProvider):
         return [*cmd, "-p="]
 
     async def list_models(self) -> list[dict[str, str]]:
+        await self.look_at()
         exe = self.find()
         models: dict[str, str] = {}
         for line in (await run_once([exe, "models"]) if exe else "").splitlines():
@@ -158,6 +213,7 @@ class AntigravityCli(CliProvider):
         return [*self.static_models, *({"value": v, "label": name} for v, name in models.items())]
 
     async def read_quotas(self) -> list[Quota]:
+        await self.look_at()
         exe = self.find()
         try:
             data = json.loads(await run_once([exe, "usage", "--json"]) if exe else "")

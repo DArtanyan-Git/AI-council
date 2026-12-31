@@ -15,8 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .. import config
-from ..desktop_processes import visible_programs
+from .. import config, desktop_processes
 
 NONE = "ai_council"
 
@@ -26,17 +25,18 @@ class Target:
     name: str
     exes: tuple[str, ...]  # programs whose open window means that the app is in use; the names without .exe are those of macOS
     cli: bool = False  # AI Council can ask it directly (cli_<id>)
+    new_chat: str = ""  # its own link that opens a new chat with the text already written. None of them sends it: Enter is ours
 
 
 TARGETS = {
-    "claude": Target("Claude", ("claude.exe", "claude"), True),
-    "codex": Target("Codex", ("codex.exe", "codex"), True),
-    "antigravity": Target("Antigravity", ("antigravity.exe", "antigravity ide.exe", "antigravity", "antigravity ide"), True),
+    "claude": Target("Claude", ("claude.exe", "claude"), True, "claude://claude.ai/new?q={}"),
+    "codex": Target("Codex", ("codex.exe", "codex", "chatgpt.exe", "chatgpt"), True, "codex://new?prompt={}"),
+    "antigravity": Target("Antigravity", ("antigravity.exe", "antigravity ide.exe", "antigravity", "antigravity ide"), True, "antigravity://open?prompt={}"),
     "cursor": Target("Cursor", ("cursor.exe", "cursor")),
     "vscode": Target("VS Code", ("code.exe", "code - insiders.exe", "visual studio code", "visual studio code - insiders")),
     "windsurf": Target("Windsurf", ("windsurf.exe", "windsurf")),
 }
-PING_TTL = 25.0  # the bridge reports every 8 seconds
+PING_TTL = 25.0  # the bridge reports every 3 seconds
 
 
 def link_file():
@@ -73,38 +73,46 @@ class Presence:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._pings: dict[int, tuple[str, bool, float]] = {}
-        self._seen: tuple[float, set[str]] = (-1e9, set())
+        self._pings: dict[int, tuple[str, float]] = {}
+        self._seen: tuple[float, dict[int, tuple[int, str]], set[int]] = (-1e9, {}, set())
 
-    def ping(self, agent: str, pid: int, visible: bool, gone: bool = False) -> None:
+    def ping(self, agent: str, pid: int, gone: bool = False) -> None:
         with self._lock:
             if gone:
                 self._pings.pop(pid, None)
             else:
-                self._pings[pid] = agent, visible, time.monotonic()
+                self._pings[pid] = agent, time.monotonic()
 
-    def _programs(self) -> set[str]:
-        at, names = self._seen
-        if time.monotonic() - at > 3:
-            names = visible_programs()
-            self._seen = time.monotonic(), names
-        return names
+    def _screen(self) -> tuple[dict[int, tuple[int, str]], set[int]]:
+        """Processes and the owners of open windows, looked at now: the character must leave right after its app."""
+        at, table, windows = self._seen
+        if time.monotonic() - at > 1:
+            table, windows = desktop_processes.processes(), desktop_processes.window_pids()
+            self._seen = time.monotonic(), table, windows
+        return table, windows
 
     def bridged(self, agent: str) -> bool:
         """An MCP bridge of this app is connected."""
         now = time.monotonic()
         with self._lock:
-            self._pings = {pid: p for pid, p in self._pings.items() if now - p[2] < PING_TTL}
-            return any(a == agent for a, _, _ in self._pings.values())
+            self._pings = {pid: p for pid, p in self._pings.items() if now - p[1] < PING_TTL}
+            return any(a == agent for a, _ in self._pings.values())
+
+    def has_window(self, agent: str) -> bool:
+        table, windows = self._screen()
+        return any(table[pid][1] in TARGETS[agent].exes for pid in windows if pid in table)
 
     def alive(self, agent: str) -> bool:
         if agent not in TARGETS:
             return False
-        if self.bridged(agent):
-            with self._lock:
-                if any(a == agent and visible for a, visible, _ in self._pings.values()):
-                    return True
-        return bool(self._programs() & set(TARGETS[agent].exes))
+        table, windows = self._screen()
+        if self.has_window(agent):
+            return True
+        if not self.bridged(agent):
+            return False
+        with self._lock:  # a program in a terminal has no window of its own
+            bridges = [pid for pid, (a, _) in self._pings.items() if a == agent]
+        return any(desktop_processes.host_visible(pid, table, windows) for pid in bridges)
 
 
 presence = Presence()

@@ -85,6 +85,7 @@ async def discuss(question: str, room: str = "", title: str = "") -> dict[str, A
     await server.ws_manager.broadcast({"type": "rooms_updated"})
     if not sent["round"].get("started"):
         raise ControlError(sent["round"].get("error") or "Совет сейчас занят: дождитесь ответов или остановите раунд.")
+    await server.ws_manager.broadcast({"type": "desktop_command", "command": "discussion", "room_id": target["id"]})
     return storage.get_room(target["id"]) or target
 
 

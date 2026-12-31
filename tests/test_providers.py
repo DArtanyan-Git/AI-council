@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 from backend import agents, storage
 from backend.providers import REGISTRY, StreamEvent, TurnRequest, Usage, cli_common
+from backend.providers import cli_antigravity
 from backend.providers.base import Quota
+from backend.providers.cli_antigravity import AntigravityCli
 
 # Shapes recorded from the real CLIs on 2026-12-29, shortened.
 CLAUDE = [
@@ -152,6 +156,46 @@ def test_resumed_session_counts_only_its_own_turn(fake_cli):
     fake_cli("claude", lines=[CLAUDE[0], {**CLAUDE[-1], "total_cost_usd": 0.2}])
     res = collect("claude", session_id="s1", session_totals={"cost_usd": 0.18})[-1].result
     assert res.usage.cost_usd == pytest.approx(0.02)
+
+
+def test_a_remark_after_a_background_command_does_not_replace_the_answer(fake_cli):
+    """A command left in the background has ended after the answer, and the CLI gave a second result in the same run."""
+    late = {**CLAUDE[-1], "result": "Фоновый поиск завершился.", "total_cost_usd": 0.2}
+    fake_cli("claude", lines=[*CLAUDE, late])
+    res = collect("claude")[-1].result
+    assert res.content == "heron\n\nФоновый поиск завершился." and res.usage.cost_usd == pytest.approx(0.2)
+    fake_cli("claude", lines=[*CLAUDE, {**late, "is_error": True, "result": "limit"}])
+    res = collect("claude")[-1].result
+    assert res.content == "heron" and not res.is_error
+
+
+def test_a_damaged_update_of_antigravity_is_replaced_by_the_version_before(tmp_path, monkeypatch):
+    agy = AntigravityCli()
+    exe, older, oldest = tmp_path / "agy.exe", tmp_path / "agy.exe.2.old", tmp_path / "agy.exe.1.old"
+    for i, file in enumerate((oldest, older, exe)):
+        file.write_text(file.name)
+        os.utime(file, (1000 + i, 1000 + i))
+    monkeypatch.setattr(agy, "installed", lambda: str(exe))
+    tried, answers = [], {}
+
+    async def run(cmd, *_, **__):
+        tried.append(cmd)
+        return answers.get(Path(cmd[0]).read_text(), "")
+
+    monkeypatch.setattr(cli_antigravity, "run_once", run)
+    for _ in range(2):
+        asyncio.run(agy.look_at())
+    assert agy.find() == str(older) and len(tried) == 1  # one try for a file
+    exe.write_text("the next update")  # it works again
+    answers["the next update"] = "1.7.0"
+    asyncio.run(agy.look_at())
+    assert agy.find() == str(exe)
+
+
+def test_the_quick_model_of_antigravity_is_known_under_its_new_names():
+    agy = AntigravityCli()
+    agy.models = [{"value": v, "label": v} for v in ("", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen")]
+    assert agy.quick("", "") == ("gemini-4-hydrogen", "low") and agy.quick("gemini-4-neon", "")[0] == "gemini-4-neon"
 
 
 def test_unknown_start_of_a_session_is_not_guessed(fake_cli):

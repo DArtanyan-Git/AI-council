@@ -1666,7 +1666,7 @@ class CouncilOrchestrator:
                 "max_handoffs": max_handoffs,
                 "duration_ms": sum(r.duration_ms for r in runs),
                 "usage": total_usage,
-                "tools": [asdict(t) for r in runs for t in r.tools][:60],
+                "tools": [asdict(t) for r in runs for t in r.tools][:300],
                 "sources": web_sources(runs, result.content, toolbox) if room["web_search_enabled"] else [],
                 "memory_citations": citations,
                 "changes": changes,

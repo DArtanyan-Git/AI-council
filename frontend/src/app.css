@@ -1,15 +1,14 @@
-@import "@fontsource-variable/onest";
-@import "@fontsource-variable/unbounded";
+@import "@fontsource-variable/commissioner";
 @import "tailwindcss";
 @import "./hall/palettes.css";
 
 /* Approved concept-b3 «Обсидиан, кость и нефрит» styles. Zero purple/indigo UI backgrounds or accents. */
 :root {
-  --ui: "Onest Variable", system-ui, -apple-system, sans-serif;
-  --display: "Unbounded Variable", system-ui, sans-serif;
-  --h1: 500 1.05rem/1.2 var(--display);
-  --h2: 500 1.2rem/1.2 var(--display);
-  --h2v: 500 1.45rem/1.25 var(--display);
+  --ui: "Commissioner Variable", system-ui, -apple-system, sans-serif;
+  --display: var(--ui);
+  --h1: 600 1.15rem/1.2 var(--display);
+  --h2: 600 1.3rem/1.2 var(--display);
+  --h2v: 600 1.6rem/1.25 var(--display);
   --r-s: 12px;
   --r-m: 20px;
   --gap: 1rem;
@@ -62,6 +61,10 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 .btn-sec { background: var(--active); color: var(--ink); font-weight: 500; padding: .5em .95em; white-space: nowrap; border-radius: var(--r-s); }
 .btn-risk { background: color-mix(in srgb, var(--risk) 18%, var(--card)); color: var(--risk-text); border: 1px solid color-mix(in srgb, var(--risk) 45%, transparent); font-weight: 600; }
 
+.ring { width: 18px; height: 18px; border-radius: 99px; border: 2px solid color-mix(in srgb, var(--soft) 30%, transparent); border-top-color: var(--main); animation: ring .9s linear infinite; }
+.ring-big { width: 34px; height: 34px; border-width: 3px; }
+@keyframes ring { to { transform: rotate(1turn); } }
+
 /* Hall 3D scene */
 .scene { position: relative; flex: none; background: radial-gradient(58% 74% at 50% 42%, var(--air), transparent 100%), var(--bg); overflow: hidden; border-bottom: 1px solid var(--line); }
 .scene::after { content: ""; position: absolute; inset: auto 0 0; height: 26%; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
@@ -75,7 +78,7 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
   position: absolute; z-index: 2; left: 0; bottom: .95rem;
   display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
   max-width: min(var(--slot, 146px), 156px);
-  padding: .24rem .5rem; border-radius: 10px;
+  padding: .22rem .42rem; border-radius: 10px;
   background: color-mix(in srgb, var(--bg) 78%, transparent);
   backdrop-filter: blur(8px);
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
@@ -83,17 +86,14 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 }
 .plate-compact .plate-name {
   display: flex; align-items: flex-start; gap: .32rem;
-  font: 500 .78rem/1.2 var(--display); color: var(--ink);
+  max-width: 100%; font: 600 clamp(.6rem, calc(var(--slot, 146px) * .1), .78rem)/1.25 var(--ui); color: var(--ink);
 }
-.plate-compact .plate-name span:last-child {
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow: hidden; word-break: break-word;
-}
+.plate-compact .plate-name b { min-width: 0; font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plate-compact .plate-dot {
   width: 7px; height: 7px; border-radius: 99px; flex: none; margin-top: .24rem;
 }
 .plate-compact .says {
-  max-width: 100%; font-size: .72rem; color: var(--soft);
+  max-width: 100%; font-size: clamp(.58rem, calc(var(--slot, 146px) * .092), .72rem); color: var(--soft);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .plate-compact[data-status="speaking"] .says { color: var(--ink); }
@@ -106,8 +106,8 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 
 /* Feed + Timeline Rail */
 .talk { position: relative; flex: 1; min-height: 0; display: flex; }
-.feed-wrap { flex: 1; overflow-y: auto; min-height: 0; padding: 0 3rem 0 calc(var(--rail) + .5rem); scroll-behavior: smooth; }
-.feed { max-width: 1180px; margin: 0 auto; padding: 1rem 0 2rem; display: grid; gap: 1.5rem; }
+.feed-wrap { flex: 1; min-width: 0; overflow: hidden auto; min-height: 0; padding: 0 3rem 0 calc(var(--rail) + .5rem); scroll-behavior: smooth; }
+.feed { max-width: 1180px; margin: 0 auto; padding: 1rem 0 2rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; } /* a long line inside must wrap and not widen the feed */
 .scroll-nav-btns {
   position: absolute; right: .65rem; bottom: 1rem; z-index: 15;
   display: flex; flex-direction: column; gap: .35rem;
@@ -134,7 +134,7 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 }
 
 /* Cards & Replies */
-.reply-card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: .6rem; transition: border-color .15s, box-shadow .15s; }
+.reply-card { min-width: 0; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: .6rem; transition: border-color .15s, box-shadow .15s; }
 .reply-card.disagree, .reply-card.partial { border-color: color-mix(in srgb, var(--risk) 38%, var(--line)); }
 .reply-card.agree { border-color: color-mix(in srgb, var(--ok) 38%, var(--line)); }
 .reply-card.collapsed-card { height: 268px; overflow: hidden; }
@@ -142,8 +142,8 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 .card-content-wrap.is-clamped { max-height: 155px; overflow: hidden; mask-image: linear-gradient(#000 62%, transparent 100%); -webkit-mask-image: linear-gradient(#000 62%, transparent 100%); }
 .reply-card.expanded-full { grid-column: 1 / -1; order: -1; border-color: color-mix(in srgb, var(--main) 55%, var(--line)); box-shadow: 0 10px 30px #0003; }
 .replies-grid.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--gap); align-items: stretch; }
-.replies-grid.feed { display: grid; gap: var(--gap); max-width: 78ch; }
-.ask-bubble { background: var(--active); color: var(--ink); padding: .85rem 1.15rem; border-radius: 20px 20px 4px 20px; max-width: 70ch; margin-left: auto; }
+.replies-grid.feed { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); max-width: 78ch; }
+.ask-bubble { background: var(--active); color: var(--ink); overflow-wrap: anywhere; padding: .85rem 1.15rem; border-radius: 20px 20px 4px 20px; max-width: 70ch; margin-left: auto; }
 .verdict-card {
   display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 1.5rem; align-items: center;
   background: var(--card); padding: 1.5rem; border-radius: 24px;
@@ -151,12 +151,13 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 }
 
 /* Zero-Broken-Blocks Markdown & Artifacts */
-.md-body { word-break: break-word; }
+.md-body { min-width: 0; overflow-wrap: anywhere; }
+.md-body th, .md-body td { overflow-wrap: break-word; } /* a table scrolls in its own frame instead of breaking words */
 .md-body p { margin: .45rem 0; }
 .md-body p:first-child { margin-top: 0; }
 .md-body p:last-child { margin-bottom: 0; }
-.md-body h1, .md-body h2, .md-body h3 { font-family: var(--display); font-weight: 500; margin: .9rem 0 .4rem; line-height: 1.3; }
-.md-body h1 { font-size: 1.18rem; } .md-body h2 { font-size: 1.05rem; } .md-body h3 { font-size: .96rem; }
+.md-body h1, .md-body h2, .md-body h3 { font-family: var(--display); font-weight: 600; margin: .9rem 0 .4rem; line-height: 1.3; }
+.md-body h1 { font-size: 1.3rem; } .md-body h2 { font-size: 1.16rem; } .md-body h3 { font-size: 1.04rem; }
 .md-body ul, .md-body ol { padding-left: 1.3rem; margin: .45rem 0; }
 .md-body li { margin: .2rem 0; }
 .md-body blockquote { border-left: 3px solid var(--main); padding: .2rem .85rem; margin: .6rem 0; color: var(--soft); background: color-mix(in srgb, var(--active) 45%, transparent); border-radius: 0 8px 8px 0; }
@@ -231,7 +232,7 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
   .scroll-nav-btns { right: .35rem; bottom: .7rem; }
   .composer-box { margin: .25rem .75rem 0; flex-wrap: wrap; }
   .composer-box textarea { flex: 1 0 100%; }
-  .replies-grid.columns { grid-template-columns: 1fr; }
+  .replies-grid.columns { grid-template-columns: minmax(0, 1fr); }
   .reply-card.collapsed-card { height: auto; max-height: 250px; }
   .statusline { padding: .25rem .85rem .55rem; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
 }

@@ -6,10 +6,10 @@ Ywon lives on top of your windows, answers to its name, speaks, and controls the
 
 | Attached to | When you see it |
 |---|---|
-| **AI Council** (default) | while the app window is open. When the window hides to the tray or closes, the character leaves too |
-| **Claude, Codex, Antigravity, Cursor, VS Code, Windsurf** | while that program is open. AI Council may stay closed: the character appears together with the program |
+| **AI Council** (default) | while the app runs, also minimized or in the tray. When you quit it, the character leaves too |
+| **Claude, Codex, Antigravity, Cursor, VS Code, Windsurf** | while that program is open. AI Council may stay closed: the character appears together with the program, alone, without the window or the icon of the council, and leaves a few seconds after the program is closed |
 
-By default the close button hides the app to the tray. To quit, use the menu of the tray icon. The switch is on the same Character page.
+By default the close button hides the app to the tray. To quit, use the menu of the tray icon: while the character is attached, it can close AI Council alone or together with the character. The switch is on the same Character page.
 
 After attaching, restart the chosen program once so that it finds the connection. The character becomes its eyes, ears and hands: the program can speak with its voice, ask you questions, look at the screen and press buttons, within the permissions you give.
 
@@ -28,6 +28,7 @@ Common commands are carried out at once, without the model.
 
 Call it by name, hold the talk key, or type.
 
+- **The attached program:** "give antigravity a task to write tests", "ask claude to check the code". If the window of Claude, Codex or Antigravity is open, the task appears there as a new chat and starts at once. If it is closed, the same agent works in the background and answers through the character. The council takes no part in it and opens only when you ask for a discussion.
 - **Council:** "start a discussion about which database to choose", "next round", "stop the council".
 - **App:** "open settings voice", "switch to dark theme".
 - **Computer:** "what windows are open", "open notepad", "make it quieter".

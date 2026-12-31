@@ -78,6 +78,7 @@ export interface ToolUse {
   detail: string;
   ok: boolean;
   url?: string;
+  running?: boolean; // only while the answer is being written
 }
 
 export interface UsageInfo {

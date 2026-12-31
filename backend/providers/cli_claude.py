@@ -92,13 +92,16 @@ class ClaudeParser(CliParser):
     def _result(self, ev: dict[str, Any]) -> None:
         res = self.result
         res.session_id = str(ev.get("session_id") or res.session_id)
-        res.content = str(ev.get("result") or "")
-        res.denied_actions = [
+        # A command left in the background ends after the answer, and the CLI speaks once more. That remark must not replace the answer
+        said, text = res.content.strip(), str(ev.get("result") or "").strip()
+        failed = ev.get("is_error") and not said
+        res.content = said if said and ev.get("is_error") else "\n\n".join(t for t in (said, text) if t)
+        res.denied_actions += [
             str(d.get("tool_name") or "tool") for d in ev.get("permission_denials") or [] if isinstance(d, dict)
         ]
-        if ev.get("is_error"):
+        if failed:
             reasons = [str(e) for e in ev.get("errors") or []]
-            self.error = res.content or "\n".join(reasons) or str(ev.get("subtype") or "error")
+            self.error = text or "\n".join(reasons) or str(ev.get("subtype") or "error")
         else:
             res.quota_exceeded = False
         u = ev.get("usage") or {}
@@ -108,11 +111,12 @@ class ClaudeParser(CliParser):
             total = {"cost_usd": float(ev["total_cost_usd"])}
             share = turn_share(total, res.session_totals, res.resumed)
             cost, res.session_totals = (share["cost_usd"] if share else None), total
-        res.usage = Usage(
+        used = Usage(
             int(u.get("input_tokens") or 0), int(u.get("cache_read_input_tokens") or 0),
             int(u.get("cache_creation_input_tokens") or 0), int(u.get("output_tokens") or 0),
             cost_usd=cost, is_estimated=self.billing == "subscription", billing=self.billing,
         )
+        res.usage = res.usage + used if res.usage else used
 
 
 class ClaudeCli(CliProvider):

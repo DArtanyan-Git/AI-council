@@ -7,8 +7,13 @@ permissions and the cards are in hands.py. None means that the phrase is a conve
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .. import memory, storage
 from . import character, companion, control, hands
@@ -64,6 +69,8 @@ async def council(text: str) -> dict[str, Any] | None:
     low = line.casefold().replace("ё", "е").strip(" .!?")
     if not low or len(line) > 4000 or not computer.get_permissions()["app_control"]:
         return None
+    if for_app := task_for_app(text):
+        return {"ok": True, "message": "", "agent": for_app[0], "text": for_app[1], "task": True}
     done: str | None = None
     room: dict[str, Any] | None = None
     if m := _DISCUSS.match(line):
@@ -191,7 +198,7 @@ async def _carry_out(route: dict[str, Any], text: str, confirm: hands.Confirm) -
     if kind == "runner":
         name = "antigravity" if route["runner"] == "gemini" else route["runner"]
         if route.get("text"):
-            return {"ok": True, "message": "", "agent": name, "text": route["text"]}
+            return {"ok": True, "message": "", "agent": name, "text": route["text"], "task": not is_question(clean(text)) and not is_question(route["text"])}
         return ok(await control.attach(name))
     if kind == "send":
         return ok(await press_enter())
@@ -302,7 +309,103 @@ async def screenshot(window: str, confirm: hands.Confirm) -> dict[str, Any]:
     return {"path": str(folder / name), "url": f"/api/uploads/{room}/{name}", "width": shot.get("width"), "height": shot.get("height")}
 
 
-# ---------- Typing into the window of the attached app ----------
+# ---------- A task for an AI app ----------
+
+_WHOM = r"(?P<who>клод\w*|claude|кодекс\w*|codex|антигравити|antigravity|агент\w*|программ\w*)"
+_WORK = r"(?:задач\w*|задани\w*)"
+_TASK = re.compile(
+    rf"^(?:(?:дай|поставь|отправь|передай|поручи|скинь|закинь|кинь|создай|напиши)\s+(?:(?:эту|новую|такую|ему|ещ[её]\s+одну)\s+)?"
+    rf"(?:{_WORK}\s+(?:(?:в|для|на)\s+)?{_WHOM}|(?:в|для)?\s*{_WHOM.replace('who', 'whom')}\s+{_WORK})"
+    rf"|(?:поручи|передай|скажи|попроси|пусть)\s+{_WHOM.replace('who', 'whose')})"
+    rf"[\s,:—-]+(?:(?:что(?:бы)?|пусть)\s+)?(?:он[аи]?\s+)?(?P<task>.{{4,}})$", re.I | re.S)
+
+
+_TASK_EN = re.compile(r"^(?:give\s+(?P<who>claude|codex|antigravity|the\s+agent)\s+(?:a|the|this)\s+task|(?:ask|tell)\s+(?P<whose>claude|codex|antigravity|the\s+agent))"
+                      r"[\s,:—-]+(?:to\s+)?(?P<task>.{4,})$", re.I | re.S)
+
+
+def task_for_app(text: str) -> tuple[str, str] | None:
+    """"Дай задачу антигравити, чтобы он написал песенку" -> who and what. "Агенту" is the app the character is attached to."""
+    from . import computer
+
+    m = _TASK.match(clean(text)) or _TASK_EN.match(clean(text))
+    if not m:
+        return None
+    who = next(v for k, v in m.groupdict().items() if v and k != "task").casefold()
+    target = _target(who) if not re.match(r"агент|программ|the\s", who) else computer.get_permissions()["target_mode"]
+    return (target, m["task"].strip()) if target in companion.TARGETS and companion.TARGETS[target].cli else None
+
+
+_QUESTION = re.compile(r"\?\s*$|^(?:что|чем|как|почему|зачем|где|когда|кто|сколько|как(?:ой|ая|ое|ие)|есть\s+ли|спроси|узнай|расскажи|объясни)\b", re.I)
+
+
+def is_question(text: str) -> bool:
+    return bool(_QUESTION.search(text.strip()))
+
+
+def opens_in_app(target: str) -> bool:
+    """The task can appear in the window of the app: it is open, takes links with a text, and the hands may work."""
+    from . import computer
+
+    perms = computer.get_permissions()
+    return bool(target in companion.TARGETS and companion.TARGETS[target].new_chat and hands.available()
+                and perms[hands.PERMISSION["launch"]] and perms[hands.PERMISSION["input"]] and companion.presence.has_window(target))
+
+
+async def hand_over(target: str, task: str, confirm: hands.Confirm | None = None) -> str:
+    """The task appears in the app itself as a new chat, and the app works on it before the eyes of the user.
+    Without `confirm` the user has just asked for it in these very words."""
+    app = companion.TARGETS[target]
+    if confirm and not await confirm(f"Передать задачу в {app.name}?", [task]):
+        raise hands.Denied("Пользователь не разрешил передать задачу. Не повторяй и не ищи обход.")
+    before = await asyncio.to_thread(_newest_chat, target)
+    await asyncio.to_thread(_open_link, app.new_chat.format(quote(task[:6000], safe="")))
+    exes = {e.removesuffix(".exe") for e in app.exes}
+    for _ in range(40):  # the app comes to the front and draws the new chat
+        await asyncio.sleep(0.25)
+        window = await hands.helper.call("active")
+        if window and str(window.get("process", "")).casefold().removesuffix(".exe") in exes:
+            break
+    else:
+        raise hands.HandsError(f"{app.name} не вышел на передний план. Текст задачи ждёт в его новом чате: нажмите там ввод.")
+    await asyncio.sleep(1.2)
+
+    async def asked(_title: str, _details: list[str]) -> bool:
+        return True
+
+    await hands.tool("ywon_hotkey", {"window": window["hwnd"], "keys": "Enter"}, asked)
+    if before is None:
+        return f"Открыла в {app.name} новый чат с этой задачей и нажала ввод."
+    for _ in range(24):
+        await asyncio.sleep(0.25)
+        if (await asyncio.to_thread(_newest_chat, target) or 0) > before:
+            return f"Передала задачу в {app.name}: он начал новый чат."
+    return f"Открыла {app.name} с текстом задачи, но не вижу, что он начал. Проверьте новый чат и нажмите в нём ввод."
+
+
+def _newest_chat(target: str) -> float | None:
+    """When the app has last written to its chats. None: this app does not tell."""
+    folder = Path.home() / ".gemini" / "antigravity" / "conversations"
+    if target != "antigravity" or not folder.is_dir():
+        return None
+    return max((f.stat().st_mtime for f in folder.iterdir()), default=0.0)
+
+
+def _open_link(link: str) -> None:
+    if sys.platform != "win32":
+        subprocess.run(["/usr/bin/open", link], check=True, timeout=20, capture_output=True)
+    elif len(link) < 2000:
+        os.startfile(link)  # type: ignore[attr-defined]
+    else:  # Windows itself cuts long links. The program that is registered for them takes any length
+        import winreg
+
+        try:
+            line = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, rf"{link.split(':')[0]}\shell\open\command")
+        except OSError as exc:
+            raise hands.HandsError("Программа не принимает ссылки.") from exc
+        parts = [quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|(\S+)', line)]
+        subprocess.Popen([p.replace("%1", link) for p in parts], close_fds=True)
+
 
 _typed: dict[str, Any] = {}
 

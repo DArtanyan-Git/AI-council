@@ -286,8 +286,8 @@ def _server_runs() -> bool:
         return False
 
 
-def _ping(visible: bool, gone: bool = False) -> None:
-    _api("POST", "/api/desktop/presence", {"agent": AGENT_ID, "pid": os.getpid(), "visible": visible, "gone": gone}, timeout=3)
+def _ping(gone: bool = False) -> None:
+    _api("POST", "/api/desktop/presence", {"agent": AGENT_ID, "pid": os.getpid(), "gone": gone}, timeout=3)
 
 
 def _launch(command: list[str]) -> None:
@@ -313,13 +313,13 @@ def keep_character() -> None:
             visible = desktop_processes.host_visible()
             link = _link()
             if _server_runs():
-                _ping(visible)
+                _ping()
             elif link and visible and not was_visible:
                 _launch([str(part) for part in link["command"]])  # a second copy leaves at once: the port is taken
             was_visible = visible
         except Exception:  # the tools of the app must not suffer
             pass
-        time.sleep(8)
+        time.sleep(3)
 
 
 def offer_character() -> None:
@@ -356,7 +356,7 @@ def main() -> None:
         if _link():
             offer_character()
         threading.Thread(target=keep_character, daemon=True).start()
-        atexit.register(_ping, False, True)
+        atexit.register(_ping, True)
     mcp.run()
 
 

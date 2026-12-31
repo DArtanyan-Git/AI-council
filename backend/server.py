@@ -1778,7 +1778,6 @@ class DesktopSettingsReq(BaseModel):
 class PresenceReq(BaseModel):
     agent: Literal["claude", "codex", "antigravity", "cursor", "vscode", "windsurf"]
     pid: int
-    visible: bool = True
     gone: bool = False
 
 
@@ -1828,7 +1827,7 @@ async def api_set_desktop_settings(req: DesktopSettingsReq) -> dict[str, Any]:
 
 @app.post("/api/desktop/presence", dependencies=[Depends(_only_helper)])
 async def api_desktop_presence(req: PresenceReq) -> dict[str, Any]:
-    assistant_core.companion.presence.ping(req.agent, req.pid, req.visible, req.gone)
+    assistant_core.companion.presence.ping(req.agent, req.pid, req.gone)
     return {"ok": True}
 
 

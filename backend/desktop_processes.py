@@ -111,17 +111,13 @@ def processes() -> dict[int, tuple[int, str]]:
     return found
 
 
-def visible_programs() -> set[str]:
-    table = processes()
-    return {table[pid][1] for pid in window_pids() if pid in table}
-
-
-def host_visible() -> bool:
-    """Is the program that has started this process open on the screen? A program in a terminal is as visible as the terminal."""
+def host_visible(process: int = 0, table: dict[int, tuple[int, str]] | None = None, windows: set[int] | None = None) -> bool:
+    """Is the program that has started the process (this one by default) open on the screen? A program in a terminal is as visible
+    as the terminal. A process that is gone has nobody."""
     if not WIN and not MAC:
         return True
-    table, windows = processes(), window_pids()
-    pid, seen = table.get(os.getpid(), (0, ""))[0], set()
+    table, windows = processes() if table is None else table, window_pids() if windows is None else windows
+    pid, seen = table.get(process or os.getpid(), (0, ""))[0], set()
     while pid in table and pid not in seen:
         seen.add(pid)
         parent, name = table[pid]

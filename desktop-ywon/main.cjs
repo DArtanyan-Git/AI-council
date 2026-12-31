@@ -32,14 +32,16 @@ let settings={mode:'character',size:'medium',placement:'corner',corner:'bottom-r
   listenPauseMs:1500,punctuation:true,sayStress:{},pttKey:process.platform==='darwin'?'ralt':'capslock',talkHotkey:'Ctrl+Alt+Y',stopHotkey:'Ctrl+Alt+Q',address:'ty',userName:'',greet:true,celebrate:true};
 try{Object.assign(settings,JSON.parse(fs.readFileSync(configFile,'utf8')))}catch{}
 const character=JSON.parse(fs.readFileSync(join(assets,'character.json'),'utf8'));
-let origin='',overlay,overlayKind='',bubble,controller,quick,cards,marks,shell,voice,hands,drag,hit=false,composing=false,hover=false;
+let origin='',overlay,leaving,overlayKind='',own={width:0,height:0},bubble,controller,quick,cards,marks,shell,voice,hands,drag,hit=false,composing=false,hover=false;
 let wanted=process.env.COUNCIL_CHARACTER!=='',fullscreen=false,greeted=false,asking=false,crashes=[];
 let base='idle',speaking=false,height=140,memo={history:[],draft:''},locale='ru',lastActivity=Date.now(),mic={open:false,speaking:false,wake:false};
 const pending=new Map(),timers=[];
 const preload=n=>join(vendor,'preload-'+n+'.cjs');
 const area=o=>screen.getDisplayMatching(o).workArea;
 const alive=w=>!!w&&!w.isDestroyed();
-const anchor=()=>alive(overlay)&&overlay.isVisible()?overlay.getBounds():null;
+// The size asked for and not the one of the system: on a scaled display the window comes out a pixel or two larger, and a window
+// moved with its real size would grow a little with every step
+const anchor=()=>alive(overlay)&&overlay.isVisible()?{...overlay.getBounds(),...own}:alive(leaving)?leaving.getBounds():null;
 const send=(w,...args)=>{if(alive(w))w.webContents.send(...args)};
 const action=(...args)=>send(controller,'council:action',...args);
 const event=ev=>send(overlay,'ywon:event',ev);
@@ -90,27 +92,41 @@ function place(){
 }
 const kind=()=>settings.mode==='reactor'?'reactor':'overlay'+(settings.lowPower?'-low':'');
 function removeCharacter(){
-  const old=overlay;
-  overlay=undefined;overlayKind='';drag=null;hit=false;
+  const old=[overlay,leaving];
+  overlay=leaving=undefined;overlayKind='';drag=null;hit=false;
   quick.setAnchors(null);
-  old?.destroy();
+  for(const w of old)if(alive(w))w.destroy();
+}
+// Another size or look is another window. The old one stays on the screen until the new one has drawn itself
+function arrived(){
+  overlay.setOpacity(settings.opacity/100);
+  if(alive(leaving))leaving.destroy();
+  leaving=undefined;
+  event({type:'mic',...mic}); // what was sent while the page was loading is lost
+  setState(false);
 }
 function createCharacter(){
-  removeCharacter();
+  // Changed again before the new one has drawn itself: the one on the screen still stays
+  const ready=alive(overlay)&&overlay.isVisible()&&(overlay.arrived||!alive(leaving)),old=ready?overlay:alive(leaving)?leaving:undefined;
+  for(const w of [overlay,leaving])if(alive(w)&&w!==old)w.destroy();
+  overlay=undefined;leaving=old;drag=null;hit=false;
   const bounds=position(),w=overlay=floating('overlay',bounds.width,bounds.height);
-  overlayKind=kind();
+  overlayKind=kind();own={width:bounds.width,height:bounds.height};
+  w.arrived=false;
   w.setBounds(bounds);
-  w.setOpacity(settings.opacity/100);
+  w.setOpacity(old?0:settings.opacity/100); // two characters at once would be seen as a flicker
+  w.webContents.on('did-finish-load',()=>{w.measured=false}); // another character is another page
   w.webContents.once('did-finish-load',()=>{
     if(w!==overlay)return;
     if(!fullscreen)w.showInactive();
     place();
-    event({type:'mic',...mic});
+    setTimeout(()=>{if(w===overlay&&!w.arrived){w.arrived=true;arrived()}},overlayKind==='reactor'?500:4000); // the reactor does not report itself
     if(!greeted&&settings.greet){greeted=true;setTimeout(()=>event({type:'char-event',event:'wave'}),900)}
   });
   // The window of the character can fall together with the video driver. Three times a minute it comes back
   w.webContents.on('render-process-gone',(_,d)=>{
     if(w!==overlay)return;
+    removeCharacter();
     console.error('character window:',d.reason);
     crashes=crashes.filter(t=>Date.now()-t<60000).concat(Date.now());
     if(crashes.length>3){change({mode:'reactor'});notice(text('Видеокарта не справляется с 3D, включён реактор.','The graphics card cannot draw 3D, switched to the reactor.'))}
@@ -140,10 +156,10 @@ function apply(next){
   if(alive(overlay)&&overlayKind===kind()&&!drag){
     if(['size','placement','corner','freePos'].some(k=>JSON.stringify(before[k])!==JSON.stringify(settings[k]))){
       const b=position();
-      if(b.width!==overlay.getBounds().width)createCharacter();
+      if(b.width!==own.width||b.height!==own.height)createCharacter();
       else overlay.setBounds(b);
     }
-    overlay.setOpacity(settings.opacity/100);
+    if(!alive(leaving))overlay.setOpacity(settings.opacity/100);
   }
   event({type:'settings',settings:viewSettings()});
   if(!settings.bubbleShow&&!composing)bubble?.hide();
@@ -231,7 +247,8 @@ function characterItems(){
 }
 function menu(w,at,viewOnly=false){
   const items=viewOnly?viewItems():[...characterItems(),{type:'separator'},{label:text('Открыть AI Council','Open AI Council'),click:()=>action('open','assistant')},
-    {label:text('Стоп','Stop'),click:stopAll},{label:text('Скрыть до следующего запуска','Hide until the next start'),click:hideCharacter}];
+    {label:text('Стоп','Stop'),click:stopAll},{label:shell.alone()?text(`Закрыть до следующего запуска ${shell.desk.target_name||''}`.trim(),`Close until the next start of ${shell.desk.target_name||'the app'}`)
+      :text('Скрыть до следующего запуска','Hide until the next start'),click:hideCharacter}];
   Menu.buildFromTemplate(items).popup({window:w,...at});
 }
 // The same items in the tray, and the character itself: on or off
@@ -304,6 +321,7 @@ function from(name,window,fn){
 function command(ev){
   const c=ev.command;
   if(c==='open'&&mode!=='widget')shell.open(ev.section,ev.room_id);
+  if(c==='discussion'&&shell.alone())shell.open('council',ev.room_id); // the user has asked for the council, and it is closed
   else if(c==='hide_main')shell.hide();
   else if(c==='character'){wanted=!!ev.on;if(!wanted)voice.stop();refresh();shell.update({character:wanted})}
   else if(c==='mark')marks.show(ev.mark);
@@ -340,7 +358,13 @@ const handlers={
 function setup(){
   ipcMain.handle('ui:locale',()=>locale);
   ipcMain.handle('ywon:snapshot',()=>({settings:viewSettings(),state:state(),character}));
-  from('overlay:anchors',()=>overlay,a=>quick.setAnchors(a));
+  // On a scaled display a moved window is a pixel larger or smaller, and the page measures itself again, while the character still
+  // leans after the flight. The button would jump after every drag, so the points taken at rest hold until the page is another one
+  from('overlay:anchors',()=>overlay,a=>{
+    if(!a||!overlay.measured)quick.setAnchors(a);
+    if(!drag)overlay.measured=!!a;
+    if(!overlay.arrived){overlay.arrived=true;arrived()}
+  });
   from('overlay:hit',()=>overlay,h=>{hit=h;applyHit()});
   from('overlay:activity',()=>overlay,()=>{lastActivity=Date.now();if(base==='sleeping'){base='idle';setState()}});
   from('overlay:menu',()=>overlay,()=>menu(overlay,{}));

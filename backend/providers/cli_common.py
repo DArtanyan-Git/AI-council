@@ -40,7 +40,8 @@ def council_tool(name: str, args: dict[str, Any], ok: bool = True) -> ToolUse:
     return ToolUse(name, "running_tool", short(args.get("tool") or args.get("query")), ok)
 
 
-def short(text: Any, limit: int = 80) -> str:
+def short(text: Any, limit: int = 400) -> str:
+    """One line of what a tool does. The feed shows it only when the user opens the steps, so there is room for the whole command."""
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[: limit - 1] + "…"
 

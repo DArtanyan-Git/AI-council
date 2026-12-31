@@ -123,7 +123,7 @@
     desktop.onAction(async (action: string, data: any) => {
       try { await actions[action]?.(data); } catch (e: any) { notify(e.message); }
     });
-    const timer = setInterval(readState, 4000);
+    const timer = setInterval(readState, 1500); // the character leaves together with the app it is attached to
     const disconnect = connectWs(handle, connected => {
       if (!connected) return;
       reconcile().catch(e => notify(e.message));

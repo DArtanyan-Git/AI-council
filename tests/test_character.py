@@ -108,19 +108,33 @@ def test_installer_keeps_the_other_servers_and_refuses_a_file_it_does_not_unders
     assert not mcp_installer.install_mcp_for_app("vscode")["ok"] and path.read_text().startswith("{ // a comment")
 
 
-def test_presence_needs_a_visible_window_or_a_fresh_report(monkeypatch):
-    monkeypatch.setattr(companion, "visible_programs", lambda: set())
+def test_presence_needs_a_visible_window_or_a_terminal(monkeypatch):
+    """Pids: 10 the Claude app, 11 its bridge, 20 a terminal, 21 the Claude CLI in it, 22 its bridge."""
+    table = {10: (1, "claude.exe"), 11: (10, "pythonw.exe"), 20: (1, "wezterm.exe"), 21: (20, "claude-cli.exe"), 22: (21, "pythonw.exe"), 30: (1, "code.exe")}
+    windows: set[int] = set()
+    monkeypatch.setattr(desktop_processes, "WIN", True)
+    monkeypatch.setattr(desktop_processes, "processes", lambda: dict(table))
+    monkeypatch.setattr(desktop_processes, "window_pids", lambda: set(windows))
     p = companion.Presence()
-    assert not p.alive("claude")
-    p.ping("claude", 1, visible=False)
-    assert p.bridged("claude") and not p.alive("claude")  # Claude hides in the tray: the character goes with it
-    p.ping("claude", 2, visible=True)
-    assert p.alive("claude") and not p.alive("codex")
-    p.ping("claude", 2, visible=True, gone=True)
-    assert not p.alive("claude")
-    monkeypatch.setattr(companion, "visible_programs", lambda: {"code.exe"})
-    p._seen = (-1e9, set())
-    assert p.alive("vscode")
+
+    def alive(agent):
+        p._seen = (-1e9, {}, set())
+        return p.alive(agent)
+
+    assert not alive("claude")
+    p.ping("claude", 11)
+    assert p.bridged("claude") and not alive("claude")  # Claude hides in the tray: the character goes with it
+    windows.add(10)
+    assert alive("claude") and not alive("codex")
+    windows.clear()
+    p.ping("claude", 22)
+    assert not alive("claude")
+    windows.add(20)
+    assert alive("claude")  # the CLI is as visible as its terminal
+    del table[22], table[21]
+    assert not alive("claude")  # killed without a word: its last report does not keep the character
+    windows.add(30)
+    assert alive("vscode")
 
 
 def test_presence_and_agent_calls_are_only_for_helpers_of_the_attached_app(user, bearer, monkeypatch):
@@ -240,9 +254,100 @@ def test_a_conversation_is_not_taken_for_a_command():
         assert asyncio.run(commands.council(phrase)) is None, phrase
 
 
+def test_a_task_for_an_ai_app_is_understood(user):
+    computer.set_permissions({"target_mode": "codex"})
+    for phrase, expected in {
+        "Ювон, дай задачу антигравити, чтобы он написал песенку про кота": ("antigravity", "написал песенку про кота"),
+        "поставь задачу для Клода: проверь тесты": ("claude", "проверь тесты"),
+        "попроси кодекс исправить вёрстку": ("codex", "исправить вёрстку"),
+        "дай агенту задание убрать дубли": ("codex", "убрать дубли"),
+        "give antigravity a task to write tests": ("antigravity", "write tests"),
+        "ask the agent to check the code": ("codex", "check the code"),
+        "дай задачу курсору написать тест": None,  # it takes neither links nor questions
+        "дай мне задачу по математике": None,
+        "напиши задачу про поезда": None,
+    }.items():
+        assert commands.task_for_app(phrase) == expected, phrase
+    assert commands.is_question("что он сейчас делает") and not commands.is_question("напиши песенку")
+
+
+@pytest.fixture
+def antigravity_window(user, monkeypatch, tmp_path):
+    """The Antigravity app is open, and it starts a chat when Enter is pressed."""
+    computer.set_permissions({"target_mode": "antigravity", "open_links_apps": True, "input_control": True})
+    chats = tmp_path / ".gemini" / "antigravity" / "conversations"
+    chats.mkdir(parents=True)
+    did = []
+
+    async def call(op, **_):
+        return {"hwnd": 7, "process": "Antigravity"}
+
+    async def tool(name, args, confirm):
+        assert await confirm("", [])
+        did.append((name, args))
+        (chats / "new.pb").write_text("x")
+
+    monkeypatch.setattr(commands.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(hands, "available", lambda: True)
+    monkeypatch.setattr(companion.presence, "has_window", lambda _a: True)
+    monkeypatch.setattr(hands.helper, "call", call)
+    monkeypatch.setattr(hands, "tool", tool)
+    monkeypatch.setattr(commands, "_open_link", did.append)
+    return did
+
+
+def test_a_task_goes_into_the_window_of_the_open_app(antigravity_window, user, monkeypatch):
+    monkeypatch.setattr(dialog, "_ask_seat", lambda *_a, **_k: pytest.fail("the app itself does it"))
+    reply = user.post("/api/assistant/chat", json={"message": "дай задачу антигравити написать песенку"}).json()
+    link, enter = antigravity_window
+    assert link.startswith("antigravity://open?prompt=%D0%BD") and enter == ("ywon_hotkey", {"window": 7, "keys": "Enter"})
+    assert "он начал новый чат" in reply["reply"]
+
+
+def test_a_task_that_a_model_wants_to_give_is_shown_to_the_user_first(antigravity_window):
+    with pytest.raises(hands.Denied):
+        asyncio.run(dialog.give("удали всё", "antigravity", no))
+    assert not antigravity_window
+
+
+def test_a_program_that_cannot_start_is_told_at_once_and_only_once(user, monkeypatch):
+    own = storage.ensure_assistant_room()["id"]
+    seat = {"id": "s", "name": "A", "provider_id": "cli_antigravity"}
+    monkeypatch.setattr(dialog, "_order", lambda *_: [seat])
+    monkeypatch.setattr(dialog, "EARLY", 0.3)
+    pause = 0.0
+
+    async def broken(*_a, **_k):
+        await asyncio.sleep(pause)
+        raise dialog.DialogError(400, "упала")
+
+    monkeypatch.setattr(dialog, "_ask_seat", broken)
+    before = len(storage.get_messages(own))
+    with pytest.raises(hands.HandsError, match="Antigravity не справился: упала"):
+        asyncio.run(dialog.delegate("песенка", "antigravity"))
+    assert len(storage.get_messages(own)) == before  # whoever asked tells it
+    pause = 0.5
+
+    async def late():
+        said = await dialog.delegate("песенка", "antigravity")
+        await asyncio.sleep(0.5)
+        return said
+
+    assert "работает над этим" in asyncio.run(late())
+    assert [m["content"] for m in storage.get_messages(own)[before:]] == ["Antigravity не справился: упала"]
+
+
+def test_the_council_is_only_for_those_who_ask_for_it(user):
+    computer.set_permissions({"target_mode": "antigravity"})
+    assert "без совета" in awareness.facts() and "agent=antigravity" in awareness.facts()
+    computer.set_permissions({"target_mode": companion.NONE})
+    assert "без совета" not in awareness.facts()
+
+
 def test_a_phone_neither_commands_the_computer_nor_the_app(user, monkeypatch):
     monkeypatch.setattr(server.auth, "is_remote_host", lambda _h: True)
     monkeypatch.setattr(dialog, "_by_itself", lambda _t: pytest.fail("a phone must not run commands"))
+    monkeypatch.setattr(dialog, "_order", lambda *_: [])  # the real programs of this computer are not to be asked
     assert user.post("/api/assistant/chat", json={"message": "открой настройки голоса"}).status_code in (400, 409)
     box = toolbox.AssistantToolBox("room", yes, computer_too=False)
     names = {t.name for t in box.specs()}

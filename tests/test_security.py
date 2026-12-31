@@ -192,8 +192,8 @@ def test_cli_never_gets_write_flags_unless_full(agent, needles, mode, resume, mo
         return [ev async for ev in agents.REGISTRY[agent].stream(req)]
 
     assert asyncio.run(run())[-1].type == "error"
-    assert "dangerously" not in seen[0]
-    assert all(n in seen[0] for n in needles)
+    assert "dangerously" not in " ".join(seen)
+    assert all(n in seen[-1] for n in needles)  # the first start of a new file only asks for its version
 
 
 def test_sources_open_only_web_pages(user, monkeypatch):

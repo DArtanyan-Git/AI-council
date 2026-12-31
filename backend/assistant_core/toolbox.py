@@ -109,7 +109,7 @@ class AssistantToolBox(ToolBox):
         if name == "council_delegate":
             from . import dialog
 
-            return dialog.delegate(args["task"], args.get("agent", ""))
+            return await dialog.give(args["task"], args.get("agent", "").strip().lower(), self.confirm)
         if name == "council_round":
             return await control.round_action(args["action"], args.get("room", ""))
         if name == "council_read":

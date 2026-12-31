@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Brain, Check, ChevronDown, ChevronUp, Copy, Flag, Globe, Maximize2, Minimize2, Save } from "@lucide/svelte";
   import MarkdownView from "./MarkdownView.svelte";
+  import ToolTrail from "./ToolTrail.svelte";
   import { post } from "../lib/api";
   import type { Dict } from "../lib/i18n";
   import type { Message, Seat } from "../lib/types";
@@ -9,6 +10,7 @@
     message: Message;
     seat?: Seat;
     portrait?: string;
+    portraitLoading?: boolean;
     roomId: string;
     t: Dict;
     collapsible?: boolean;
@@ -23,6 +25,7 @@
     message,
     seat,
     portrait = "",
+    portraitLoading = false,
     roomId,
     t,
     collapsible = false,
@@ -39,6 +42,8 @@
 
   const stance = $derived(message.stance || message.meta?.stance || null);
   const verdict = $derived(stance?.verdict || "");
+  // Without a stance of its own the summary is only the beginning of the same answer
+  const summary = $derived(stance && stance.parsed_from_xml !== false ? stance.summary : "");
   const usage = $derived(message.meta?.usage || null);
   const sources = $derived(message.meta?.sources || []);
   const citations = $derived(message.meta?.memory_citations || []);
@@ -106,6 +111,8 @@
   <header class="flex items-center gap-2.5">
     {#if portrait}
       <img src={portrait} alt={message.sender_label} class="w-9 h-9 rounded-xl object-cover shrink-0" style="background:var(--field)" />
+    {:else if portraitLoading}
+      <span class="w-9 h-9 grid place-items-center shrink-0"><span class="ring" role="status" aria-label={t.ui.loading}></span></span>
     {:else}
       <div
         class="w-9 h-9 rounded-xl grid place-items-center font-semibold shrink-0"
@@ -180,13 +187,7 @@
   </header>
 
   {#if tools.length && !isCollapsed}
-    <div class="flex flex-wrap gap-1.5">
-      {#each tools.slice(0, 8) as tool}
-        <span class="text-xs px-2 py-0.5 rounded-lg" style="background:var(--field);color:var(--soft)">
-          {tool.ok ? "✓" : "✕"} {tool.name}{tool.detail ? `: ${tool.detail}` : ""}
-        </span>
-      {/each}
-    </div>
+    <ToolTrail {tools} {t} />
   {/if}
 
   <div class="card-content-wrap" class:is-clamped={isCollapsed}>
@@ -215,10 +216,10 @@
     </div>
   {/if}
 
-  {#if !isCollapsed && stance && (stance.summary || stance.risks?.length)}
+  {#if !isCollapsed && stance && (summary || stance.risks?.length)}
     <footer class="text-sm pt-2 border-t flex flex-col gap-1" style="border-color:var(--line)">
-      {#if stance.summary}
-        <div style="color:var(--soft)">{stance.summary}</div>
+      {#if summary}
+        <div style="color:var(--soft)">{summary}</div>
       {/if}
       {#if stance.risks?.length}
         {#each stance.risks as risk}

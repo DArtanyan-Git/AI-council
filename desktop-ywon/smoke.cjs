@@ -35,6 +35,32 @@ app.whenReady().then(async()=>{
   const after=await toggle();
   console.log('menu',before,after);
   assert(before>after);
+  // Dragged by hand: the same window of the same size all the way, the listening ring stays, the button goes along
+  overlay.webContents.send('ywon:event',{type:'mic',open:true,speaking:false,wake:true});
+  await check(()=>js(overlay,'document.getElementById("mic").classList.contains("on")'));
+  await js(overlay,'dispatchEvent(new Event("resize"))'); // the button gets its real place back
+  await wait(6000);
+  const real=screen.getCursorScreenPoint,from=overlay.getBounds(),hand={x:from.x+60,y:from.y+90},distance=async()=>bar.getBounds().x+await toggle()-overlay.getBounds().x;
+  screen.getCursorScreenPoint=()=>({...hand});
+  ipcMain.emit('overlay:drag',{sender:overlay.webContents},'start');
+  let away=0;
+  const eye=setInterval(()=>{if(overlay.isDestroyed()||!overlay.isVisible())away++},20);
+  for(let i=0;i<25;i++){hand.x+=12;hand.y+=2;await wait(30)}
+  await wait(100);
+  const gap=await distance();
+  ipcMain.emit('overlay:drag',{sender:overlay.webContents},'end');
+  await wait(6000); // the page has measured itself again
+  clearInterval(eye);
+  screen.getCursorScreenPoint=real;
+  assert(!away&&find('overlay.html')===overlay,'the character must not disappear after dragging');
+  const to=overlay.getBounds(),rest=await distance();
+  console.log('dragged',from,to,'button',gap,rest);
+  assert(Math.abs(to.x-from.x-300)<=2&&Math.abs(to.width-from.width)<=3&&Math.abs(to.height-from.height)<=3); // a scaled display rounds the size
+  assert(Math.abs(rest-gap)<=3,'the button must not jump');
+  assert(await js(overlay,'document.getElementById("mic").classList.contains("on")'),'the ring must stay');
+  overlay.setPosition(10,50);
+  ipcMain.emit('overlay:anchors',{sender:overlay.webContents},null);
+  await wait(300);
   await js(bar,'document.getElementById("toggle").click();document.querySelector("[data-act=write]").click()');
   await check(()=>bubble.isVisible());
   assert(bubble.getBounds().x>overlay.getBounds().x);
@@ -60,7 +86,7 @@ app.whenReady().then(async()=>{
   await select('Реактор');
   const reactor=await check(()=>find('reactor.html'));
   await check(()=>js(reactor,'!!window.__ywonReactor'));
-  assert(overlay.isDestroyed());
+  await check(()=>overlay.isDestroyed());
   await select('Большой');
   await check(()=>reactor.isDestroyed());
   await select('Персонаж');

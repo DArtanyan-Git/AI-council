@@ -20,6 +20,7 @@
     t: Dict;
     onToggleCompact: () => void;
     onPortraitsReady?: (portraits: Record<string, string>) => void;
+    loadingCast?: boolean;
   }
 
   let {
@@ -33,12 +34,12 @@
     t,
     onToggleCompact,
     onPortraitsReady,
+    loadingCast = $bindable(true),
   }: Props = $props();
 
   let stageEl: HTMLDivElement | null = null;
   let hall: any = null;
   let has3d = $state(true);
-  let loadingCast = $state(true);
   let anchors = $state<Record<string, number>>({});
   let portraits = $state<Record<string, string>>({});
   let lastSeatKey = "";
@@ -88,7 +89,7 @@
   }
 
   function syncSeats(force = false) {
-    if (!hall) return;
+    if (!hall || loadingCast) return; // nobody sits at the table until the real characters are here
     const key = room.seats.map((s, i) => `${s.id}:${seatHero(s, i)}:${s.color}:${hasCast}`).join("|");
     if (!force && key === lastSeatKey) return;
     lastSeatKey = key;
@@ -117,6 +118,7 @@
   }
 
   onMount(() => {
+    loadingCast = true;
     if (!stageEl) {
       loadingCast = false;
       return;
@@ -130,7 +132,6 @@
       has3d = hall.has3d;
       hall.setTheme(theme);
       hall.setCompact(compact || !has3d);
-      syncSeats(true);
       hall.start();
     } catch (err) {
       console.error("CouncilHall init failed:", err);
@@ -151,6 +152,7 @@
         });
     } else {
       loadingCast = false;
+      syncSeats(true);
     }
   });
 
@@ -189,14 +191,15 @@
 <section class="scene" class:compact={compact || !has3d} aria-label={t.councilMode}>
   <div class="stage" bind:this={stageEl} hidden={compact || !has3d} aria-hidden="true">
     {#if loadingCast && has3d}
-      <div class="absolute inset-0 grid place-items-center text-sm" style="color:var(--soft)">
+      <div class="absolute inset-0 z-10 grid place-content-center justify-items-center gap-3 text-sm" style="color:var(--soft)">
+        <span class="ring ring-big"></span>
         {t.ui.membersAreTakingTheirSeats}
       </div>
     {/if}
   </div>
 
   {#if !compact && has3d}
-    <div class="plates">
+    <div class="plates" hidden={loadingCast}>
       {#each room.seats as s (s.id)}
         {@const st = liveSeats[s.id]}
         <div
@@ -220,6 +223,8 @@
         <div class="chip" style:--c={s.color || FALLBACK_COLORS[idx % 5]}>
           {#if portraits[s.id]}
             <img src={portraits[s.id]} alt={s.name} />
+          {:else if loadingCast}
+            <span class="dot-avatar grid place-items-center"><span class="ring" role="status" aria-label={t.ui.loading}></span></span>
           {:else}
             <span class="dot-avatar grid place-items-center font-semibold text-sm">{s.name[0]}</span>
           {/if}
