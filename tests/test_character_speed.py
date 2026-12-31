@@ -352,5 +352,5 @@ def test_windows_and_processes_of_the_mac_are_seen():
 def test_the_package_takes_every_file_of_the_shell():
     spec = (ROOT / "desktop-tauri" / "sidecar" / "council-sidecar.spec").read_text(encoding="utf-8")
     here = {p.name for p in (ROOT / "desktop-ywon").iterdir() if p.suffix == ".cjs"}  # the .mjs are inside of the bundles in vendor
-    for name in here - {"postinstall.cjs", "sync.cjs", "smoke.cjs", "smoke-shell.cjs", "smoke-voice.cjs"}:
+    for name in here - {"postinstall.cjs", "sync.cjs", "smoke.cjs", "smoke-shell.cjs", "smoke-voice.cjs", "smoke-talk.cjs"}:
         assert f'"{name}"' in spec, name
