@@ -7,9 +7,9 @@ Ywon lives on top of your windows, answers to its name, speaks, and controls the
 | Attached to | When you see it |
 |---|---|
 | **AI Council** (default) | while the app runs, also minimized or in the tray. When you quit it, the character leaves too |
-| **Claude, Codex, Antigravity, Cursor, VS Code, Windsurf** | while that program is open. AI Council may stay closed: the character appears together with the program, alone, without the window or the icon of the council, and leaves a few seconds after the program is closed |
+| **Claude, Codex, Antigravity, Cursor, VS Code, Windsurf** | while that program is open. AI Council may stay closed: the character appears together with the program, alone, without the window or the icon of the council, and leaves a few seconds after the program is closed. If AI Council runs too, the character stays while at least one of the two is running |
 
-By default the close button hides the app to the tray. To quit, use the menu of the tray icon: while the character is attached, it can close AI Council alone or together with the character. The switch is on the same Character page.
+By default the close button hides the app to the tray. The character does not depend on that: minimize the window, restore it or hide it to the tray, and the character stays on the screen. To quit, use the menu of the tray icon: while the character is attached, it can close AI Council alone or together with the character. The switch is on the same Character page.
 
 After attaching, restart the chosen program once so that it finds the connection. The character becomes its eyes, ears and hands: the program can speak with its voice, ask you questions, look at the screen and press buttons, within the permissions you give.
 

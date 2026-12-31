@@ -122,6 +122,7 @@ class TurnResult:
     needs_auth: bool = False
     quota_exceeded: bool = False
     empty_response: bool = False
+    crashed: bool = False  # the program itself fell, whatever it was asked
     denied_actions: list[str] = field(default_factory=list)
     is_pass: bool = False
     pass_note: str = ""

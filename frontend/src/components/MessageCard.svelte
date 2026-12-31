@@ -92,7 +92,7 @@
   }
 </script>
 
-<div class="msg">
+<div class="msg" id={`msg-${message.id}`}>
 <article
   class="reply-card"
   class:agree={verdict === "agree"}

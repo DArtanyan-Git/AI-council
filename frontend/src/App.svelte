@@ -427,11 +427,13 @@
     });
   }
 
-  function toggleExpandCard(blockId: string, msgId: number) {
-    expandedByRound = {
-      ...expandedByRound,
-      [blockId]: expandedByRound[blockId] === msgId ? null : msgId,
-    };
+  /** The opened card is read from its beginning. The other one folds at the same moment, so the place is known only afterwards.
+      A folded card stays in sight. */
+  async function toggleExpandCard(blockId: string, msgId: number) {
+    const open = expandedByRound[blockId] !== msgId;
+    expandedByRound = { ...expandedByRound, [blockId]: open ? msgId : null };
+    await tick();
+    document.getElementById(`msg-${msgId}`)?.scrollIntoView({ behavior: "smooth", block: open ? "start" : "nearest" });
   }
 
   // Group messages into clean visual blocks (user asks + round groups)

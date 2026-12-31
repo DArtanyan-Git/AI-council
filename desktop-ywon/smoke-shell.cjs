@@ -68,8 +68,23 @@ app.whenReady().then(async()=>{
   clearInterval(eye);
   assert(looks>5&&!empty,`the character was away ${empty} times of ${looks}: ${seen.join(' | ')}`);
 
-  // Attached to an open program: the window is closed for good, the character stays
   assert.equal(await page('PUT','/api/assistant/permissions',{target_mode:process.env.COUNCIL_SMOKE_TARGET}),200);
+  await check(()=>shell.desk.attached&&shell.desk.alive);
+  // The window goes to the tray, and the attached program is closed long ago: AI Council runs, so the character stays
+  {
+    w.close();
+    await check(()=>!w.isDestroyed()&&!w.isVisible());
+    const {since,aliveAt,hosted}=shell;
+    Object.assign(shell,{since:0,aliveAt:0,hosted:()=>false});
+    shell.refresh();
+    await wait(1500);
+    assert(shell.characterAllowed()&&character()?.isVisible(),'the character must not leave together with the window');
+    Object.assign(shell,{since,aliveAt});delete shell.hosted;
+    shell.open();
+    await check(()=>w.isVisible());
+  }
+
+  // Attached to an open program: the window is closed for good, the character stays
   assert.equal(await page('PUT','/api/desktop/settings',{close_to_tray:false}),200);
   await check(()=>shell.desk.attached&&shell.desk.alive&&!shell.desk.close_to_tray);
   w.close();

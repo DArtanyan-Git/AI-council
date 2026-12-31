@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ import pytest
 from backend import agents, storage
 from backend.providers import REGISTRY, StreamEvent, TurnRequest, Usage, cli_common
 from backend.providers import cli_antigravity
-from backend.providers.base import Quota
+from backend.providers.base import Quota, TurnResult
 from backend.providers.cli_antigravity import AntigravityCli
 
 # Shapes recorded from the real CLIs on 2026-12-29, shortened.
@@ -176,7 +177,7 @@ def test_a_damaged_update_of_antigravity_is_replaced_by_the_version_before(tmp_p
         file.write_text(file.name)
         os.utime(file, (1000 + i, 1000 + i))
     monkeypatch.setattr(agy, "installed", lambda: str(exe))
-    tried, answers = [], {}
+    tried, answers = [], {older.name: "1.6.5"}
 
     async def run(cmd, *_, **__):
         tried.append(cmd)
@@ -185,11 +186,101 @@ def test_a_damaged_update_of_antigravity_is_replaced_by_the_version_before(tmp_p
     monkeypatch.setattr(cli_antigravity, "run_once", run)
     for _ in range(2):
         asyncio.run(agy.look_at())
-    assert agy.find() == str(older) and len(tried) == 1  # one try for a file
+    assert agy.find() == str(older) and len(tried) == 2  # one try for a file
     exe.write_text("the next update")  # it works again
     answers["the next update"] = "1.7.0"
     asyncio.run(agy.look_at())
     assert agy.find() == str(exe)
+
+
+def test_a_copy_of_antigravity_that_is_damaged_too_is_passed_over(tmp_path, monkeypatch):
+    """The spare one updates itself as well: on 2026-12-31 both the new file and the version before it were half written."""
+    agy = AntigravityCli()
+    exe, older, oldest = tmp_path / "agy.exe", tmp_path / "agy.exe.1.old", tmp_path / "agy.exe.1.old.2.old"
+    for i, file in enumerate((oldest, older, exe)):
+        file.write_text(file.name)
+        os.utime(file, (1000 + i, 1000 + i))
+    monkeypatch.setattr(agy, "installed", lambda: str(exe))
+
+    async def run(cmd, *_, **__):
+        return "1.6.5" if cmd[0] == str(oldest) else ""
+
+    monkeypatch.setattr(cli_antigravity, "run_once", run)
+    asyncio.run(agy.look_at())
+    assert agy.find() == str(oldest)
+
+
+def test_a_program_that_falls_at_work_gives_way_to_its_other_copy(fake_cli, tmp_path, monkeypatch):
+    fake_cli("antigravity", code=3221225477)  # it says its version, but not a word of an answer
+    agy = REGISTRY["antigravity"]
+    exe, older = tmp_path / "agy.exe", tmp_path / "agy.exe.1.old"
+    exe.write_text("new")
+    older.write_text("old")
+    planned = agy.command  # the script instead of these two files
+    monkeypatch.setattr(agy, "command", lambda _, req: planned(sys.executable, req))
+    monkeypatch.setattr(agy, "installed", lambda: str(exe))
+    monkeypatch.setattr(agy, "find", AntigravityCli.find.__get__(agy))
+    monkeypatch.setattr(agy, "_fallen", set())
+    monkeypatch.setattr(agy, "_looked_at", None)
+
+    async def run(*_, **__):
+        return "1.7.0"
+
+    monkeypatch.setattr(cli_antigravity, "run_once", run)
+    res = collect("antigravity")[-1].result
+    assert res.crashed and "упала" in res.content and "без текста" not in res.content
+    asyncio.run(agy.look_at())
+    assert agy.find() == str(older)
+
+
+def test_a_program_never_updates_itself_inside_a_turn():
+    """The update would be killed together with the group of the turn and leave half of a file."""
+    async def child():
+        proc = await cli_common.spawn([sys.executable, "-c", "import os;print(os.environ['AGY_CLI_DISABLE_AUTO_UPDATE'])"])
+        return (await proc.communicate(b""))[0].decode().strip()
+
+    assert asyncio.run(child()) == "1"
+
+
+def replies(monkeypatch, *results):
+    """One member asked once. Its provider gives these results one after another. Returns the message in the chat and the requests."""
+    room = storage.create_room(title="t")
+    seat_id = next(s["id"] for s in room["seats"] if s["provider_id"] == "cli_antigravity")
+    only(room["id"], seat_id)
+    storage.add_message(room["id"], "user", "Вы", "Какая база?", round_num=1)
+    left, asked = list(results), []
+
+    async def stream(req):
+        asked.append(req)
+        res = left.pop(0)
+        yield StreamEvent("error" if res.is_error else "done", result=res)
+
+    async def nothing(*_):
+        return None
+
+    monkeypatch.setattr(REGISTRY["antigravity"], "stream", stream)
+    monkeypatch.setattr(REGISTRY["antigravity"], "find", lambda: "agy")
+    monkeypatch.setattr(agents.CouncilOrchestrator, "refresh_quotas", nothing)
+    orchestrator = agents.CouncilOrchestrator(nothing)
+
+    asyncio.run(play_round(orchestrator, room["id"]))
+    assert not left, "not every attempt was made"
+    return [m for m in storage.get_messages(room["id"]) if m["sender"] == seat_id][-1], asked
+
+
+def test_a_member_that_failed_is_asked_again_until_it_answers(isolated_dirs, monkeypatch):
+    storage.init_db()
+    crash = TurnResult("antigravity", "упала", is_error=True, crashed=True)
+    empty = TurnResult("antigravity", "", is_error=True, empty_response=True, denied_actions=["Bash"], session_id="a1")
+    good = TurnResult("antigravity", "Я за SQLite", session_id="a2")
+    message, asked = replies(monkeypatch, crash, replace(crash), replace(good))  # also a first question, without an old session
+    assert message["content"] == "Я за SQLite" and not message["is_error"] and all("Какая база?" in r.prompt for r in asked)
+    message, asked = replies(monkeypatch, empty, replace(empty), replace(good))  # asked for a text, and then anew without the old session
+    assert message["content"] == "Я за SQLite" and [r.session_id for r in asked] == ["", "a1", ""]
+    message, _ = replies(monkeypatch, *(replace(empty) for _ in range(3)))
+    assert message["is_error"] and "три раза" in message["content"] and "Bash" in message["content"]
+    message, asked = replies(monkeypatch, TurnResult("antigravity", "Quota", is_error=True, quota_exceeded=True))
+    assert message["is_error"] and len(asked) == 1  # asking again would not help
 
 
 def test_the_quick_model_of_antigravity_is_known_under_its_new_names():

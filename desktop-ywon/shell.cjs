@@ -40,9 +40,9 @@ class Shell{
   windowOpen(){return !!this.main&&!this.main.isDestroyed()&&this.main.isVisible()}
   // The app the character is attached to is open. A gap of a moment (it swaps its windows) does not count
   hosted(){return this.desk.attached&&(this.desk.alive||Date.now()-this.aliveAt<GONE)}
-  inTray(){return !this.main||this.main.isDestroyed()||!this.main.isVisible()&&!this.main.isMinimized()}
-  // The character belongs to AI Council while it runs, also in the tray. An attached one leaves with its app, unless the window is here
-  characterAllowed(){return this.deps.mode==='widget'||this.hosted()||this.council&&!(this.desk.attached&&this.inTray())||Date.now()-this.since<GRACE}
+  // While AI Council runs, the character stays: the window may be open, minimized or in the tray, and the attached app open or closed.
+  // Without AI Council it lives and leaves with the attached app
+  characterAllowed(){return this.deps.mode==='widget'||this.council||this.hosted()||Date.now()-this.since<GRACE}
   // Only the character of an attached app is here
   alone(){return this.deps.mode!=='widget'&&!this.council}
   update(state){

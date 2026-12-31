@@ -1572,6 +1572,28 @@ class CouncilOrchestrator:
             result = await self._run_turn(room_id, seat, req, title)
         runs = [result]
 
+        async def anew(note: str) -> TurnResult:
+            """The same question in a new session with everything that has been said."""
+            nonlocal delivered_this_turn
+            full_prompt, delivered = _build_initial_prompt_tracked(
+                seat,
+                room,
+                valid_for_prompt,
+                round_num,
+                handoff_from=handoff_from,
+                consolidate_preface=consolidate_preface,
+                msg_budget=msg_budget,
+                compact_stances=compact_stances,
+            )
+            again = await self._run_turn(
+                room_id, seat,
+                replace(req, prompt=f"{full_prompt}\n\n{note}".strip(), session_id="", session_totals={}, history={}), title,
+            )
+            runs.append(again)
+            if not again.is_error:
+                delivered_this_turn = delivered
+            return again
+
         # If CLI returned an empty response because an action/tool was denied,
         # automatically nudge the same session once to answer in plain text!
         if result.empty_response:
@@ -1586,35 +1608,30 @@ class CouncilOrchestrator:
             )
             nudge_res = await self._run_turn(room_id, seat, nudge_req, title)
             runs.append(nudge_res)
-            if not nudge_res.empty_response:
-                result = nudge_res
-            else:
+            result = nudge_res
+            if result.is_error and not result.needs_auth and not result.quota_exceeded:
+                result = await anew("Ответь на это текстом сразу, без инструментов: всё нужное уже есть выше.")
+            if result.empty_response:
                 result = replace(
-                    nudge_res,
+                    result,
                     empty_response=False,
                     content=(
-                        f"**Инструмент ({denied_str}) здесь запрещён, и текстового ответа нет.**\n\n"
+                        f"**{seat['name']} три раза подряд не дал текста.** Последнее, что ему помешало: {denied_str}.\n\n"
                         f"Попробуйте переспросить напрямую: `{seat['mention_handle']}`."
                     ),
                 )
 
-        # If resume failed (not auth/quota/empty_response), retry once with a fresh full-context session
-        elif use_resume and result.is_error and result.session_broken and not result.needs_auth and not result.quota_exceeded:
-            full_prompt, delivered_this_turn = _build_initial_prompt_tracked(
-                seat,
-                room,
-                valid_for_prompt,
-                round_num,
-                handoff_from=handoff_from,
-                consolidate_preface=consolidate_preface,
-                msg_budget=msg_budget,
-                compact_stances=compact_stances,
-            )
-            retry_res = await self._run_turn(
-                room_id, seat, replace(req, prompt=full_prompt, session_id="", session_totals={}, history={}), title
-            )
-            runs.append(retry_res)
-            if not retry_res.is_error or retry_res.needs_auth or retry_res.quota_exceeded:
+        # Any other failure except the sign-in and the quota: once more in a new session, whether the old one was continued or not
+        elif result.is_error and result.session_broken and not result.needs_auth and not result.quota_exceeded:
+            done = any(t.status == "running_tool" for t in result.tools) and access_mode == "full"
+            for _ in range(2):  # a program that has fallen twice may still have another copy, see AntigravityCli.look_at
+                retry_res = await anew(
+                    "Предыдущая попытка ответить оборвалась посреди работы. Часть действий могла быть уже выполнена: "
+                    "сначала проверь это и не повторяй сделанное." if done else ""
+                )
+                if not retry_res.crashed:
+                    break
+            if not retry_res.is_error or retry_res.needs_auth or retry_res.quota_exceeded or retry_res.crashed:
                 result = retry_res
 
         # Auto-pause strictly on confirmed quota/rate-limit error (never on normal text!)

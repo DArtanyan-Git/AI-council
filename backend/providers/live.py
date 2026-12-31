@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator
 
 from .. import config
 from .base import StreamEvent, TurnRequest, Usage
-from .cli_common import SILENCE_TIMEOUT, CliParser, CliRun, launch
+from .cli_common import CHILD_ENV, SILENCE_TIMEOUT, CliParser, CliRun, launch
 
 if TYPE_CHECKING:
     from .cli_common import CliProvider
@@ -71,7 +71,7 @@ class LiveCli(ABC):
     async def start(self) -> None:
         folder = self.req.project_dir
         cwd = folder if folder and Path(folder).is_dir() else str(config.APP_ROOT)
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "COUNCIL_TURN": "1", **self.env}
+        env = {**os.environ, **CHILD_ENV, **self.env}
         self._launched = launch(self.command(), cwd, env, keep_children=False)
         self._proc = await self._launched.__aenter__()
         self._drain = asyncio.create_task(self._read_errors())

@@ -114,8 +114,9 @@ class AntigravityCli(CliProvider):
 
     def __init__(self) -> None:
         super().__init__()
-        self._looked_at: tuple[str, int, int] | None = None  # the file that has been tried, with its time and size
-        self._damaged = False
+        self._looked_at: tuple[str, int, int] | None = None  # the installed file that has been tried, with its time and size
+        self._works = ""  # the copy that starts, empty when none does
+        self._fallen: set[tuple[str, int, int] | None] = set()  # the copies that fell in the middle of their work
         self._look_lock = asyncio.Lock()
 
     def installed(self) -> str:
@@ -127,7 +128,7 @@ class AntigravityCli(CliProvider):
 
     def find(self) -> str:
         exe = self.installed()
-        return (self._spare(exe) or exe) if self._damaged and self._looked_at == self._stamp(exe) else exe
+        return self._works if self._works and self._looked_at == self._stamp(exe) else exe
 
     @staticmethod
     def _stamp(exe: str) -> tuple[str, int, int] | None:
@@ -138,27 +139,36 @@ class AntigravityCli(CliProvider):
             return None
 
     @staticmethod
-    def _spare(exe: str) -> str:
-        """The program updates itself and keeps the version before next to the new one: agy.exe.1798611140133323300.old."""
+    def _copies(exe: str) -> list[str]:
+        """The program updates itself and keeps the versions before next to the new one: agy.exe.1798611140133323300.old."""
         older = sorted(Path(exe).parent.glob(Path(exe).name + ".*.old"), key=lambda p: p.stat().st_mtime, reverse=True)
-        return str(older[0]) if older else ""
+        return [exe, *map(str, older)]
 
     async def look_at(self) -> None:
-        """Its own update may come damaged, and then it falls at every start. Until the next update the version before works.
-        One quick start for each new file."""
+        """Its own update may come damaged, and then it falls at every start. Until the next update the newest copy that starts
+        works instead: a version before may be damaged too. One quick start of a copy for each new file."""
         exe = self.installed()
         stamp = self._stamp(exe) if exe else None
         async with self._look_lock:
             if stamp and stamp != self._looked_at:
-                damaged = not await run_once([exe, "--version"])
-                self._looked_at, self._damaged = stamp, damaged
+                self._works = ""
+                for copy in self._copies(exe):
+                    if self._stamp(copy) not in self._fallen and await run_once([copy, "--version"]):
+                        self._works = copy
+                        break
+                self._looked_at = stamp
 
     async def stream(self, req: TurnRequest) -> AsyncIterator[StreamEvent]:
         await self.look_at()
+        exe = self.find()
         async with aclosing(super().stream(req)) as events:
             async for event in events:
-                if event.result and event.result.is_error and self._damaged and self.find() == self.installed():
-                    event.result.content = "Программа Antigravity CLI (agy) повреждена и не запускается. Установите её заново."
+                if event.result and event.result.crashed:
+                    if self._works:  # it starts, but falls at work: the next try goes to the copy before it
+                        self._fallen.add(self._stamp(exe))
+                        self._looked_at = None
+                    else:
+                        event.result.content = "Программа Antigravity CLI (agy) повреждена и не запускается. Установите её заново."
                 yield event
 
     def live(self, req: TurnRequest) -> AntigravityLive | None:

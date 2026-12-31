@@ -29,6 +29,14 @@ SILENCE_TIMEOUT = 240  # seconds without a single line of output
 MODELS_TTL = 12 * 3600.0
 MAX_LINE = 64 * 1024 * 1024  # one JSON line may carry a whole file that the agent has read
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+CRASH = re.compile(r"^(?:fatal error: |panic: |unexpected fault address )", re.M)
+CHILD_ENV = {
+    "PYTHONIOENCODING": "utf-8",
+    "COUNCIL_TURN": "1",
+    # Its background update lives in the group of the turn and is killed with it, half written: agy.exe never starts again.
+    # In a terminal of the user it updates itself as always.
+    "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+}
 
 
 def existing_file(candidates: list[str]) -> str:
@@ -55,7 +63,7 @@ async def spawn(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT if merge_errors else asyncio.subprocess.PIPE,
-        env=env if env is not None else {**os.environ, "PYTHONIOENCODING": "utf-8", "COUNCIL_TURN": "1"},
+        env=env if env is not None else {**os.environ, **CHILD_ENV},
         creationflags=CREATE_NO_WINDOW,
         start_new_session=True,  # own process group on macOS and Linux, see launch()
         limit=MAX_LINE,
@@ -223,7 +231,7 @@ class CliProvider(BaseProvider):
         res = parser.result
         exe = self.find()
         if not exe:
-            res.is_error = True
+            res.is_error, res.session_broken = True, False
             res.content = (
                 f"CLI для **{self.name}** не найден на компьютере. "
                 "Переключите агента в режим **MCP** в левой панели для подключения десктопного приложения."
@@ -271,7 +279,16 @@ class CliProvider(BaseProvider):
             )
             return
         res.quota_exceeded = res.quota_exceeded or is_quota_error(problem)
-        res.content = (problem or f"Агент завершил работу с кодом {run.returncode} без текста.")[:12000]
+        res.crashed = not parser.error and not res.quota_exceeded and fell(run)
+        if res.crashed:  # pages of its memory or nothing at all: neither tells the user anything
+            res.content = f"Программа {self.name} CLI упала и не ответила. Обычно помогает установить её заново. Код сбоя: {run.returncode}."
+        else:
+            res.content = (problem or f"{self.name} CLI закрылась и ничего не ответила. Код завершения: {run.returncode}.")[:12000]
+
+
+def fell(run: CliRun) -> bool:
+    """Windows ends a fallen program with a code from 0xC0000000 up, macOS and Linux with a signal, Go and Rust print why."""
+    return run.returncode < 0 or run.returncode >= 0xC0000000 or bool(run.returncode and CRASH.search(run.noise))
 
 
 def turn_share(now: dict[str, float], before: dict[str, float], resumed: bool) -> dict[str, float] | None:
