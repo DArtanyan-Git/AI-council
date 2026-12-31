@@ -140,9 +140,17 @@ code { font: .88em/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; back
 .reply-card.collapsed-card { height: 268px; overflow: hidden; }
 .reply-card.collapsed-card .card-content-wrap { flex: 1; min-height: 0; overflow: hidden; position: relative; }
 .card-content-wrap.is-clamped { max-height: 155px; overflow: hidden; mask-image: linear-gradient(#000 62%, transparent 100%); -webkit-mask-image: linear-gradient(#000 62%, transparent 100%); }
-.reply-card.expanded-full { grid-column: 1 / -1; order: -1; border-color: color-mix(in srgb, var(--main) 55%, var(--line)); box-shadow: 0 10px 30px #0003; }
+.reply-card.expanded-full { border-color: color-mix(in srgb, var(--main) 55%, var(--line)); box-shadow: 0 10px 30px #0003; }
 .replies-grid.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--gap); align-items: stretch; }
 .replies-grid.feed { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); max-width: 78ch; }
+/* A message and what is under it: the time and copying. The place is always kept, so nothing moves under the pointer */
+.msg { min-width: 0; display: flex; flex-direction: column; }
+.msg > .reply-card { flex: 1 0 auto; }
+.msg:has(> .expanded-full) { grid-column: 1 / -1; order: -1; }
+.msg-foot { display: flex; align-items: center; gap: .3rem; height: 1.5rem; padding: 0 .5rem; font-size: .72rem; color: var(--soft); opacity: 0; transition: opacity .12s; }
+.msg-foot button { display: inline-flex; align-items: center; gap: .25rem; padding: .1rem .35rem; font-size: inherit; }
+.msg:hover > .msg-foot, .msg:focus-within > .msg-foot { opacity: 1; }
+@media (hover: none) { .msg-foot { opacity: 1; } }
 .ask-bubble { background: var(--active); color: var(--ink); overflow-wrap: anywhere; padding: .85rem 1.15rem; border-radius: 20px 20px 4px 20px; max-width: 70ch; margin-left: auto; }
 .verdict-card {
   display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 1.5rem; align-items: center;

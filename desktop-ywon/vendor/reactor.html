@@ -18,13 +18,13 @@
     -webkit-mask: radial-gradient(circle, transparent 58%, #000 60%, #000 66%, transparent 68%);
     mask: radial-gradient(circle, transparent 58%, #000 60%, #000 66%, transparent 68%); will-change: transform, opacity; }
   .y { position: relative; width: 62%; height: 62%; object-fit: contain; filter: drop-shadow(0 0 6px rgba(var(--blue), .55)); }
-  #mic { position: absolute; top: 17%; right: 17%; width: 12px; height: 12px; border-radius: 50%; background: #ff5d6c;
-    box-shadow: 0 0 0 3px rgba(255,93,108,.25); display: none; }
+  #mic { position: absolute; top: 17%; right: 17%; width: 6px; height: 6px; border-radius: 50%; background: #ff5d6c;
+    box-shadow: 0 0 0 1.5px rgba(255,93,108,.25); display: none; }
   #mic.on { display: block; }
   /* Кольцо «жду имя» (D-066): тот же красный — микрофон открыт; пустая середина — это не разговор. */
-  #mic.wake { background: transparent; border: 2.5px solid #ff5d6c; box-sizing: border-box; }
+  #mic.wake { background: transparent; border: 1.5px solid #ff5d6c; box-sizing: border-box; }
   #mic.speaking { animation: micpulse .6s ease-in-out infinite alternate; }
-  @keyframes micpulse { to { box-shadow: 0 0 0 7px rgba(255,93,108,.12); } }
+  @keyframes micpulse { to { box-shadow: 0 0 0 3.5px rgba(255,93,108,.12); } }
 
   body[data-state="idle"] .glow { animation: idle 5s ease-in-out infinite; }
   body[data-state="sleeping"] .glow { opacity: .18; animation: idle 9s ease-in-out infinite; }

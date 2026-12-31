@@ -15,7 +15,10 @@
     VolumeX,
   } from "@lucide/svelte";
   import { assistantStore, type SettingsTab } from "../lib/assistantStore.svelte";
+  import DayLine from "./DayLine.svelte";
   import MarkdownView from "./MarkdownView.svelte";
+  import MsgFoot from "./MsgFoot.svelte";
+  import { dayStarts } from "../lib/time";
   import type { Dict } from "../lib/i18n";
   import type { Lang, Room } from "../lib/types";
 
@@ -33,6 +36,7 @@
 
   let input = $state("");
   let scrollEl: HTMLDivElement | null = null;
+  const newDays = $derived(dayStarts(assistantStore.messages));
 
   const availableSeats = $derived(activeRoom.seats.filter((s) => s.transport !== "mcp"));
 
@@ -187,9 +191,10 @@
       {/if}
 
       {#each assistantStore.messages as m (m.id)}
+        {#if newDays.has(m.id)}<DayLine iso={m.created_at} {t} />{/if}
+        <div class="msg max-w-[88%]" style:align-self={m.sender === "user" ? "flex-end" : "flex-start"}>
         <div
-          class="p-3.5 rounded-2xl border text-sm max-w-[88%]"
-          style:align-self={m.sender === "user" ? "flex-end" : "flex-start"}
+          class="p-3.5 rounded-2xl border text-sm"
           style:background={m.sender === "user" ? "var(--active)" : "var(--card)"}
           style="border-color:var(--line)"
         >
@@ -204,6 +209,8 @@
               {/each}
             </div>
           {/if}
+        </div>
+        <MsgFoot iso={m.created_at} text={m.content} {t} end={m.sender === "user"} {onToast} />
         </div>
       {/each}
 

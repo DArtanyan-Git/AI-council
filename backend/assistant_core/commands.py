@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .. import memory, storage
-from . import character, companion, control, hands
+from . import apps, character, companion, control, hands
 
 _NAME = re.compile(r"^\s*(?:эй|слушай|привет|hey)?[\s,]*(?:ювон|юван|ю\s?вон|ywon|you\s?won)[\s,.!:—-]+", re.I)
 _LEAD = re.compile(r"^(?:пожалуйста|плиз|давай(?:те)?|ну|можешь|а)[\s,]+", re.I)
@@ -48,9 +48,8 @@ _PAGES = (
 
 
 def voiced(text: str) -> str:
-    """The texts are written in the feminine. A man's voice says "открыл"."""
-    voice = character.get_settings()["voiceId"]
-    if not ("vosk-male" in voice or re.search(r"-m\d$", voice)):
+    """The texts are written in the feminine. The man says "открыл"."""
+    if not character.male():
         return text
     return re.sub(r"\bНашла\b", "Нашёл", _FEMININE.sub(r"\1л", text)).replace("не нашла", "не нашёл").replace("Не дождалась", "Не дождался")
 
@@ -59,6 +58,14 @@ def clean(text: str) -> str:
     line = " ".join((text or "").split())
     line = _NAME.sub("", line)
     return _LEAD.sub("", line).strip()
+
+
+_CORRECTION = re.compile(r"^(?:(?:ой|нет|не\s+то|неправильно|стоп|стой|погоди|подожди|постой|точнее|вернее|лучше|а|и|ещ[её]|also|no|wait|and)[\s,.!…]+)+", re.I)
+
+
+def corrected(text: str) -> str:
+    """«Ой, нет, лучше открой блокнот» -> the command itself."""
+    return _CORRECTION.sub("", clean(text)) or text
 
 
 async def council(text: str) -> dict[str, Any] | None:
@@ -102,6 +109,9 @@ async def council(text: str) -> dict[str, Any] | None:
     elif re.fullmatch(r"(?:(?:сверни(?:сь)?|спрячься|превратись|стань|collapse|turn)\s+)?(?:в\s+|to\s+|into\s+)?(?:the\s+|a\s+)?(?:реактор(?:ом)?|reactor)", low):
         await control.set_character({"mode": "reactor"})
         done = "Свернула в реактор."
+    elif m := _WHO.fullmatch(low):
+        await control.set_character({"characterId": "ignis" if m["man"] else "ywon"})
+        done = "Готово, теперь так."
     elif quick := _setting(low):
         done = await control.change(*quick, confirm=_never)
     elif re.fullmatch(r"(?:отвяжись|отцепись|открепись)(?:\s+от\s+.+)?", low):
@@ -116,6 +126,12 @@ async def council(text: str) -> dict[str, Any] | None:
 
 
 _SET = r"(?:включи|поставь|сделай|переключи(?:сь)?(?:\s+на)?|смени(?:\s+на)?|switch\s+to|turn\s+on|set)"
+
+
+# "смени персонажа на мужского", "говори мужским голосом", "стань девушкой": the character and the voice go together
+_SEX = r"(?:(?P<man>мужск\w+|мужчин\w+|парн\w+|male|man)|женск\w+|женщин\w+|девушк\w+|female|woman)"
+_WHO = re.compile(rf"(?:(?:смени|поменяй|переключи(?:сь)?|включи|поставь|сделай|верни|говори|switch|change|turn\s+on|use)\s+(?=.*(?:голос|персонаж|voice|character))"
+                  rf"|(?:стань|превратись|become)\s+)(?:(?:the|a|to|your|на|в|голос(?:ом)?|персонажа?|voice|character)\s+)*{_SEX}(?:\s+(?:голос(?:ом)?|персонаж(?:а|ем)?|voice|character))?")
 
 
 def _setting(low: str) -> tuple[str, Any] | None:
@@ -165,7 +181,7 @@ async def pc(text: str, confirm: hands.Confirm) -> dict[str, Any] | None:
         route = await hands.helper.call("route", timeout=20, text=text)
         return await _carry_out(route, text, confirm)
     except hands.HandsError as exc:
-        return {"ok": False, "message": str(exc)}
+        return {"ok": False, "message": str(exc), "refused": isinstance(exc, hands.Denied)}
 
 
 async def _carry_out(route: dict[str, Any], text: str, confirm: hands.Confirm) -> dict[str, Any] | None:
@@ -229,9 +245,10 @@ async def _carry_out(route: dict[str, Any], text: str, confirm: hands.Confirm) -
             try:
                 res = await _carry_out(part["route"], part["text"], confirm)
             except hands.HandsError as exc:
-                return {"ok": False, "message": " ".join([*said, str(exc), "Дальше не продолжаю."])}
+                res = {"ok": False, "message": str(exc), "refused": isinstance(exc, hands.Denied)}
             if res is None or not res["ok"]:
-                return {"ok": False, "message": " ".join([*said, res["message"] if res else "Не получилось.", "Дальше не продолжаю."])}
+                return {**(res or {}), "ok": False, "message": " ".join([*said, res["message"] if res else "Не получилось.", "Дальше не продолжаю."]),
+                        "missing": "", "done": " ".join(said)}
             said.append(res["message"])
             for _ in range(20):  # the next step belongs to the window that is opening now
                 now = await hands.helper.call("active") if before else None
@@ -253,18 +270,32 @@ async def _tool(route: dict[str, Any], text: str, confirm: hands.Confirm, ok: An
     if name == "ywon_screenshot":
         shot = await screenshot("", confirm)
         return ok("Вот снимок экрана.", **shot)
-    try:
+    if name != "ywon_launch":
         await hands.tool(name, args, confirm)
-    except hands.Denied:
-        raise
-    except hands.HandsError:
-        if name != "ywon_launch":
-            raise
-        # The original says so too: a program that is not there, or the wish to hear something
-        if route.get("play"):
+        return ok()
+    try:
+        return ok(await apps.launch(args["app"], confirm, sites=not route.get("play")))
+    except apps.NotFound as exc:
+        if route.get("play"):  # the wish to hear something
             return ok(await music(route["play"], confirm))
-        return {"ok": False, "message": voiced(f"Не нашла программу «{args['app']}». Назовите её так, как она записана в меню «Пуск».")}
-    return ok()
+        return _missing(args["app"], exc)
+
+
+def _missing(name: str, problem: Exception) -> dict[str, Any]:
+    return {"ok": False, "message": voiced(str(problem)), "missing": name}
+
+
+def unfinished(done: dict[str, Any]) -> str:
+    """A simple command did not work. What a model has to know, so that it finds out what was meant and does it."""
+    already = f" Уже сделано, не повторяй: {done['done']}" if done.get("done") else ""
+    return (f"(Простая команда не справилась: {done.get('message') or done.get('error')}{already} Фраза могла быть распознана или сказана неточно. "
+            "Пойми, что имелось в виду, и сделай это своими инструментами: другое название, другая программа, сайт, поиск в браузере, взгляд на экран. "
+            "Не отвечай «не могу» или «не нашла», пока не попробовал другой способ. Если смысл неясен, задай один короткий вопрос.)")
+
+
+async def look_in_browser(what: str, confirm: hands.Confirm) -> str:
+    await hands.tool("ywon_open", {"target": f"https://www.google.com/search?q={quote(what)}"}, confirm)
+    return voiced(f"Программы «{what}» на компьютере нет. Открыла поиск в браузере.")
 
 
 async def _windows(route: dict[str, Any], confirm: hands.Confirm, ok: Any) -> dict[str, Any]:
@@ -273,8 +304,10 @@ async def _windows(route: dict[str, Any], confirm: hands.Confirm, ok: Any) -> di
     action = route["action"]
     if not found:
         if action == "focus":
-            await hands.tool("ywon_launch", {"app": route["match"]}, confirm)
-            return ok(f"Открываю {route['match']}.")
+            try:
+                return ok(await apps.launch(route["match"], confirm))
+            except apps.NotFound as exc:
+                return _missing(route["match"], exc)
         return {"ok": False, "message": f"Не вижу открытого окна «{route['match']}»." if route["match"] else "Открытых окон не вижу."}
     if action == "close":
         await hands.tool("ywon_windows", {"action": "close", "windows": [w["hwnd"] for w in found[:20]]}, confirm)

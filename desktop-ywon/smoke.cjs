@@ -102,5 +102,26 @@ app.whenReady().then(async()=>{
   assert(bounds.x>=wa.x-1&&bounds.x+bounds.width<=wa.x+wa.width+1);
   assert(bounds.y>=wa.y-1&&bounds.y+bounds.height<=wa.y+wa.height+1);
   console.log('large',b,'bubble',bounds);
+  // The small one: thin lines of the face, the ring is small. Then the man: his own model, and the voice follows from the server
+  const settings=require('./main.cjs').settings;
+  const picture=async(w,name)=>{
+    w.webContents.send('ywon:event',{type:'mic',open:true,speaking:false,wake:true});
+    await wait(2500);
+    fs.writeFileSync(path.join(process.env.COUNCIL_YWON_PROFILE,name),(await w.webContents.capturePage()).toPNG());
+    assert(await js(w,'document.getElementById("mic").getBoundingClientRect().width')<=7,'the ring must be small');
+  };
+  await select('Маленький');
+  await check(()=>large.isDestroyed());
+  const small=await check(()=>find('overlay.html'));
+  await check(()=>js(small,'!!window.__ywonView'));
+  await picture(small,'small.png');
+  await select('Мужской');
+  await check(()=>small.isDestroyed());
+  const man=await check(()=>find('overlay.html'));
+  await check(()=>js(man,'!!window.__ywonView'));
+  assert.deepEqual(await js(man,'__ywonView.chains.map(c=>c.name)'),['tail'],'he has a tail and no long ears');
+  await check(()=>/-male_|-m\d$/.test(settings().voiceId));
+  await picture(man,'man.png');
+  console.log('man',settings().characterId,settings().voiceId,man.getBounds());
   console.log('OK');app.exit(0);
 }).catch(e=>{console.error(e.message);app.exit(1)});

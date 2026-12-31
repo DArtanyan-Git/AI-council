@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from .. import config, storage
+from . import packs
 
 KEY = "character_settings"
 PTT_KEYS = ("off", "capslock", "rctrl", "ralt", "f9", "pause", "scroll")
@@ -34,9 +35,16 @@ VOICES = {
     "supertonic-en-m2": ("en", "Supertonic, male 2", "tts-supertonic-3"),
 }
 
+# The woman and the man of the original, and the voices they speak with. The character and the voice change together
+MALE = frozenset({"vosk-male_0", "vosk-male_1", "supertonic-ru-m1", "supertonic-ru-m2", "en_US-john", "en_US-joe", "supertonic-en-m1", "supertonic-en-m2"})
+VOICE_KEYS = ("voiceId", "voiceIdEn")
+MAIN_VOICES = ("vosk-female_1", "vosk-male_1", "en_US-ljspeech", "en_US-john")
+CHOSEN = "character_voices"  # what each of them spoke with last
+
 # name -> (default, rule). A rule is a tuple of allowed values, a pair of limits, or a type.
 FIELDS: dict[str, tuple[Any, Any]] = {
     # Look
+    "characterId": ("ywon", ("ywon", "ignis")),
     "mode": ("character", ("character", "reactor", "quiet")),
     "size": ("medium", ("small", "medium", "large")),
     "placement": ("corner", ("corner", "free")),
@@ -58,6 +66,7 @@ FIELDS: dict[str, tuple[Any, Any]] = {
     "wakeName": (True, bool),
     "wakeSensitivity": ("normal", ("normal", "high", "max")),
     "wakeReply": (True, bool),
+    "bargeIn": (True, bool),
     "keepListening": (True, bool),
     "listenPauseMs": (1500, (800, 1500, 2000, 3000)),
     "punctuation": (True, bool),
@@ -119,6 +128,34 @@ def _clean(name: str, value: Any) -> Any:
     return {str(k)[:40].lower(): str(v)[:60] for k, v in value.items() if str(k).strip() and "+" in str(v)}
 
 
+def whose(voice: str) -> str:
+    return "ignis" if voice in MALE else "ywon"
+
+
+def male() -> bool:
+    return get_settings()["characterId"] == "ignis"
+
+
+def _chosen() -> dict[str, dict[str, str]]:
+    try:
+        return json.loads(storage.get_setting(CHOSEN, "") or "{}")
+    except ValueError:
+        return {}
+
+
+def _match_voices(s: dict[str, Any]) -> dict[str, Any]:
+    """A voice of the other one gives way: to the last voice of this character, else to one like it, and first to one that is downloaded."""
+    for key in VOICE_KEYS:
+        now, who = s[key], s["characterId"]
+        if whose(now) == who:
+            continue
+        lang, _, pack = VOICES[now]
+        last = _chosen().get(who, {}).get(key)
+        fitting = [v for v, meta in VOICES.items() if meta[0] == lang and whose(v) == who]
+        s[key] = min(fitting, key=lambda v: (not packs.find(VOICES[v][2]), v != last, VOICES[v][2] != pack, v not in MAIN_VOICES))
+    return s
+
+
 def get_settings() -> dict[str, Any]:
     raw = storage.get_setting(KEY, "")
     if not raw:  # what the first version of the overlay has remembered
@@ -130,14 +167,16 @@ def get_settings() -> dict[str, Any]:
         saved = json.loads(raw)
     except ValueError:
         saved = {}
-    out = dict(DEFAULTS)
+    out = {**DEFAULTS, "characterId": None}
     for name, value in (saved.items() if isinstance(saved, dict) else ()):
         if name in FIELDS:
             try:
                 out[name] = _clean(name, value)
             except ValueError:
                 pass
-    return out
+    # Settings of a version without the choice: a man's voice there means the man
+    out["characterId"] = out["characterId"] or next((who for key in VOICE_KEYS if (who := whose(out[key])) != "ywon"), "ywon")
+    return _match_voices(out)
 
 
 def set_settings(changes: dict[str, Any]) -> dict[str, Any]:
@@ -145,7 +184,14 @@ def set_settings(changes: dict[str, Any]) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"Нет такой настройки персонажа: {', '.join(unknown)}")
     current = get_settings()
-    current.update({name: _clean(name, value) for name, value in changes.items()})
+    before = {key: current[key] for key in ("characterId", *VOICE_KEYS)}
+    clean = {name: _clean(name, value) for name, value in changes.items()}
+    if "characterId" not in clean and (voice := next((clean[key] for key in VOICE_KEYS if key in clean), None)):
+        clean["characterId"] = whose(voice)
+    current.update(clean)
+    if current["characterId"] != before["characterId"]:
+        storage.set_setting(CHOSEN, json.dumps({**_chosen(), before.pop("characterId"): before}))
+    _match_voices(current)
     storage.set_setting(KEY, json.dumps(current, ensure_ascii=False))
     return current
 
@@ -183,5 +229,5 @@ def manner() -> str:
         parts.append("Уместные шутки приветствуются.")
     elif s["humor"] < 15:
         parts.append("Без шуток.")
-    parts.append("О себе говори в мужском роде." if "male_" in s["voiceId"].replace("female_", "") or "-m" in s["voiceId"] else "О себе говори в женском роде.")
+    parts.append("О себе говори в мужском роде." if s["characterId"] == "ignis" else "О себе говори в женском роде.")
     return " ".join(parts)

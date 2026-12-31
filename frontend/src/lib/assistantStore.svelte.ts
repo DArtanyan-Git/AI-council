@@ -284,7 +284,7 @@ class AssistantStore {
         cb.onToast?.("Озвучка остановлена");
         return;
       }
-      if (res.command === "delivered" || res.command === "stopped") {
+      if (["delivered", "stopped", "replaced"].includes(res.command)) {
         this.charState = "idle";
         await this.loadHistory();
         return;

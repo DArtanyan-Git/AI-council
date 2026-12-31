@@ -13,7 +13,7 @@ const {Shell,applicationMenu}=require('./shell.cjs');
 const {VoiceHost}=require('./voice-host.cjs');
 const native=require('./native.cjs');
 const vendor=join(__dirname,'vendor');
-const assets=join(__dirname,'..','characters','ywon_original');
+const assets=who=>join(__dirname,'..','characters',who+'_original');
 const profile=process.env.COUNCIL_YWON_PROFILE;
 const mode=process.env.COUNCIL_SHELL_MODE||'widget';
 const smoke=process.env.COUNCIL_SMOKE==='1';
@@ -26,12 +26,13 @@ process.on('uncaughtException',e=>console.error('shell:',e?.stack??e));
 protocol.registerSchemesAsPrivileged([{scheme:'ywon',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 const configFile=join(profile,'view.json');
 // The server keeps the settings (backend/assistant_core/character.py). This copy shows the character before it answers.
-let settings={mode:'character',size:'medium',placement:'corner',corner:'bottom-right',freePos:null,opacity:100,glow:'brand',energy:50,
+let settings={characterId:'ywon',mode:'character',size:'medium',placement:'corner',corner:'bottom-right',freePos:null,opacity:100,glow:'brand',energy:50,
   bubbleShow:true,lookAtCursor:true,quickBar:true,fullscreen:'hide',sleepAfterSec:120,lowPower:false,
-  voiceEnabled:true,voiceId:'vosk-female_1',voiceIdEn:'en_US-ljspeech',wakeName:true,wakeSensitivity:'normal',wakeReply:true,keepListening:true,
+  voiceEnabled:true,voiceId:'vosk-female_1',voiceIdEn:'en_US-ljspeech',wakeName:true,wakeSensitivity:'normal',wakeReply:true,bargeIn:true,keepListening:true,
   listenPauseMs:1500,punctuation:true,sayStress:{},pttKey:process.platform==='darwin'?'ralt':'capslock',talkHotkey:'Ctrl+Alt+Y',stopHotkey:'Ctrl+Alt+Q',address:'ty',userName:'',greet:true,celebrate:true};
 try{Object.assign(settings,JSON.parse(fs.readFileSync(configFile,'utf8')))}catch{}
-const character=JSON.parse(fs.readFileSync(join(assets,'character.json'),'utf8'));
+const characters=Object.fromEntries(['ywon','ignis'].map(who=>[who,JSON.parse(fs.readFileSync(join(assets(who),'character.json'),'utf8'))]));
+const character=()=>characters[settings.characterId]??characters.ywon;
 let origin='',overlay,leaving,overlayKind='',own={width:0,height:0},bubble,controller,quick,cards,marks,shell,voice,hands,drag,hit=false,composing=false,hover=false;
 let wanted=process.env.COUNCIL_CHARACTER!=='',fullscreen=false,greeted=false,asking=false,crashes=[];
 let base='idle',speaking=false,height=140,memo={history:[],draft:''},locale='ru',lastActivity=Date.now(),mic={open:false,speaking:false,wake:false};
@@ -47,9 +48,9 @@ const action=(...args)=>send(controller,'council:action',...args);
 const event=ev=>send(overlay,'ywon:event',ev);
 const text=(ru,en)=>locale==='en'?en:ru;
 // What the windows of the original expect: the glow and the energy are kept per character there
-const viewSettings=()=>({...settings,opacity:settings.opacity/100,characterId:'ywon',characterAddons:{},bubbleChat:false,
-  characterTweaks:{[character.id]:{glow:settings.glow,energy:settings.energy}}});
-const glow=()=>glowHex(settings.glow)??character.appearance.palette.glow;
+const viewSettings=()=>({...settings,opacity:settings.opacity/100,characterAddons:{},bubbleChat:false,
+  characterTweaks:{[character().id]:{glow:settings.glow,energy:settings.energy}}});
+const glow=()=>glowHex(settings.glow)??character().appearance.palette.glow;
 const state=()=>pending.size?'waiting-confirm':speaking?'speaking':voice?.turn?.kind==='talk'?'listening':base;
 // The character is here: switched on, its owner is open, and it is not the quiet mode
 const present=()=>wanted&&!!shell?.characterAllowed();
@@ -90,7 +91,7 @@ function place(){
   bubble.setBounds(clampInto({x,y:o.y+Math.round(o.height*.3)-height,width,height},wa));
   send(bubble,'bubble:side',side);
 }
-const kind=()=>settings.mode==='reactor'?'reactor':'overlay'+(settings.lowPower?'-low':'');
+const kind=()=>settings.mode==='reactor'?'reactor':'overlay-'+settings.characterId+(settings.lowPower?'-low':'');
 function removeCharacter(){
   const old=[overlay,leaving];
   overlay=leaving=undefined;overlayKind='';drag=null;hit=false;
@@ -201,6 +202,7 @@ function say({id,text:line}){
 // An answer is spoken. The text is shown when the user wants the bubble, has typed the question, or there is no voice
 function reply({text:line,said:id}){
   base='idle';
+  if(voice.hold({text:line}))return;
   const s=voice.status(),here=present()&&settings.mode!=='quiet',said=here&&(voice.sayEnd(id)||voice.say(line));
   voice.answered();
   const loading=!said&&settings.voiceEnabled&&s.running&&!s.caps;
@@ -223,6 +225,7 @@ function viewItems(){
   const radio=(label,key,value)=>({label,type:'radio',checked:settings[key]===value,click:()=>change({[key]:value})});
   return [radio(text('Персонаж','Character'),'mode','character'),radio(text('Реактор — только знак Y','Reactor — only the Y sign'),'mode','reactor'),
     radio(text('Тихий — только значок в трее','Quiet — only the tray icon'),'mode','quiet'),
+    {type:'separator'},radio(text('Женский, с женским голосом','Woman, with her voice'),'characterId','ywon'),radio(text('Мужской, с мужским голосом','Man, with his voice'),'characterId','ignis'),
     {type:'separator'},radio(text('Маленький','Small'),'size','small'),radio(text('Средний','Medium'),'size','medium'),radio(text('Большой','Large'),'size','large')];
 }
 function talk(){if(!voice.talk())noVoice()}
@@ -357,7 +360,7 @@ const handlers={
 };
 function setup(){
   ipcMain.handle('ui:locale',()=>locale);
-  ipcMain.handle('ywon:snapshot',()=>({settings:viewSettings(),state:state(),character}));
+  ipcMain.handle('ywon:snapshot',()=>({settings:viewSettings(),state:state(),character:character()}));
   // On a scaled display a moved window is a pixel larger or smaller, and the page measures itself again, while the character still
   // leans after the flight. The button would jump after every drag, so the points taken at rest hold until the page is another one
   from('overlay:anchors',()=>overlay,a=>{
@@ -430,8 +433,8 @@ async function start(){
     let path;
     if(/^[a-zA-Z0-9_-]+\.(js|html)$/.test(file))path=join(vendor,file);
     else if(/^ui\/(tokens\.css|theme\.js|Rubik-(Latin|Cyrillic)\.woff2)$/.test(file))path=join(vendor,file.slice(3));
-    else if(/^characters\/ywon\/(face\/)?[\w-]+\.(glb|json|png)$/.test(file))path=join(assets,file.slice(16));
-    else if(file==='brand/logo_y_owner_2026-10-25.png')path=join(assets,'logo_y.png');
+    else if(/^characters\/(ywon|ignis)\/(face\/)?[\w-]+\.(glb|json|png)$/.test(file)){const [,who,...rest]=file.split('/');path=join(assets(who),...rest)}
+    else if(file==='brand/logo_y_owner_2026-10-25.png')path=join(assets('ywon'),'logo_y.png');
     if(!path||!fs.existsSync(path))return new Response(null,{status:404});
     const mime={'.css':'text/css','.woff2':'font/woff2','.js':'text/javascript','.html':'text/html','.json':'application/json','.png':'image/png','.glb':'model/gltf-binary'};
     return new Response(fs.readFileSync(path),{headers:{'Content-Type':mime[extname(path)]}});
@@ -445,7 +448,7 @@ async function start(){
   session.defaultSession.setPermissionCheckHandler((wc,name)=>name==='media'&&voice.isAudio(wc));
   applicationMenu();
   voice=new VoiceHost({profile,folders:(process.env.COUNCIL_MODELS||'').split(delimiter).filter(Boolean),settings:()=>settings,language:()=>locale,lock,
-    heard:line=>action('send',line),
+    heard:(line,over)=>action(over?'more':'send',line),reply,
     mic:now=>{mic=now;event({type:'mic',...now})},
     speaking(on,line=''){
       speaking=on;

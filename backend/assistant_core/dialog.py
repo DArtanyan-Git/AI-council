@@ -10,7 +10,7 @@ import asyncio
 import re
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -73,22 +73,44 @@ async def stop() -> None:
     await _broadcast({"type": "assistant_stop_speaking"})
 
 
-async def turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str, Any]:
-    task = asyncio.create_task(_turn(room_id, seat_id, text, local))
-    _running.add(task)
-    task.add_done_callback(_running.discard)
+_talks: set[asyncio.Task[Any]] = set()  # the answers of the conversation, without the work in the background
+_replaced: set[asyncio.Task[Any]] = set()
+
+
+async def turn(room_id: str, seat_id: str, text: str, local: bool, more: bool = False) -> dict[str, Any]:
+    """more: the user has spoken over the answer, to add something or to correct it. An answer that is still being written gives way."""
+    before = _last_request() if more else ""
+    cut = {t for t in _talks if not t.done()} if more else set()
+    _replaced.update(cut)
+    for old in cut:
+        old.cancel()
+    if cut:
+        await asyncio.wait(cut, timeout=5)
+    task = asyncio.create_task(_turn(room_id, seat_id, text, local, before, bool(cut)))
+    for tasks in (_running, _talks):
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
         task.cancel()
         raise
+    if task in _replaced:
+        _replaced.discard(task)
+        if task.cancelled():
+            return {"reply": "", "command": "replaced", "zero_tokens": True}
     if task.cancelled():
         await _broadcast({"type": "assistant_turn_failed"})
         return {"reply": "", "command": "stopped", "zero_tokens": True}
     return task.result()
 
 
-async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str, Any]:
+def _last_request() -> str:
+    last = next((m for m in reversed(storage.get_messages(storage.ensure_assistant_room()["id"], limit=12)) if m["sender"] == "user"), None)
+    return last["content"][:1500] if last else ""
+
+
+async def _turn(room_id: str, seat_id: str, text: str, local: bool, before: str = "", unanswered: bool = False) -> dict[str, Any]:
     clock = talk.Clock()
     room = storage.ensure_assistant_room()
     rid = room["id"]
@@ -102,8 +124,14 @@ async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str,
     if captured["preferences"] or captured["reminders"]:
         await _broadcast({"type": "memory_captured", **captured})
 
-    answer = await _by_itself(text) if local else None
+    # A complete command is carried out as it is, unless the first request would be left without an answer
+    answer = await _by_itself(commands.corrected(text) if before else text) if local and not (before and unanswered) else None
     target, question, is_question = "", text, False
+    if before:
+        question = f"{text}\n\n" + (
+            f"(Сказано вдогонку, ответа на просьбу «{before}» ещё не было. Ответь сразу на всё вместе, с учётом дополнения или поправки.)" if unanswered else
+            f"(Сказано поверх твоего ответа на просьбу «{before}». Если это дополнение или поправка, ответь на всё вместе заново с учётом сказанного. "
+            "Если это новая просьба, ответь только на неё.)")
     if answer and answer.extra.get("agent"):
         target, question, is_question, answer = answer.extra["agent"], answer.extra["text"], not answer.extra.get("task"), None
     if answer and answer.extra.get("command") == "stop_all":
@@ -112,17 +140,26 @@ async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str,
                 task.cancel()
         await _broadcast({"type": "assistant_stop_speaking"})
         return {"reply": "", "command": "stop_speaking", "captured": captured, "zero_tokens": True}
+    failed = None
+    if answer and not (done := answer.extra.get("pc_action") or {"ok": True}).get("ok") and not done.get("refused"):
+        # Not found or not understood: perhaps it was said in other words. The agent thinks, then the built-in model
+        failed, answer, question = answer, None, f"{question}\n\n{commands.unfinished(done)}"
     clock.mark("route")
     if target and local and not (is_question and target == computer.get_permissions()["target_mode"]):  # its question the attached agent answers itself, below
         try:
             answer = Answer(await give(question, target), free=True)
         except hands.HandsError as exc:
             raise DialogError(409, str(exc)) from exc
-    if answer is None and local:
+    if answer is None and local and not failed:
         answer = await _into_window(text)
     if answer is None:
         async with _model:
-            answer = await _by_model(room, room_id, seat_id, question, local, int(asked["id"]), clock)
+            try:
+                answer = await _by_model(room, room_id, seat_id, question, local, int(asked["id"]), clock)
+            except DialogError:
+                if not failed:
+                    raise
+                answer = await _nobody_helped(failed)
 
     clock.who = clock.who or "Без модели"
     meta = {"timing": clock.done(), **({"images": answer.images} if answer.images else {})}
@@ -139,13 +176,23 @@ async def _turn(room_id: str, seat_id: str, text: str, local: bool) -> dict[str,
     }
 
 
+async def _nobody_helped(failed: Answer) -> Answer:
+    """No agent and no built-in model could take it over: what is still possible without them, or an honest answer."""
+    if missing := failed.extra["pc_action"].get("missing"):
+        with suppress(hands.HandsError):
+            return Answer(await commands.look_in_browser(missing, ask_user), free=True)
+    own = storage.ensure_assistant_room()
+    alone = not _order(own, own, "", "") and not local_brain.ready()
+    return replace(failed, text=f"{failed.text} {NOBODY}" if alone else f"{failed.text} Скажите, пожалуйста, другими словами.")
+
+
 # ---------- Without a model ----------
 
 async def _by_itself(text: str) -> Answer | None:
     try:
         done = await commands.council(text)
     except control.ControlError as exc:
-        done = {"ok": False, "message": str(exc)}
+        done = {"ok": False, "message": str(exc), "refused": isinstance(exc, control.Refused)}
     if done is None:
         # The router of the original needs its helper process. Where there is none, the simple commands still work
         done = await commands.pc(text, ask_user) if hands.available() else await asyncio.to_thread(computer.try_direct_pc_action, text)

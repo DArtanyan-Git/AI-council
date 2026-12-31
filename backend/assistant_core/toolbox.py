@@ -16,7 +16,7 @@ from typing import Any
 from .. import character_tools
 from ..providers.base import ToolUse
 from ..providers.local_tools import ToolBox, ToolSpec
-from . import commands, computer, control, hands
+from . import apps, commands, computer, control, hands
 
 PC_TOOLS, COUNCIL_TOOLS, AGENT_TOOLS = ([ToolSpec(**t) for t in tools] for tools in (character_tools.PC_TOOLS, character_tools.COUNCIL_TOOLS, character_tools.AGENT_TOOLS))
 SHELL = ToolSpec(**character_tools.SHELL)
@@ -74,6 +74,8 @@ class AssistantToolBox(ToolBox):
     async def _pc(self, name: str, args: dict[str, Any]) -> str:
         if name == "pc_music":
             return await commands.music(args["query"], self.confirm)
+        if name == "pc_launch":
+            return await apps.launch(args["app"], self.confirm)
         if name == "pc_telegram":
             return await hands.telegram(args["action"], args.get("chat", ""), args.get("text", ""), self.confirm)
         if name == "pc_screenshot":

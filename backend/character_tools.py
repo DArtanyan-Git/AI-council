@@ -29,7 +29,7 @@ WINDOW = (S, "Номер окна из pc_windows(list).")
 PC_TOOLS = [
     _tool("pc_windows", "Окна на компьютере. list покажет открытые окна с номерами, остальные действия делаются с окном по номеру.", ("action",),
           action=(S, "list, focus, minimize, maximize, restore, close (спросит пользователя)."), window=WINDOW),
-    _tool("pc_launch", "Запустить установленную программу по названию.", ("app",), app=(S, "Название, как в меню «Пуск».")),
+    _tool("pc_launch", "Открыть программу по названию: ищет на всём компьютере. Если программы нет, а есть известный сайт с таким именем, открывает сайт.", ("app",), app=(S, "Название программы или сервиса.")),
     _tool("pc_open", "Открыть сайт, файл или папку.", ("target",), target=(S, "Ссылка http(s) или полный путь.")),
     _tool("pc_volume", "Громкость.", ("action",), action=(S, "get, set, up, down, mute, unmute."), level=(I, "0–100 для set.")),
     _tool("pc_media", "Музыка и видео, которые уже открыты.", ("action",), action=(S, "play_pause, next, previous, stop.")),

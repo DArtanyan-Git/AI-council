@@ -103,7 +103,7 @@ def _require_perm(key: str, label: str) -> str | None:
 
 def open_url(url: str) -> dict[str, Any]:
     if err := _require_perm("open_links_apps", "Открытие сайтов и программ"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     if not re.match(r"^https?://", url, re.I):
         return {"ok": False, "error": "Разрешены только ссылки http:// и https://."}
     webbrowser.open(url)
@@ -112,7 +112,7 @@ def open_url(url: str) -> dict[str, Any]:
 
 def launch_app(query: str) -> dict[str, Any]:
     if err := _require_perm("open_links_apps", "Открытие сайтов и программ"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     low = (query or "").strip().lower()
     if sys.platform == "win32":
         for key, (label, cmd) in KNOWN_APPS_WIN.items():
@@ -139,7 +139,7 @@ def launch_app(query: str) -> dict[str, Any]:
 
 def list_windows() -> dict[str, Any]:
     if err := _require_perm("read_screen", "Чтение экрана и окон"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     if sys.platform != "win32":
         return {"ok": False, "error": "Список окон пока поддерживается только на Windows."}
     titles: list[dict[str, Any]] = []
@@ -163,7 +163,7 @@ def list_windows() -> dict[str, Any]:
 
 def media_or_volume(action: str) -> dict[str, Any]:
     if err := _require_perm("input_control", "Управление вводом, медиа и громкостью"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     if sys.platform != "win32":
         return {"ok": False, "error": "Управление медиа/громкостью пока поддерживается только на Windows."}
     vk_map = {
@@ -186,7 +186,7 @@ def media_or_volume(action: str) -> dict[str, Any]:
 
 def capture_screenshot() -> dict[str, Any]:
     if err := _require_perm("read_screen", "Чтение экрана и окон"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     if sys.platform != "win32":
         return {"ok": False, "error": "Скриншот пока поддерживается только на Windows."}
     out_dir = config.uploads_dir() / "assistant"
@@ -213,7 +213,7 @@ def capture_screenshot() -> dict[str, Any]:
 
 def focus_window(query: str) -> dict[str, Any]:
     if err := _require_perm("input_control", "Управление вводом и окнами"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     if sys.platform != "win32":
         return {"ok": False, "error": "Переключение окон поддерживается только на Windows."}
     q = (query or "").strip().lower()
@@ -235,7 +235,7 @@ def focus_window(query: str) -> dict[str, Any]:
 
 def get_clipboard() -> dict[str, Any]:
     if err := _require_perm("read_screen", "Чтение экрана и буфера"):
-        return {"ok": False, "error": err}
+        return {"ok": False, "error": err, "refused": True}
     if sys.platform != "win32":
         return {"ok": False, "error": "Чтение буфера пока поддерживается только на Windows."}
     res = subprocess.run(

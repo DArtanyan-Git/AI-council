@@ -11,6 +11,7 @@ import pytest
 
 from backend import character_tools, desktop_processes, mcp_installer, server, storage
 from backend.assistant_core import (
+    apps,
     awareness, character, commands, companion, computer, control, dialog, hands, local_brain, overlay, packs, toolbox,
 )
 from backend.providers.http_common import Reply, ToolCall
@@ -62,6 +63,36 @@ def test_character_settings_are_checked_saved_and_announced(user, events):
     assert "мужском роде" in character.manner()
     for wrong in ({"size": "huge"}, {"nothing": 1}, {"talkHotkey": "Y"}):
         assert user.put("/api/assistant/character", json=wrong).status_code == 400
+
+
+def test_the_character_and_the_voice_change_together(user, monkeypatch):
+    monkeypatch.setattr(character.packs, "find", lambda _pack: "here")
+    put = lambda **changes: user.put("/api/assistant/character", json=changes).json()["settings"]  # noqa: E731
+    now = lambda s: (s["characterId"], s["voiceId"], s["voiceIdEn"])  # noqa: E731
+    assert now(put(characterId="ignis")) == ("ignis", "vosk-male_1", "en_US-john")
+    assert "мужском роде" in character.manner() and commands.voiced("Открыла.") == "Открыл."
+    assert now(put(voiceId="vosk-male_0")) == ("ignis", "vosk-male_0", "en_US-john")
+    assert now(put(voiceId="vosk-female_2")) == ("ywon", "vosk-female_2", "en_US-ljspeech")
+    assert now(put(characterId="ignis")) == ("ignis", "vosk-male_0", "en_US-john")  # chosen by hand before
+    assert now(put(characterId="ywon")) == ("ywon", "vosk-female_2", "en_US-ljspeech")
+    assert now(put(voiceIdEn="en_US-joe")) == ("ignis", "vosk-male_0", "en_US-joe")
+    # a voice that is not downloaded gives way to one that can speak
+    monkeypatch.setattr(character.packs, "find", lambda pack: "supertonic" in pack)
+    assert now(put(characterId="ywon")) == ("ywon", "supertonic-ru-f1", "supertonic-en-f1")
+
+
+def test_a_mans_voice_of_the_last_version_brings_the_man(user):
+    storage.set_setting(character.KEY, json.dumps({"voiceId": "vosk-male_0"}))
+    s = character.get_settings()
+    assert (s["characterId"], s["voiceId"], s["voiceIdEn"]) == ("ignis", "vosk-male_0", "en_US-john")
+
+
+def test_the_character_is_changed_by_a_phrase(user):
+    for phrase, who in {"смени персонажа на мужского": "ignis", "говори женским голосом": "ywon", "переключи голос на мужской": "ignis",
+                        "Ювон, стань девушкой": "ywon", "switch to the male voice": "ignis", "switch to the female voice": "ywon"}.items():
+        assert asyncio.run(commands.council(phrase)), phrase
+        assert character.get_settings()["characterId"] == who, phrase
+    assert not commands._WHO.fullmatch("смени голос") and not commands._WHO.fullmatch("сделай мужской портрет")
 
 
 def test_first_settings_come_from_the_overlay_of_the_last_version(isolated_dirs):
@@ -352,6 +383,112 @@ def test_a_phone_neither_commands_the_computer_nor_the_app(user, monkeypatch):
     box = toolbox.AssistantToolBox("room", yes, computer_too=False)
     names = {t.name for t in box.specs()}
     assert "council_discuss" in names and not names & {"council_set", "council_members", "pc_click"}
+
+
+# ---------- What a simple command cannot do ----------
+
+@pytest.fixture
+def opened(user, monkeypatch):
+    """The Start menu knows only the notepad. What has been opened, instead of really opening it."""
+    done: list[str] = []
+
+    async def call(op, timeout=0, **args):
+        if op == "route":
+            return {"kind": "tool", "tool": "ywon_launch", "args": {"app": args["text"].removeprefix("открой ")}, "say": ""}
+        if op == "prepare" and args["tool"] == "ywon_launch":
+            return {"ticket": "app", "category": "launch", "risk": "R1"} if args["args"]["app"] == "блокнот" else {"error": "not found"}
+        if op == "prepare":
+            return {"ticket": args["args"]["target"], "category": "launch", "risk": "R1"}
+        return done.append(args["ticket"])
+
+    monkeypatch.setattr(hands, "available", lambda: True)
+    monkeypatch.setattr(hands.helper, "call", call)
+    monkeypatch.setattr(apps, "_listed", lambda: [("Word 2013", "word.lnk"), ("wordpad", "wordpad.exe"), ("YouTube Music", "music.lnk"), ("Telegram", "tg.lnk"), ("Google Cloud", "cloud.lnk")])
+    monkeypatch.setattr(apps.disks, "programs", lambda: [("Blender", "D:/portable/blender.exe")])
+    monkeypatch.setattr(apps, "_start", done.append)
+    return done
+
+
+def test_opens_a_program_from_anywhere_or_a_site(opened):
+    for name, expected in {"блокнот": "app", "программу ворд": "word.lnk", "телеграм": "tg.lnk", "программу YouTube": "https://www.youtube.com/",
+                           "ютьюб": "https://www.youtube.com/", "клод": "https://claude.ai/", "блендер": "D:/portable/blender.exe"}.items():
+        asyncio.run(apps.launch(name, yes))
+        assert opened.pop() == expected, name
+    with pytest.raises(hands.Denied):  # it lies outside of the folders of programs: shown first
+        asyncio.run(apps.launch("блендер", no))
+    with pytest.raises(apps.NotFound):
+        asyncio.run(apps.launch("зелебоба", yes))
+    assert not opened
+
+
+def test_a_failed_command_goes_to_a_model_and_only_then_to_an_honest_answer(opened, user, monkeypatch):
+    asked: list[str] = []
+
+    async def model(_own, _room, _seat, text, *_a):
+        asked.append(text)
+        return dialog.Answer("Открыла Zoom.")
+
+    monkeypatch.setattr(dialog, "_by_model", model)
+    say = lambda text: user.post("/api/assistant/chat", json={"message": text}).json()["reply"]  # noqa: E731
+    assert say("открой зелебоба") == "Открыла Zoom." and "не справилась: Не нашла «зелебоба»" in asked[0]
+    assert say("открой блокнот") == "Готово." or opened.pop() == "app"
+    assert len(asked) == 1  # it works without a model
+
+    async def nobody(*_a):
+        raise dialog.DialogError(409, dialog.NOBODY)
+
+    monkeypatch.setattr(dialog, "_by_model", nobody)
+    opened.clear()
+    assert "Открыла поиск в браузере" in say("открой зелебоба") and "google.com/search" in opened.pop()
+
+    async def stuck(*_a):
+        return {"ok": False, "message": "Не вижу открытого окна."}
+
+    monkeypatch.setattr(commands, "_carry_out", stuck)
+    monkeypatch.setattr(dialog, "_order", lambda *_: [])
+    monkeypatch.setattr(dialog.local_brain, "ready", lambda: False)
+    assert say("закрой это") == f"Не вижу открытого окна. {dialog.NOBODY}"
+    # What the user has forbidden nobody tries in another way
+    monkeypatch.setattr(dialog, "_by_model", model)
+    computer.set_permissions({"open_links_apps": False})
+
+    async def refused(*_a):
+        hands.check("launch")
+
+    monkeypatch.setattr(commands, "_carry_out", refused)
+    assert "Выключено разрешение" in say("открой зелебоба") and len(asked) == 1
+
+
+def test_words_said_over_the_answer_belong_to_the_last_request(opened, user, monkeypatch):
+    asked: list[str] = []
+
+    async def scene():
+        slow = asyncio.Event()
+
+        async def model(_own, _room, _seat, text, *_a):
+            asked.append(text)
+            if len(asked) == 1:
+                await slow.wait()
+            return dialog.Answer("Вот всё вместе.")
+
+        monkeypatch.setattr(dialog, "_by_model", model)
+        monkeypatch.setattr(dialog, "_by_itself", quiet_command)
+        first = asyncio.create_task(dialog.turn("", "", "какая погода в Москве", True))
+        while not asked:
+            await asyncio.sleep(0.01)
+        second = await dialog.turn("", "", "и ещё в Питере", True, more=True)
+        assert (await first)["command"] == "replaced" and second["reply"] == "Вот всё вместе."
+        await dialog.turn("", "", "нет, лучше в Казани", True, more=True)
+        await dialog.turn("", "", "сколько времени", True)
+
+    async def quiet_command(_text):
+        return None
+
+    asyncio.run(scene())
+    assert asked[1].startswith("и ещё в Питере") and "какая погода в Москве" in asked[1] and "ещё не было" in asked[1]
+    assert "поверх твоего ответа на просьбу «и ещё в Питере»" in asked[2] and asked[3] == "сколько времени"
+    assert not dialog._talks and not dialog._replaced
+    assert commands.corrected("Ой, нет, лучше открой блокнот") == "открой блокнот"
 
 
 # ---------- Tools ----------

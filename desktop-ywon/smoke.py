@@ -1,5 +1,5 @@
-"""End-to-end desktop check. No external model, shell command or real approval. `voice` needs downloaded models (COUNCIL_MODELS)
-and a recording (COUNCIL_SMOKE_WAV), so it runs only when asked."""
+"""End-to-end desktop check. No external model, shell command or real approval. `voice` and `talk` need
+downloaded models (COUNCIL_MODELS), `voice` a recording too (COUNCIL_SMOKE_WAV), so they run only when asked."""
 import asyncio
 import os
 from pathlib import Path
@@ -76,6 +76,8 @@ async def run(profile: Path, part: str) -> None:
             await asyncio.to_thread(electron, "smoke-shell.cjs", shell, port, server.auth.issue_code(), COUNCIL_SHELL_MODE="app", COUNCIL_CHARACTER="1", COUNCIL_SMOKE_TARGET=target)
             assert (shell / "shell-ok").exists()
             print("Window, tray and binding work, attached to", target)
+        if part == "talk":
+            await asyncio.to_thread(electron, "smoke-talk.cjs", profile / "talk", port, server.auth.issue_code(), seconds=200)
         if part == "voice":
             await asyncio.to_thread(electron, "smoke-voice.cjs", profile / "voice", port, server.auth.issue_code(), COUNCIL_CHARACTER="1", seconds=90)
             said = [m["content"] for m in storage.get_messages(room["id"], limit=10)]
@@ -87,7 +89,7 @@ async def run(profile: Path, part: str) -> None:
 
 
 if __name__ == "__main__":
-    # python desktop-ywon/smoke.py [character|shell|voice] [folder to keep the pictures in]
+    # python desktop-ywon/smoke.py [character|shell|voice|talk] [folder to keep the pictures in]
     part, keep = (sys.argv[1:] + ["", ""])[:2]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         asyncio.run(run(Path(keep or temp).resolve(), part))

@@ -15,6 +15,10 @@ After attaching, restart the chosen program once so that it finds the connection
 
 **To put it away:** collapse it to the reactor, switch on the quiet mode, or detach it in the settings. Closing the program it is attached to works too.
 
+## A woman or a man
+
+There are two characters. Choose in Character → Look, in the menu of the character, or say "switch to a male voice". The voice changes together with the character and the character together with the voice; the voice you chose last is remembered for each of them.
+
 ## What to download
 
 The setup wizard and Character → Downloads offer the sets. Everything runs on your computer, and sound is never sent anywhere.
@@ -32,6 +36,14 @@ Call it by name, hold the talk key, or type.
 - **Council:** "start a discussion about which database to choose", "next round", "stop the council".
 - **App:** "open settings voice", "switch to dark theme".
 - **Computer:** "what windows are open", "open notepad", "make it quieter".
+
+- **A program or a site:** "open YouTube". The character looks in the Start menu, on the desktop, among the installed programs and on all the disks, and opens a known service without a program in the browser. The name may be inexact. A program found in an unusual place is shown on a card first.
+
+You may speak long and with pauses: a phrase is not lost even if you stop in the middle of it.
+
+**Speak over the answer.** No need to repeat the name. The character falls silent, listens and answers everything together: "and add London", "no, better tomorrow". The same works while it is thinking. A short "uh-huh" does not stop it. The switch is in Hearing and voice.
+
+**When a simple command does not work,** the character hands the request over together with the reason: to the connected agent first, and to the built-in model if there is no agent or it does not answer. You hear a refusal only when nobody could help. Nobody tries to get around what you have forbidden.
 
 These run at once in Russian. In English most requests about the computer go through a model, so they take longer.
 

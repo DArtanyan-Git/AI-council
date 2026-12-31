@@ -1,0 +1,16 @@
+{
+  "_comment": "Вторичное движение для Ignis: пружинная цепочка пламенного хвоста (без ушных цепочек).",
+  "substep_hz": 60,
+  "chains": [
+    {
+      "name": "tail",
+      "bones": ["ywon_tail_01", "ywon_tail_02", "ywon_tail_03", "ywon_tail_04", "ywon_tail_05",
+                "ywon_tail_06", "ywon_tail_07", "ywon_tail_08", "ywon_tail_09", "ywon_tail_10"],
+      "stiffness": [0.10, 0.095, 0.09, 0.085, 0.08, 0.075, 0.07, 0.066, 0.063, 0.06],
+      "damping": 0.55,
+      "gravity": 0.15,
+      "max_angle_deg": 25
+    }
+  ],
+  "colliders": []
+}

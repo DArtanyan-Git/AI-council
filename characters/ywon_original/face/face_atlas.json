@@ -292,12 +292,5 @@
    2.5,
    6.0
   ]
- },
- "variants": {
-  "small": {
-   "atlas": "face_atlas_small.png",
-   "weight": 2.1,
-   "use_when_char_height_px_below": 200
-  }
  }
 }

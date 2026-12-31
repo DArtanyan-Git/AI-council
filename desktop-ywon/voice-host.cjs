@@ -9,20 +9,21 @@ const native=require('./native.cjs');
 const vendor=join(__dirname,'vendor');
 // These two engines take about a gigabyte each, and the voice process never unloads one
 const heavy=voice=>/^(vosk|supertonic)-/.exec(voice||'')?.[1]??'';
-const ANSWER=60000,SILENCE=12000,DICTATION_SILENCE=30000,FOLLOW_UP=8000;
+const ANSWER=60000,SILENCE=12000,LONGEST=90000,DICTATION_SILENCE=30000,FOLLOW_UP=8000;
 // What plain commands answer: ready beforehand, so that "громче" is answered at once
 const READY={ru:['Готово.','Свернула.','Закрыла.','Громче.','Тише.','Звук выключен.','Звук включён.','Следующий.','Предыдущий.','Остановила.','Я здесь.'],
   en:['Done.','Closed.','Louder.','Quieter.']};
 const plain=text=>text.replace(/```[\s\S]*?```/g,' ').replace(/https?:\/\/\S+/g,' ').replace(/[*_`#>|]+/g,'').trim();
 
 class VoiceHost{
-  // deps: profile, folders, settings(), language(), lock(window), heard(text), mic({open,speaking,wake}),
+  // deps: profile, folders, settings(), language(), lock(window), heard(text,over), reply(answer), mic({open,speaking,wake}),
   //       speaking(on,text), listening(on), timing({pause,hearing,voice,sound}), failed(text), notice(text), noVoice(), ready(status)
   constructor(deps){
     this.deps=deps;
     this.proc=null;this.audio=null;this.caps=null;this.crashes=0;this.closed=false;
     this.mode='off';this.shownMode='answer';this.micState='';this.open=false;
-    this.turn=null; // {id,kind:'talk'|'dict',to,hold,timer}
+    this.turn=null; // {id,kind:'talk'|'dict',to,hold,timer,until,over}; over: said over the answer, so it belongs to the last request
+    this.talking=false;this.later=null; // an answer that came while the person was speaking over it
     this.lines=new Map();this.seq=0;this.wakeSent=null;this.sent={};
     this.locked=false;this.enabled=false;this.fromVoice=false;this.flushed=null;
     this.ptt={proc:null,key:null,held:false};
@@ -83,7 +84,7 @@ class VoiceHost{
     p?.kill();
   }
   forget(){
-    this.proc=null;this.caps=null;this.wakeSent=null;this.mode='off';
+    this.proc=null;this.caps=null;this.wakeSent=null;this.mode='off';this.talking=false;
     for(const text of this.lines.values())this.deps.failed(text);
     this.lines.clear();
     // Chromium surely closes the microphone together with the window
@@ -132,18 +133,19 @@ class VoiceHost{
     if(!this.proc||!this.caps)return;
     const s=this.deps.settings(),on=this.wakeAllowed();
     const reply=s.wakeReply?rules.wakeReplies({language:this.deps.language(),address:s.address,userName:s.userName}):[];
-    const key=`${on}:${s.wakeSensitivity}:${s.listenPauseMs}:${reply.join('|')}:${Object.values(s.sayStress).join(',')}`;
+    const key=`${on}:${s.bargeIn}:${s.wakeSensitivity}:${s.listenPauseMs}:${reply.join('|')}:${Object.values(s.sayStress).join(',')}`;
     if(key===this.wakeSent)return;
     this.wakeSent=key;
     this.post({t:'stress',words:s.sayStress});
     this.post({t:'wake',on,sensitivity:s.wakeSensitivity,reply});
+    this.post({t:'barge',on:s.bargeIn});
     this.post({t:'set-pause',ms:s.listenPauseMs});
   }
   // ---------- Listening ----------
-  listen(kind,{to=null,wake=false,hold=false,silence=SILENCE}={}){
+  listen(kind,{to=null,wake=false,hold=false,silence=SILENCE,over=false}={}){
     this.endTurn(false);
     const id=(kind==='dict'?'d':'t')+(++this.seq).toString(36);
-    this.turn={id,kind,to,hold,silence,timer:null};
+    this.turn={id,kind,to,hold,silence,over,until:Date.now()+LONGEST,timer:null};
     this.post({t:'listen',on:true,id,wake,hold});
     this.alive();
     this.deps.listening(true);
@@ -152,7 +154,16 @@ class VoiceHost{
     const t=this.turn;
     if(!t)return;
     clearTimeout(t.timer);
-    if(!t.hold)t.timer=setTimeout(()=>{if(this.turn===t)this.endTurn()},t.silence);
+    if(t.hold||this.talking&&t.kind==='dict')return;
+    // Nobody is hurried while speaking. A television would speak forever
+    t.timer=setTimeout(()=>this.finish(t),this.talking?Math.max(1000,t.until-Date.now()):t.silence);
+  }
+  // Silence for too long. What has been said by now still is the phrase, and only without any words the turn is over
+  finish(t){
+    if(this.turn!==t)return;
+    this.flushed=t.id;
+    this.post({t:'finish',id:t.id});
+    t.timer=setTimeout(()=>{if(this.turn===t)this.endTurn()},15000);
   }
   endTurn(tell=true){
     const t=this.turn;
@@ -162,6 +173,15 @@ class VoiceHost{
     if(tell)this.post({t:'listen',on:false,id:null});
     if(t.kind==='dict')t.to({on:false,text:null});
     this.deps.listening(false);
+    const later=this.later;
+    this.later=null;
+    if(later&&tell)this.deps.reply(later); // nothing was said after all
+  }
+  // The answer waits while the person is speaking over the character. True: it is kept
+  hold(answer){
+    if(!this.turn?.over)return false;
+    this.later=answer;
+    return true;
   }
   // "Talk": one phrase to the character. False: there is nothing to hear with
   talk(options={}){
@@ -199,6 +219,7 @@ class VoiceHost{
   }
   // One more sentence of the answer that is still being written. True: it will be heard
   sayMore(id,text){
+    if(this.turn?.over)this.dropped=id;
     if(this.stream?.id!==id){
       if(this.dropped===id||!this.speaks())return false;
       this.stream={id,line:'s'+(++this.seq).toString(36)};
@@ -238,7 +259,7 @@ class VoiceHost{
     if(this.audio&&!this.audio.isDestroyed())this.audio.webContents.send('audio:stop');
     this.deps.speaking(false);
   }
-  stop(){this.fromVoice=false;this.endTurn();this.quiet()}
+  stop(){this.fromVoice=false;this.later=null;this.endTurn();this.quiet()}
   rescan(){if(this.proc)this.post({t:'rescan'});else{this.crashes=0;this.sync()}}
   onMessage(m){
     const s=this.deps.settings();
@@ -246,15 +267,16 @@ class VoiceHost{
       this.caps=m.caps;this.crashes=0;
       this.syncWake();
       if(this.speaks()){
-        const male=/vosk-male|-m\d$/.test(this.voiceId()||''); // the same rule as in commands.py
+        const male=s.characterId==='ignis'; // the same rule as in commands.py
         this.post({t:'phrases',list:READY[this.deps.language()==='en'?'en':'ru'].map(p=>male?p.replace(/ла\./,'л.'):p)});
       }
       this.deps.ready?.(this.status());
     }else if(m.t==='wake-heard'){
       if(!this.wakeAllowed()||this.turn?.kind==='dict'){this.post({t:'wake-cancel'});return}
+      const over=!!(m.over||this.lines.size||this.stream||this.asking);
       if(this.stream){this.dropped=this.stream.id;this.stream=null}
       this.lines.clear();clearTimeout(this.ack);this.deps.speaking(false);
-      this.listen('talk',{wake:true});
+      this.listen('talk',{wake:true,over});
     }else if(m.t==='mic-mode'){
       this.mode=m.mode;
       try{this.setMic(this.open,JSON.parse(this.micState||'{}').speaking===true)}catch{}
@@ -263,7 +285,8 @@ class VoiceHost{
       this.deps.notice(String(m.text).slice(0,300));
     }else if(m.t==='vad'){
       this.setMic(this.open,m.speaking);
-      if(m.speaking)this.alive();
+      this.talking=m.speaking;
+      this.alive();
     }else if(m.t==='heard'){
       const t=this.turn;
       if(!t||m.id!==t.id)return;
@@ -275,12 +298,13 @@ class VoiceHost{
       }
       this.flushed=null;
       if(t.kind==='dict'){t.to({on:true,text:m.text});this.alive();this.post({t:'listen',on:true,id:t.id});return}
-      this.turn=null;clearTimeout(t.timer);
+      this.turn=null;this.later=null;clearTimeout(t.timer);
       this.fromVoice=true;
       this.silent=Date.now()-(m.sinceMs||0);
       this.took=m.sinceMs?{pause:Math.max(0,m.sinceMs-m.sttMs),hearing:m.sttMs}:null;
       this.deps.listening(false);
-      this.deps.heard(m.text);
+      this.post({t:'thinking',ms:8000}); // "...and one more thing" right after the phrase
+      this.deps.heard(m.text,!!t.over);
     }else if(m.t==='speak-start'){
       this.answered();
       if(this.took){this.deps.timing({...this.took,voice:m.ttsMs,sound:Date.now()-this.silent});this.took=null}

@@ -28,7 +28,10 @@
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
   import { get, patch, post } from "../lib/api";
+  import DayLine from "./DayLine.svelte";
   import MarkdownView from "./MarkdownView.svelte";
+  import MsgFoot from "./MsgFoot.svelte";
+  import { dayStarts } from "../lib/time";
   import type { Dict } from "../lib/i18n";
   import type { Message, Room, RoundSnapshot, TaskCard, Theme } from "../lib/types";
 
@@ -63,6 +66,8 @@
     onOpenDrawer,
     onToast,
   }: Props = $props();
+  const talk = $derived(messages.filter((m) => m.sender !== "system"));
+  const newDays = $derived(dayStarts(talk));
   let tab = $state<WorkTab>(initialTab);
 
   // ---------- Tasks (manual creation, council picker, full editing) ----------
@@ -857,14 +862,14 @@
         </div>
 
         <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-3 max-w-4xl w-full mx-auto" bind:this={chatScrollEl}>
-          {#each messages.filter((m) => m.sender !== "system") as m (m.id)}
+          {#each talk as m (m.id)}
+            {#if newDays.has(m.id)}<DayLine iso={m.created_at} {t} />{/if}
             <div
-              class="p-3.5 rounded-2xl border text-sm"
+              class="msg"
               style:align-self={m.sender === "user" ? "flex-end" : "stretch"}
               style:max-width={m.sender === "user" ? "75%" : "100%"}
-              style:background={m.sender === "user" ? "var(--active)" : "var(--card)"}
-              style="border-color:var(--line)"
             >
+            <div class="p-3.5 rounded-2xl border text-sm" style:background={m.sender === "user" ? "var(--active)" : "var(--card)"} style="border-color:var(--line)">
               {#if m.sender !== "user"}
                 <div class="text-xs font-semibold mb-1.5 flex items-center gap-2" style="color:var(--soft)">
                   <strong style="color:var(--ink)">{m.sender_label}</strong>
@@ -877,6 +882,8 @@
                 </div>
               {/if}
               <MarkdownView content={m.content} roomId={room.id} onOpenFile={(p) => { tab = "files"; openFile(p); }} {onToast} />
+            </div>
+            <MsgFoot iso={m.created_at} text={m.content} {t} end={m.sender === "user"} {onToast} />
             </div>
           {:else}
             <div class="p-8 text-center rounded-2xl border text-sm" style="background:var(--card);border-color:var(--line);color:var(--soft)">

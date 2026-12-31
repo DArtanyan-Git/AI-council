@@ -17,5 +17,5 @@ export function quickPause(text,command=()=>null){
   if(words<2)return null;
   if(COUNCIL.test(bare)&&words<=7)return 850;
   if((QUESTION.test(bare)||line.endsWith('?'))&&words>=2)return 850;
-  return words>=4?1100:null;
+  return words>=4&&words<=8?1100:null; // a long story has long pauses inside
 }

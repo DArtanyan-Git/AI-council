@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Brain, Check, ChevronDown, ChevronUp, Copy, Flag, Globe, Maximize2, Minimize2, Save } from "@lucide/svelte";
+  import { Brain, ChevronDown, ChevronUp, Flag, Globe, Maximize2, Minimize2, Save } from "@lucide/svelte";
   import MarkdownView from "./MarkdownView.svelte";
+  import MsgFoot from "./MsgFoot.svelte";
   import ToolTrail from "./ToolTrail.svelte";
   import { post } from "../lib/api";
   import type { Dict } from "../lib/i18n";
@@ -35,7 +36,6 @@
     onOpenRollback,
     onToast,
   }: Props = $props();
-  let copied = $state(false);
   let showMemory = $state(false);
   let showDiff = $state(false);
   let diffText = $state("");
@@ -58,13 +58,6 @@
     disagree: "Возражает",
     propose: "Предложение",
   };
-
-  async function copyFull() {
-    const clean = (message.content || "").replace(/<stance>[\s\S]*?<\/stance>/gi, "").trim();
-    await navigator.clipboard.writeText(clean);
-    copied = true;
-    setTimeout(() => (copied = false), 1500);
-  }
 
   async function saveToFile() {
     const suggested = `${message.sender_label.toLowerCase()}_r${message.round_num}.md`;
@@ -99,6 +92,7 @@
   }
 </script>
 
+<div class="msg">
 <article
   class="reply-card"
   class:agree={verdict === "agree"}
@@ -173,13 +167,6 @@
           {/if}
         </button>
       {/if}
-      <button type="button" class="ghost p-1.5" onclick={copyFull} title={t.copyAll}>
-        {#if copied}
-          <Check size={15} />
-        {:else}
-          <Copy size={15} />
-        {/if}
-      </button>
       <button type="button" class="ghost p-1.5" onclick={saveToFile} title={t.saveToFile}>
         <Save size={15} />
       </button>
@@ -290,3 +277,5 @@
     </div>
   {/if}
 </article>
+<MsgFoot iso={message.created_at} text={message.content || ""} {t} {onToast} />
+</div>

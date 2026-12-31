@@ -26,6 +26,10 @@ class ControlError(RuntimeError):
     """Shown to the user or to the model."""
 
 
+class Refused(ControlError):
+    """The user said no: nobody else may try it."""
+
+
 def _server() -> Any:
     from .. import server  # the server imports this package
 
@@ -164,7 +168,7 @@ async def rooms_action(action: str, room: str = "", title: str = "", kind: str =
     if action in ("clear", "delete"):
         what = "Удалить комнату" if action == "delete" else "Очистить переписку в комнате"
         if not await confirm(f"{what} «{target['title']}»", ["Вернуть это будет нельзя."]):
-            raise ControlError("Пользователь не разрешил.")
+            raise Refused("Пользователь не разрешил.")
         await _call(server.api_delete_room(target["id"]) if action == "delete" else server.api_clear_room(target["id"]))
         return f"{'Удалила' if action == 'delete' else 'Очистила'} «{target['title']}»."
     raise ControlError("Действие: create, open, rename, clear или delete.")
@@ -291,12 +295,13 @@ def _character(key: str) -> Setting:
 
 
 CHARACTER_ABOUT = {
+    "characterId": "кто на экране: ywon женский, ignis мужской (голос меняется вместе с ним)",
     "mode": "вид: персонаж, реактор (знак Y) или тихий режим", "size": "размер", "placement": "место: угол или свободно", "corner": "угол экрана",
     "opacity": "непрозрачность, %", "glow": "цвет свечения", "energy": "живость движений", "lookAtCursor": "следить за курсором",
     "quickBar": "кнопка меню рядом", "bubbleShow": "облачко с репликами", "fullscreen": "прятаться при полноэкранной программе",
     "sleepAfterSec": "засыпать через, сек", "lowPower": "экономия энергии", "voiceEnabled": "голос и слух", "voiceId": "русский голос",
     "voiceIdEn": "английский голос", "wakeName": "откликаться на имя", "wakeSensitivity": "чуткость к имени", "wakeReply": "отвечать голосом на имя",
-    "keepListening": "слушать дальше после ответа", "listenPauseMs": "пауза до конца фразы, мс", "punctuation": "знаки препинания в распознанном",
+    "bargeIn": "можно перебить ответ голосом без имени", "keepListening": "слушать дальше после ответа", "listenPauseMs": "пауза до конца фразы, мс", "punctuation": "знаки препинания в распознанном",
     "pttKey": "клавиша рации", "talkHotkey": "сочетание «говорить»", "stopHotkey": "сочетание «стоп»", "relationship": "манера общения",
     "address": "обращение на ты или вы", "userName": "имя пользователя", "chattiness": "разговорчивость", "humor": "юмор", "greet": "здороваться",
     "celebrate": "радоваться завершённой работе", "brain": "кто думает: авто, встроенная модель, подключённая модель",
@@ -413,7 +418,7 @@ async def change(name: str, value: Any, room: str = "", *, confirm: Confirm) -> 
     target = council_room(room) if s.of_room else None
     question = s.guard(value)
     if question and not await confirm(question, [f"{name}: {json.dumps(s.read(target), ensure_ascii=False)} → {json.dumps(value, ensure_ascii=False)}"]):
-        raise ControlError("Пользователь не разрешил это изменение.")
+        raise Refused("Пользователь не разрешил это изменение.")
     try:
         await s.write(value, target)
     except (TypeError, ValueError) as exc:  # a wrong type for the model of the request

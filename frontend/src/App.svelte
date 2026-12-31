@@ -44,7 +44,10 @@
     Theme,
   } from "./lib/types";
 
+  import DayLine from "./components/DayLine.svelte";
   import MessageCard from "./components/MessageCard.svelte";
+  import MsgFoot from "./components/MsgFoot.svelte";
+  import { dayStarts } from "./lib/time";
   import ToolTrail from "./components/ToolTrail.svelte";
   import VerdictCard from "./components/VerdictCard.svelte";
   import TimelineRail, { type TimelineMark } from "./components/TimelineRail.svelte";
@@ -490,6 +493,8 @@
     }
     return out;
   });
+
+  const newDays = $derived(dayStarts(messages));
 
   const timelineMarks = $derived.by((): TimelineMark[] => {
     const marks: TimelineMark[] = feedBlocks
@@ -1330,15 +1335,20 @@
             {/if}
 
             {#each feedBlocks as block (block.id)}
+              {#if newDays.has(block.messages[0].id)}<DayLine iso={block.messages[0].created_at} {t} />{/if}
               {#if block.kind === "ask"}
-                <section id={block.id} class="flex flex-col items-end gap-1">
+                <section id={block.id} class="msg">
                   <div class="ask-bubble">
                     <MarkdownView content={block.messages[0].content} roomId={activeRoom.id} onOpenFile={(p) => openWork("files", p)} onToast={toast} />
                   </div>
+                  <MsgFoot iso={block.messages[0].created_at} text={block.messages[0].content} {t} end onToast={toast} />
                 </section>
               {:else if block.kind === "system"}
-                <section id={block.id} class="p-4 rounded-2xl border text-sm" style="background:var(--card);border-color:var(--line)">
-                  <MarkdownView content={block.messages[0].content} roomId={activeRoom.id} onToast={toast} />
+                <section id={block.id} class="msg">
+                  <div class="p-4 rounded-2xl border text-sm" style="background:var(--card);border-color:var(--line)">
+                    <MarkdownView content={block.messages[0].content} roomId={activeRoom.id} onToast={toast} />
+                  </div>
+                  <MsgFoot iso={block.messages[0].created_at} text={block.messages[0].content} {t} onToast={toast} />
                 </section>
               {:else}
                 <section id={block.id} class="flex flex-col gap-3">
@@ -1356,7 +1366,8 @@
                     class:columns={mode === "council" && feedView === "columns"}
                     class:feed={mode === "chat" || feedView === "feed"}
                   >
-                    {#each block.messages as msg (msg.id)}
+                    {#each block.messages as msg, i (msg.id)}
+                      {#if i && newDays.has(msg.id)}<DayLine iso={msg.created_at} {t} />{/if}
                       <MessageCard
                         message={msg}
                         seat={activeRoom.seats.find((s) => s.id === msg.sender)}

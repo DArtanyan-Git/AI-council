@@ -1579,6 +1579,7 @@ class AssistantChatReq(BaseModel):
     seat_id: str = ""
     message: str
     history: list[dict[str, str]] = []
+    more: bool = False  # said over the answer: it goes on with the last request
 
 
 @app.get("/api/voice/status")
@@ -1985,7 +1986,7 @@ async def api_assistant_chat(
         return {"reply": "", "command": local_cmd, "zero_tokens": True}
 
     try:
-        return await assistant_core.dialog.turn(req.room_id, req.seat_id, text, _is_local_pc_session(request, authorization))
+        return await assistant_core.dialog.turn(req.room_id, req.seat_id, text, _is_local_pc_session(request, authorization), more=req.more)
     except assistant_core.dialog.DialogError as exc:
         await ws_manager.broadcast({"type": "assistant_turn_failed"})
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

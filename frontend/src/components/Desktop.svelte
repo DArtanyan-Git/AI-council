@@ -69,13 +69,14 @@
     if (ev.type === "assistant_say") send("say", { id: ev.id, text: ev.text });
   }
 
-  async function say(message: string) {
+  // more: said over the answer, so it goes on with the last request
+  async function say(message: string, more = false) {
     try {
-      const res = await post("/api/assistant/chat", { room_id: "", seat_id: "", message });
+      const res = await post("/api/assistant/chat", { room_id: "", seat_id: "", message, more });
       if (res.command === "stop_speaking") { assistant.stopSpeaking(); send("quiet"); send("state", "idle"); notify(lang === "en" ? "Speech is stopped" : "Озвучка остановлена"); }
       else if (res.command === "hide_assistant") send("hide");
       else if (res.command === "summon_council") { send("state", "idle"); await open("council"); }
-      else if (res.command) send("state", "idle");
+      else if (res.command && res.command !== "replaced") send("state", "idle");
       for (const act of res.actions || []) {
         if (act.action === "open_settings" && act.tab) await open("settings:" + act.tab);
         else if (act.ok === false && act.error) notify(act.error);
@@ -87,7 +88,8 @@
   }
 
   const actions: Record<string, (data: any) => unknown> = {
-    send: say,
+    send: text => say(text),
+    more: text => say(text, true),
     warm,
     ready: warm,
     timing: data => { took = data; timing(); },

@@ -18,7 +18,13 @@ const windows=['overlay','reactor','quickbar','bubble','confirm'];
 const OVERLAY=[[`state === 'sleeping' ? 20 : state !== 'idle' || near || performance.now() < eventUntil ? 60 : 30);`,
   `weak ? (state === 'sleeping' ? 10 : state === 'thinking' ? 12 : state === 'speaking' || near || performance.now() < eventUntil ? 30 : 20)
     : state === 'sleeping' ? 20 : state === 'thinking' ? 30 : state !== 'idle' || near || performance.now() < eventUntil ? 60 : 30);`],
-  [`  let demo = false;\n`,`  let demo = false;\n  const weak = navigator.hardwareConcurrency <= 4;\n`]];
+  [`  let demo = false;\n`,`  let demo = false;\n  const weak = navigator.hardwareConcurrency <= 4;\n`],
+  ['(p.x + 7).toFixed(2)}px, ${(p.y - 7)','(p.x + 5).toFixed(2)}px, ${(p.y - 3)']];
+// The ring of the open microphone is less than a half of the original one: at a small size it was as large as an ear
+const mic=(size,pulse)=>[[`width: ${size}px; height: ${size}px; border-radius: 50%; background: #ff5d6c;`,`width: 6px; height: 6px; border-radius: 50%; background: #ff5d6c;`],
+  [`box-shadow: 0 0 0 3px rgba(255,93,108,.25)`,`box-shadow: 0 0 0 1.5px rgba(255,93,108,.25)`],[`border: 2.5px solid #ff5d6c`,`border: 1.5px solid #ff5d6c`],
+  [`box-shadow: 0 0 0 ${pulse}px`,`box-shadow: 0 0 0 3.5px`]];
+const MIC={overlay:mic(14,8),reactor:mic(12,7)};
 function patched(file,places,head=''){
   let code=fs.readFileSync(file,'utf8').replaceAll('\r\n','\n');
   for(const [from,to] of places){
@@ -28,7 +34,7 @@ function patched(file,places,head=''){
   return {contents:head+code,loader:'ts',resolveDir:resolve(file,'..')};
 }
 for(const n of windows){
-  fs.copyFileSync(join(src,'renderer',n,n+'.html'),join(out,n+'.html'));
+  fs.writeFileSync(join(out,n+'.html'),patched(join(src,'renderer',n,n+'.html'),MIC[n]??[]).contents);
   if(n!=='reactor')bundle('preload/'+n+'.ts','preload-'+n+'.cjs',true);
 }
 for(const n of ['placement','quickbar-window','confirm-card']){
@@ -153,9 +159,98 @@ async function synthNew(text: string, e: { useVosk: boolean; useSupertonic: bool
     punctPending.delete(n); preview.fail(n);
     const r = recognizers.ru.recognize(p.seg);
     sendText(p, finishPhrase(r.text, 'ru'), r.ms, p.seg);
-  }, 2_500);
+  }, 2_500 + (punctPending.get(n)?.audioMs ?? 0) / 2);
 }
 function recognizeAndSend(`],
+  // --- Nothing that was said gets lost. An unfinished phrase ("открой мне на") waited for its end and was thrown away together with
+  // the whole request, when the end did not come. After 3.5 seconds of silence it goes on as it is
+  [`function sendText(p:`,`let lastCall: string | null = null, more: ReturnType<typeof setInterval> | null = null;
+function clearMore(): void { if (more) { clearInterval(more); more = null; } }
+function waitMore(id: string): void {
+  clearMore();
+  const since = Date.now();
+  more = setInterval(() => {
+    if (turnId !== id || !listening || listening.id !== id) { clearMore(); return; }
+    if (fastSpeaking || vadSpeaking || decoding || Date.now() - Math.max(lastFastSpeechAt, since - 1_500) < 3_500) return;
+    if (turn.waiting) endWith(id); else clearMore();
+  }, 200);
+}
+function endWith(id: string): void {
+  const text = turn.soFar;
+  clearMore(); lastCall = null; decoding = null; continued.length = 0;
+  turn.begin(null); turnId = null;
+  setListening(false, null);
+  send({ t: 'heard', id, text: text && normalizeSttText(text, lang), sttMs: 0, audioMs: 0 });
+}
+/** The shell waits no longer: whatever has been said by now is the phrase. */
+function finishTurn(id: string): void {
+  if (decoding === id || [...punctPending.values()].some((p) => p.id === id)) { lastCall = id; return; }
+  if (!listening || listening.id !== id || !segmenter) { send({ t: 'heard', id, text: '', sttMs: 0, audioMs: 0 }); return; }
+  const parts = segmenter.flush();
+  segmenter.reset();
+  if (!parts.length) { endWith(id); return; }
+  const all = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0; for (const p of parts) { all.set(p, at); at += p.length; }
+  lastCall = id;
+  finishHeard(all);
+}
+function sendText(p:`],
+  [`    if (result.wait || !text) {\n      if (!held)`,`    if (lastCall === p.id && (result.wait || !text)) { endWith(p.id); return; }\n    if (result.wait || !text) {\n      waitMore(p.id);\n      if (!held)`],
+  [`    case 'listen':\n`,`    case 'finish':\n      finishTurn(m.id);\n      break;\n    case 'barge':\n      bargeOn = m.on;\n      break;
+    case 'thinking':\n      thinkingUntil = Date.now() + m.ms;\n      break;\n    case 'listen':\n      lastCall = null; clearMore();\n`],
+  // --- The person speaks over the answer, without the name. The microphone hears the character too, although Chromium takes its
+  // voice away: so a short piece is recognised, and only words that the character is not saying itself stop it
+  [`function onFastAudio(samples: Float32Array): void {`,`let bargeOn = false, thinkingUntil = 0, over: Float32Array[] = [], overSize = 0, overFrom = 0, overNext = 0, overFor = '', overMisses = 0;
+const bare = (text: string) => text.toLowerCase().replaceAll('ё', 'е').replace(/[^\\p{L}\\d ]+/gu, ' ').split(/\\s+/).filter(Boolean);
+const NOD = new Set('да ага угу ну так хорошо понятно ясно окей ок спасибо мм эм э yes yeah ok okay uh mm right thanks'.split(' '));
+const HOLD_ON = /^(?:подожди|погоди|постой|стой|нет|неправильно|секунду|минуту|wait|no|hold)$/;
+/** Whose words are these? A word cut in half ("ленном") is still a word of the character. */
+function saidOver(text: string): 'person' | 'own' | '' {
+  const own = [...(utter ? [...utter.parts, ...utter.raw] : []), 'сейчас секунду минутку момент'].flatMap(bare), starts = new Set(own.filter((w) => w.length > 2).map((w) => w.slice(0, 3))), all = own.join(' ');
+  const words = bare(text).filter((w) => !NOD.has(w) && w.length > 2), fresh = words.filter((w) => !starts.has(w.slice(0, 3)) && !all.includes(w));
+  if (words.some((w) => HOLD_ON.test(w) && !own.includes(w)) || fresh.length >= 2 && fresh.length >= words.length * 0.5) return 'person';
+  return words.length >= 2 && !fresh.length ? 'own' : '';
+}
+function listenOver(samples: Float32Array): void {
+  const now = Date.now();
+  if (!bargeOn || !wakeOn || listening || wakeCapture || !(speaking || now < thinkingUntil) || !canHear()) { over = []; overSize = overFrom = 0; return; }
+  if (overFor !== (speaking ?? '')) { overFor = speaking ?? ''; overMisses = 0; }
+  over.push(samples.slice()); overSize += samples.length;
+  if (!overFrom) {
+    while (overSize - over[0]!.length > SAMPLE_RATE * 0.6) overSize -= over.shift()!.length;
+    if (!fastSpeaking) return;
+    overFrom = overSize; overNext = overFrom + SAMPLE_RATE * 0.5;
+    return;
+  }
+  if (fastSpeaking && overSize < overNext) return;
+  const all = new Float32Array(overSize);
+  let at = 0; for (const p of over) { all.set(p, at); at += p.length; }
+  overNext = overSize + SAMPLE_RATE * (overMisses > 5 ? 1.5 : 0.5);
+  const text = rec()?.recognize(all).text ?? '', whose = saidOver(text);
+  if (process.env.COUNCIL_SMOKE === '1') send({ t: 'over', text, whose });
+  if (whose !== 'person') {
+    if (whose === 'own') { // its own words do not belong to the phrase of the person that may have begun right now
+      while (overSize - over[0]!.length > SAMPLE_RATE) overSize -= over.shift()!.length;
+      overNext = overSize + SAMPLE_RATE * 0.5;
+    }
+    if (!fastSpeaking || overSize > SAMPLE_RATE * 5) { overFrom = 0; overMisses++; }
+    return;
+  }
+  over = []; overSize = overFrom = 0;
+  followup = null; attention.clear(); replyExpected = null; backgroundMisses = 0; thinkingUntil = 0;
+  if (utter) interruptSpeech();
+  if (ackPlaying) { ackPlaying = false; toAudio({ t: 'stop-play' }); }
+  wakeCapture = { until: now + WAKE_CAPTURE_MS, segs: [] };
+  segmenter?.reset(); fastVad?.reset(); fastSpeaking = false; turnPieces = 0;
+  preRoll.clear(); spotter?.postMessage({ t: 'reset' });
+  if (fastVad) { const fed = feedWakeAudio(fastVad, all); fastSpeaking = fed.speaking; turnPieces = fed.segments.length; lastFastSpeechAt = now; }
+  if (segmenter) { const { segments } = feedWakeAudio(segmenter, all.subarray(0, all.length - samples.length)); if (segments[0]) wakeCapture.segs.push(segments[0]); }
+  send({ t: 'wake-heard', over: true });
+}
+function onFastAudio(samples: Float32Array): void {`],
+  [`  if (now) lastFastSpeechAt = Date.now();\n`,`  if (now) lastFastSpeechAt = Date.now();\n  listenOver(samples);\n`],
+  // "Подожди" only stops the speech. What the person says next belongs to the same request
+  [`listening || wakeCapture) return;\n    interruptSpeech();`,`listening || wakeCapture) return;\n    if (bargeOn) thinkingUntil = Date.now() + 5_000;\n    interruptSpeech();`],
   // --- The clock: how long ago the person fell silent
   [`  else send({ t: 'heard', id: p.id, text, sttMs, audioMs: p.audioMs });`,`  else send({ t: 'heard', id: p.id, text, sttMs, audioMs: p.audioMs, sinceMs: lastFastSpeechAt ? Date.now() - lastFastSpeechAt + 350 : 0 });`],
 ];
@@ -167,11 +262,21 @@ const VOSK=[
   [`    const dic = parseDictionary(readFileSync(join(modelDir, 'dictionary'), 'utf8'));`,
     `    const words = readFileSync(join(modelDir, 'dictionary'));\n    const dic = (Dictionary.from(words) ?? parseDictionary(words.toString('utf8'))) as Map<string, string>;`],
 ];
+// The words of a request that is not finished yet can be asked for, a correction inside of a long phrase does not erase it
+// ("...завтра, точнее послезавтра, и ещё"), and a very long phrase is not dropped
+const TURN=[
+  [`  get waiting() { return !!this.draft; }`,`  private undo = false;\n  get waiting() { return !!this.draft; }\n  get soFar() { return this.undo ? '' : this.draft; }`],
+  [`    const part = raw.trim();\n`,`    const part = raw.trim();\n    this.undo = false;\n`],
+  [`    if (continuing) {\n`,`    if (text.length > 1700) { this.begin(null); return { wait:false, text }; }\n    if (continuing) {\n`],
+  [`      if (!next || !/^`,`      if (!next) { this.draft = text.replace(/[\\s,.?!…]+$/,''); this.undo = true; return { wait:true, text:'' }; }\n      const command = /^`],
+  [`(?= |$)/i.test(next)) {\n        this.draft = '';\n        return { wait:true, text:'' };\n      }\n      text = next;`,`(?= |$)/i.test(next);\n      if (command) text = next; // the rest is understood by whoever answers`],
+];
 const CLIENT=[[`fork(workerScript, [modelDir], {`,`fork(workerScript, [modelDir, process.env.COUNCIL_VOICE_CACHE ?? ''], {`]];
 const council={name:'council',setup(b){
   b.onResolve({filter:/^council-/},a=>({path:join(__dirname,a.path.slice(8)+'.mjs')}));
   const change=(filter,places,head)=>b.onLoad({filter},a=>patched(a.path,places,head));
   change(/[\\/]main[\\/]voice-entry\.ts$/,VOICE,`import {quickPause as originalQuickPause} from '${pkg('core').replaceAll('\\','/')}/src/voice-quick.ts';\n`);
+  change(/[\\/]attention\.ts$/,TURN,'');
   change(/[\\/]vosk-onnx\.ts$/,VOSK,`import {fastVoice, Dictionary} from 'council-voice-fast';\n`);
   change(/[\\/]vosk-onnx-client\.ts$/,CLIENT,'');
 }};
@@ -223,12 +328,21 @@ const CS={
         bool ok = SetForegroundWindow(h);`,`        bool ok = GetForegroundWindow() == h;
         if (!ok) { ${ALT} ok = SetForegroundWindow(h); }`]],
 };
+// The same sources: the programs stay as they are. They may be running now, and a new build differs in its bytes only
+let fresh=!fs.existsSync(join(hands,'ywon-hands.exe'));
+const lf=b=>b.toString('latin1').replaceAll('\r\n','\n');
+function put(name,data){
+  const file=join(hands,name);
+  if(fs.existsSync(file)&&(name.endsWith('.cs')?lf(fs.readFileSync(file))===lf(data):fs.readFileSync(file).equals(data)))return;
+  fs.writeFileSync(file,data);
+  if(name.endsWith('.cs'))fresh=true;
+}
 for(const d of ['hands','keys'])if(fs.existsSync(join(src,d)))for(const f of fs.readdirSync(join(src,d)).filter(f=>f.endsWith('.cs')))
-  fs.writeFileSync(join(hands,f),CS[f]?patched(join(src,d,f),CS[f]).contents:fs.readFileSync(join(src,d,f)));
-fs.copyFileSync(join(root,'dist','ywon-keys.exe'),join(hands,'ywon-keys.exe'));
+  put(f,Buffer.from(CS[f]?patched(join(src,d,f),CS[f]).contents:fs.readFileSync(join(src,d,f))));
+put('ywon-keys.exe',fs.readFileSync(join(root,'dist','ywon-keys.exe')));
 // The compiler and everything it needs are a part of Windows. The list is from build.mjs of the original
 const net=join(process.env.WINDIR,'Microsoft.NET','Framework64','v4.0.30319'),meta=join(process.env.WINDIR,'System32','WinMetadata');
-execFileSync(join(net,'csc.exe'),['-nologo','-optimize+','-target:exe','-lib:'+join(net,'WPF'),
+if(fresh)execFileSync(join(net,'csc.exe'),['-nologo','-optimize+','-target:exe','-lib:'+join(net,'WPF'),
   ...['System.Web.Extensions','System.Drawing','System.Windows.Forms','System.Runtime','System.Runtime.WindowsRuntime','UIAutomationClient','UIAutomationTypes','WindowsBase'].map(n=>`-r:${n}.dll`),
   ...['Foundation','Media','Graphics','Storage','Globalization'].map(n=>'-r:'+join(meta,`Windows.${n}.winmd`)),
   '-out:'+join(hands,'ywon-hands.exe'),...['Hands','Screen','Area','Remote','Telegram'].map(n=>join(hands,n+'.cs'))],{stdio:'inherit'});

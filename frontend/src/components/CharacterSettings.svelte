@@ -152,7 +152,7 @@
         </label>
         {#if !voiceReady}<p style="color:var(--risk-text)">{c.voiceMissing}</p>{/if}
         {@render toggle("wakeName")}
-        {#if s.wakeName}{@render select("wakeSensitivity")}{@render toggle("wakeReply")}{/if}
+        {#if s.wakeName}{@render select("wakeSensitivity")}{@render toggle("wakeReply")}{@render toggle("bargeIn")}{/if}
         {@render toggle("keepListening")}
         {@render select("listenPauseMs")}
         {@render toggle("punctuation")}
@@ -203,6 +203,17 @@
     <section class="flex flex-col gap-3">
       <h3 class="font-semibold text-sm inline-flex items-center gap-1.5"><Eye size={15} /> {c.look}</h3>
       <div class="card">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <span>{c.fields.characterId}</span>
+          <span class="flex gap-2" role="radiogroup" aria-label={c.fields.characterId}>
+            {#each Object.entries(c.options.characterId) as [who, label] (who)}
+              <button type="button" role="radio" aria-checked={s.characterId === who} class="who" onclick={() => save({ characterId: who })}>
+                <img src="/characters/{who}_original/preview.png" alt="" /> {label}
+              </button>
+            {/each}
+          </span>
+        </div>
+        <p style="color:var(--soft)">{c.whoHint}</p>
         {@render select("mode")}{@render select("size")}{@render select("placement")}
         {#if s.placement === "corner"}{@render select("corner")}{/if}
         {@render select("glow")}
@@ -231,5 +242,8 @@
 {/if}
 
 <style>
+  .who { display: grid; justify-items: center; gap: .25rem; width: 6.5rem; padding: .5rem; border-radius: 12px; border: 1px solid var(--line); background: var(--field); }
+  .who img { height: 84px; object-fit: contain; }
+  .who[aria-checked="true"] { border-color: var(--main); background: var(--active); }
   .card { display: grid; gap: .7rem; padding: .9rem; border-radius: 14px; border: 1px solid var(--line); background: var(--card); }
 </style>
